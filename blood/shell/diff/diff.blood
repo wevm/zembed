@@ -33,6 +33,8 @@ pub struct Options {
     /// How many bytes of a function's line the header of a hunk keeps.
     head_width: u64 = 40
     width: u32 = 130
+    /// The bytes that side by side output can hold.
+    room: u64 = 67_108_864
     suppress_common: bool = false
     left_column: bool = false
 }
@@ -249,7 +251,7 @@ pub fn push_files(
             push_all(mut out, [b"*** ", heads[0], b"\n--- ", heads[1], b"\n"])
             push_context(mut out, o, x, y, list)?
         }
-        .Side => push_side(mut out, o, x, y, list)
+        .Side => push_side(mut out, o, x, y, list)?
     }
     true
 }

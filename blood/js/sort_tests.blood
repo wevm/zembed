@@ -1,0 +1,25 @@
+namespace js.sort
+
+/// Whether both sorts order `keys` as the sort of `std` does.
+priv fn agrees(keys: Vec<u64>) -> bool {
+    let sorted = keys.clone()
+    sorted.sort()
+    let heap = keys.clone()
+    heap_sort(mut heap) { a, b => a < b }
+    let merged = keys.clone()
+    merge_runs(mut merged)
+    heap == sorted && merged == sorted
+}
+
+test "both sorts order items as the sort of std does" {
+    for count in 0u64..40 {
+        verify.property(seed: count, trials: 60) { mut t =>
+            let keys: Vec<u64> = []
+            for _ in 0..count { keys.push(t.pick(count + 3)) }
+            agrees(keys)
+        }
+    }
+    let long: Vec<u64> = []
+    for i in 0u64..5000 { long.push(i * 7919 % 4096) }
+    assert agrees(long)
+}

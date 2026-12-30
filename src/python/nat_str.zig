@@ -150,7 +150,6 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "str_intern", .func = strIntern, .kind = .function },
     .{ .owner = .native, .name = "str_ascii", .func = strAscii, .kind = .function },
     .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
-    .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
     .{ .owner = .native, .name = "bytearray_splice", .func = bytearraySplice, .kind = .function },
 };
@@ -448,6 +447,7 @@ fn strSplit(vm: *Vm, a: Args) Err!Value {
     // The heap moves only between instructions, so these bytes stay put while pieces
     // allocate. A collection retries the whole call.
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     const ascii = bytes.len == text.len(vm, v);
     const n: u32 = if (ascii and sep_text == null and maxsplit < 0) countWords(bytes) else blk: {
         var counter: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
@@ -487,6 +487,7 @@ fn strSplitlines(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "splitlines");
     try atMost(vm, a, "splitlines", 1);
     const keep = ops.fastTruth(vm, natives.opt(vm, a, 1, "keepends", .false)) orelse false;
+    try vm.chargePass(text.slice(vm, v).len);
     const out = try coll.newList(vm, &.{});
     var i: usize = 0;
     var start: usize = 0;
@@ -528,6 +529,7 @@ fn stripChars(vm: *Vm, a: Args, name: []const u8, left: bool, right: bool) Err!V
             var j = start;
             const c = text.nextCp(bytes, &j);
             if (!inSet(set, c)) break;
+            if (set) |chars_| if (chars_.len >= long_set) try vm.charge(chars_.len / long_set);
             start = j;
         }
     }
@@ -538,12 +540,17 @@ fn stripChars(vm: *Vm, a: Args, name: []const u8, left: bool, right: bool) Err!V
             var kk = k;
             const c = text.nextCp(bytes, &kk);
             if (!inSet(set, c)) break;
+            if (set) |chars_| if (chars_.len >= long_set) try vm.charge(chars_.len / long_set);
             end = k;
         }
     }
+    try vm.chargePass(bytes.len - (end - start));
     if (start == 0 and end == bytes.len and text.isExactStr(vm, v)) return v;
     return text.newStrFromHeap(vm, v, start, end);
 }
+
+/// The bytes of a `strip` set from which each stripped character charges for its search.
+const long_set = 64;
 
 fn inSet(set: ?[]const u8, c: u21) bool {
     const chars = set orelse return text.isSpace(c);
@@ -592,6 +599,7 @@ fn strReplace(vm: *Vm, a: Args) Err!Value {
         }
         return b.toStr();
     }
+    try vm.chargePass(bytes.len);
     return replaceAll(vm, v, .{ .old = old, .new = new, .count = count });
 }
 
@@ -661,6 +669,8 @@ fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
     const bs: usize = if (plain_start) @intCast(start) else text.offsetIn(bytes, @intCast(start));
     const ee: usize = if (ascii) @intCast(end) else bytes.len;
     const be: usize = if (plain_end) ee else text.offsetIn(bytes, @intCast(end));
+    if (!plain_start) try vm.chargePass(bs);
+    if (!plain_end) try vm.chargePass(be);
     return .{ .start = bs, .end = be, .cstart = @intCast(start) };
 }
 
@@ -679,6 +689,9 @@ fn findImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool, raise: bool) Err!
         if (needle.len > bytes.len - bounds.start) break :blk null;
         break :blk search.findLast(bytes[bounds.start..], needle);
     } else text.find(bytes, needle, bounds.start);
+    // Only the bytes the search passed over count, so a scan from match to match stays linear.
+    const passed = if (at) |i| (if (reverse) bytes.len - bounds.start - i else i - bounds.start) else bytes.len - bounds.start;
+    try vm.chargePass(passed);
     if (at) |found| {
         const byte_at = if (reverse) bounds.start + found else found;
         assert(byte_at >= bounds.start);
@@ -714,6 +727,7 @@ fn strCount(vm: *Vm, a: Args) Err!Value {
     const bounds = try searchBounds(vm, a, v, 2) orelse return Value.small(0).?;
     const bytes = text.slice(vm, v)[bounds.start..bounds.end];
     const needle = text.slice(vm, a.at(1));
+    try vm.chargePass(bytes.len);
     if (needle.len == 0) return Value.small(text.countChars(bytes) + 1).?;
     var n: i64 = 0;
     var i: usize = 0;
@@ -732,6 +746,7 @@ fn affix(vm: *Vm, a: Args, name: []const u8, end: bool) Err!Value {
         if (sc != 0 and wc != 0) {
             const bytes = vm.heap.text(sc);
             const p = vm.heap.text(wc);
+            try vm.chargePass(@min(bytes.len, p.len));
             if (end) return .boolean(std.mem.endsWith(u8, bytes, p));
             return .boolean(std.mem.startsWith(u8, bytes, p));
         }
@@ -748,12 +763,14 @@ fn affix(vm: *Vm, a: Args, name: []const u8, end: bool) Err!Value {
         for (object.tupleItems(vm, want.asRef())) |w| {
             if (!text.isStr(vm, w)) return vm.typeError("tuple for {s} must only contain str, not {s}", .{ name, object.typeName(vm, w) });
             const p = text.slice(vm, w);
+            try vm.chargePass(@min(bytes.len, p.len));
             if (if (end) std.mem.endsWith(u8, bytes, p) else std.mem.startsWith(u8, bytes, p)) return .true;
         }
         return .false;
     }
     if (!text.isStr(vm, want)) return vm.typeError("{s} first arg must be str or a tuple of str, not {s}", .{ name, object.typeName(vm, want) });
     const p = text.slice(vm, want);
+    try vm.chargePass(@min(bytes.len, p.len));
     return .boolean(if (end) std.mem.endsWith(u8, bytes, p) else std.mem.startsWith(u8, bytes, p));
 }
 
@@ -1047,8 +1064,11 @@ fn allChars(vm: *Vm, a: Args, name: []const u8, comptime pred: fn (u21) bool) Er
     const bytes = text.slice(vm, v);
     if (bytes.len == 0) return .false;
     var i: usize = 0;
-    while (i < bytes.len) if (!pred(text.nextCp(bytes, &i))) return .false;
-    return .true;
+    const all = while (i < bytes.len) {
+        if (!pred(text.nextCp(bytes, &i))) break false;
+    } else true;
+    try vm.chargePass(i);
+    return .boolean(all);
 }
 
 fn isNumericCp(c: u21) bool {
@@ -1091,6 +1111,7 @@ fn strIsspace(vm: *Vm, a: Args) Err!Value {
 fn strIsascii(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "isascii");
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     for (bytes) |c| if (c >= 0x80) return .false;
     return .true;
 }
@@ -1098,6 +1119,7 @@ fn strIsascii(vm: *Vm, a: Args) Err!Value {
 fn strIsprintable(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "isprintable");
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     var i: usize = 0;
     while (i < bytes.len) if (!isPrintableCp(text.nextCp(bytes, &i))) return .false;
     return .true;
@@ -1105,6 +1127,7 @@ fn strIsprintable(vm: *Vm, a: Args) Err!Value {
 
 fn strIsidentifier(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "isidentifier");
+    try vm.chargePass(text.slice(vm, v).len);
     return .boolean(nat_ucd.isIdentifier(text.slice(vm, v)));
 }
 
@@ -1112,6 +1135,7 @@ fn caseTest(vm: *Vm, a: Args, name: []const u8, upper: bool) Err!Value {
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 0, 0);
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     var cased = false;
     var i: usize = 0;
     while (i < bytes.len) {
@@ -1135,6 +1159,7 @@ fn strIstitle(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "istitle");
     try natives.methodArity(vm, a, "istitle", 0, 0);
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     var cased = false;
     var prev_cased = false;
     var i: usize = 0;
@@ -1223,6 +1248,7 @@ fn partitionImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool) Err!Value {
     const sep = try strArg(vm, a.at(1), "");
     if (sep.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
     const bytes = text.slice(vm, v);
+    try vm.chargePass(bytes.len);
     const at = if (reverse) search.findLast(bytes, sep) else search.find(bytes, sep, 0);
     const empty = try text.newStr(vm, "");
     if (at) |i| {
@@ -1369,14 +1395,6 @@ fn bytesFromList(vm: *Vm, a: Args) Err!Value {
     return seq.newBytes(vm, b.items());
 }
 
-fn bytearrayFromList(vm: *Vm, a: Args) Err!Value {
-    var b = text.Buf.init(vm);
-    defer b.deinit();
-    const items = (try coll.fastItems(vm, a.at(1))).?;
-    for (items) |item| try b.byte(try seq.byteValue(vm, item));
-    return seq.newBytearray(vm, a.at(0).asRef(), b.items());
-}
-
 fn bytesRepr(vm: *Vm, a: Args) Err!Value {
     const v = a.at(0);
     var b = text.Buf.init(vm);
@@ -1416,7 +1434,7 @@ fn bytesHex(vm: *Vm, a: Args) Err!Value {
     }
     var b = text.Buf.init(vm);
     defer b.deinit();
-    for (seq.bytesOf(vm, a.at(0))) |c| try b.print("{x:0>2}", .{c});
+    for (seq.bytesOf(vm, a.at(0))) |c| try b.add(&std.fmt.hex(c));
     return b.toStr();
 }
 
@@ -1447,8 +1465,10 @@ fn bytesFind(vm: *Vm, a: Args) Err!Value {
     if (end < 0) end = @max(0, end + n);
     end = @min(end, n);
     if (start > end) return Value.small(-1).?;
-    const at = search.find(data[0..@intCast(end)], sub, @intCast(start)) orelse return Value.small(-1).?;
-    return Value.small(at).?;
+    const from: usize = @intCast(start);
+    const at = search.find(data[0..@intCast(end)], sub, from);
+    try vm.chargePass((at orelse @as(usize, @intCast(end))) - from);
+    return Value.small(if (at) |i| @as(i64, @intCast(i)) else -1).?;
 }
 
 fn bytesCount(vm: *Vm, a: Args) Err!Value {
@@ -1462,6 +1482,7 @@ fn bytesCount(vm: *Vm, a: Args) Err!Value {
     end = @min(end, n);
     if (start > end) return Value.small(0).?;
     const data = whole[@intCast(start)..@intCast(end)];
+    try vm.chargePass(data.len);
     if (num.isInt(vm, a.at(1))) {
         const c = try seq.byteValue(vm, a.at(1));
         return Value.small(std.mem.count(u8, data, &.{c})).?;
@@ -1477,6 +1498,7 @@ fn bytesAffix(vm: *Vm, a: Args, end: bool) Err!Value {
     if (want.isRef() and vm.heap.kind(want.asRef()) == .tuple) {
         for (object.tupleItems(vm, want.asRef())) |w| {
             const p = try bytesArg(vm, w);
+            try vm.chargePass(@min(data.len, p.len));
             if (if (end) std.mem.endsWith(u8, data, p) else std.mem.startsWith(u8, data, p)) return .true;
         }
         return .false;
@@ -1488,6 +1510,7 @@ fn bytesAffix(vm: *Vm, a: Args, end: bool) Err!Value {
         return vm.typeError(what, .{ name, object.typeName(vm, want) });
     }
     const p = try bytesArg(vm, want);
+    try vm.chargePass(@min(data.len, p.len));
     return .boolean(if (end) std.mem.endsWith(u8, data, p) else std.mem.startsWith(u8, data, p));
 }
 
@@ -1604,10 +1627,13 @@ fn bytearrayDelitem(vm: *Vm, a: Args) Err!Value {
 fn bytearraySplice(vm: *Vm, a: Args) Err!Value {
     const target = a.at(0).asRef();
     const n = seq.bytesOf(vm, a.at(0)).len;
-    const start: usize = @intCast(a.at(1).asSmall());
-    const stop: usize = @intCast(a.at(2).asSmall());
-    assert(start <= stop);
-    assert(stop <= n);
+    const from = a.at(1).asSmall();
+    const to = a.at(2).asSmall();
+    if (from < 0 or from > to or to > n) {
+        return vm.raiseMsg(.IndexError, "bytearray_splice() slice out of range");
+    }
+    const start: usize = @intCast(from);
+    const stop: usize = @intCast(to);
     const m = seq.bytesOf(vm, a.at(3)).len;
     const len = n - (stop - start) + m;
     try seq.bytearrayReserve(vm, target, len);

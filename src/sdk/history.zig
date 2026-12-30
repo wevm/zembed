@@ -91,6 +91,19 @@ pub fn commitText(
     return try unsignedText(arena, head.items, json, .{ written, committed }, .{ 0, 0 }, "\n");
 }
 
+/// Whether commit `text` starts with a `tree` line and any `parent` lines that each hold an
+/// object's name.
+pub fn namesObjects(text: Bytes) bool {
+    if (text.len < 46 or !std.mem.startsWith(u8, text, "tree ") or text[45] != '\n') return false;
+    if (parseOid(text[5..45]) == null) return false;
+    var lines = std.mem.splitScalar(u8, text[46..], '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "parent ")) break;
+        if (parseOid(line[7..]) == null) return false;
+    }
+    return true;
+}
+
 fn unsignedText(
     arena: Allocator,
     head: Bytes,

@@ -69,7 +69,7 @@ Three workflows split the checks.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
+| Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the committed checkpoints of each release, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
 | Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest, numpy and pandas tests, and metrics |
 | Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
 
@@ -428,6 +428,10 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 - **Pass state down as `mut vm: Vm`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`.
 - **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Offsets are `Copy`, so read the offset, end the view, then write.
 - **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
+- **Never pass a field of a returned view to a call.** `f(vars.at(i).items)` copies the whole field, also with `[..]`. A copy per append took a 50,000-element shell array from 0.25 to 72 s. Pass the place, `vars.map.entries[i].value.items`, or bind the view with `let` first.
+- **Keep the value a mutex guards small.** `with_mutex` moves the whole value out and back on each lock. The runtime's state took 1,328 bytes each way until its volume moved into a vector of one.
+- **Claim a `std.hot` box with a `BoxKey` constant.** `try_box_take` and `try_box_put` each hash the type with BLAKE3, about 150 ns a call. `try_box_lease` with `std.hot.box_key<T>()` in a `const` compares a stored tag.
+- **Run the whole benchmark before a port merges.** Tests and vectors compare results, not time, so they passed on that array.
 - **Take `[T]`, `[u8]` or `str` parameters**, not `Vec<T>` (ST 1).
 - **Reuse buffers with `clear()`** and reserve with `with_capacity`. Prove a hot path allocation-free with `@budget(max_heap_allocs: 0)` on a private test wrapper, since a budget stops inlining (G:perf).
 - **Annotate string slices** as `let tail: view str = s[a..b]`. Without the annotation Blood builds an owned `str` (TRAP).
@@ -482,13 +486,16 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Credit a design to the design.** On a test kernel, decoded and fused instructions ran at 0.69 and 0.70 times Zig ReleaseSafe. The same design in Zig ran at 0.55 and 0.50, so it does not show that Blood is faster.
 - **Read bytecode through plain checked slices.** A small interpreter kernel on Blood `dev` 45b62828a ran at 1.13 and 1.21 times Zig ReleaseSafe with unchecked reads. Zig with the same checks ran at 1.08 and 1.21. `Ptr.read_at` was slower, at 1.17 and 1.29, and eight-byte loads were within noise.
 - **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
-- **Build a Wasm module with `blood/tools/wasm/build.sh cell|core OUT`.** It turns off the paths of `blood/js/features.blood` that the Zig module leaves out (`cellWasm` and `coreWasm` in `build.zig`). It compiles with `--opt z --strip-blame --lto full` and packs the data as Zig's build does. `--opt z` ignores `@inline(always)` (#10103), which would cost the cell 350 KB.
-- **`blood/tools/wasm/link.zig` is the linker of both modules.** It edits Blood's LLVM IR and optimizes the program twice. Its header states each edit and why, and `self.ll` holds the minimal cases that its self-test runs.
-- **Call an `@inline(never)` Blood function of each package whose C a Wasm program needs.** Blood drops the `c_sources` of a package without one. `realm.lend_packed` and `pages.serves` are such functions.
+- **Build a Wasm module with `blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT`.** It turns off the paths of `blood/js/features.blood` that the Zig module leaves out (`cellWasm` and `coreWasm` in `build.zig`). It compiles with `--opt z --strip-blame --lto full` and packs the data as Zig's build does. `--opt z` honors `@inline(always)`, which would cost the cell 350 KB, so the script builds a copy of the tree with `@inline` in its place.
+- **`blood/tools/wasm/link.zig` is the linker of both modules.** Blood asks it for the program after LTO, and it edits the LLVM IR and optimizes the program a second time. Its header states each edit and why, and `self.ll` holds the minimal cases that its self-test runs.
+- **Give the shell one pair of layers.** A service compiles its callers again for each pair of layers that `provide` nests, and `sdk` nested `files.Host` and `shell.Commands` in three ways. One pair, `Journaled` and `Called`, took `core-sh` from 4,362,808 to 3,103,188 bytes. Run `blood/tools/wasm/build.sh` with `ZEMBED_RAW` and look for a function name that repeats.
+- **Sort through `files.sort_by`, and hash through `files.sha1` and `files.crc32`.** std's stable sort is 5 KB of Wasm for each comparison, and its hashes unroll. `files.SPEED` selects std in native builds and small loops in a Wasm module.
+- **Add a function to `hot` in `link.zig` when a Wasm profile names it or a small accessor it calls.** It still compiles for size, and inlines the accessors in `leaves`. `loop` compiles for speed and holds the dispatch loops alone.
+- **`blood/tools/wasm/pool.zig` runs last.** It keeps repeated constants in globals, which `wasm-opt` would fold back.
 - **Compare a Wasm module with the Zig one through `blood/tools/wasm/lockstep.mjs EXPECTED ACTUAL`.** It checks replies, waiting lists, snapshots, and thaws across the two modules.
-- **Do not use LLVM 22's `experimental-mv` ABI.** It reads the second result of a call before the call when the first result is used to its right. `digit` in `blood/tools/wasm/self.ll` is the case.
+- **Do not use LLVM 22's `experimental-mv` ABI.** It reads the second result of a call before the call when the first result is used to its right. The fork returns a pair through Wasm globals instead.
 - **Build Linux programs for `x86_64-unknown-linux-musl`.** Zembed's Zig programs are static too. An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc and 0.17 ms and 428 KB in Zig.
-- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. A stale list costs only pages, and `blood/tools/order/order.zig` records a new one.
+- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. The mark `*` in the list keeps a function compiled for speed, and the rest compiles for size, which took the program from 3,126,600 to 2,752,488 bytes. A stale list costs pages, and a hot function without its mark loses its vector loops, so record the list after a change to a hot path with `blood/tools/order/order.zig`. A line in `blood/tools/order/natives.js` covers natives that the bench never calls. `--strip-blame` drops the source location that a trap prints, 259,864 bytes, and keeps the check. To find the location, run the same input on a build without the flag.
 - **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
@@ -497,8 +504,15 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 
 ### Blood targets
 
-- **`--emit staticlib` covers Linux and arm64 Apple only** (TGT). #354 tracks Windows and Intel Macs, and #4565 tracks wasm.
-- **Archive the final link for the rest.** `blood/tools/link/` stands in for the linker of `--emit cdylib` and writes the objects to an archive. **Probed:** it produced archives for `windows-x64`, `windows-arm64`, `macos-x64` and `wasm32`, and a C program linked the wasm one and ran in Node. No Windows or Mac host has run one yet. Off a Mac, `macos-x64` needs `ZEMBED_ARCHIVE`, since Blood then calls `codesign`.
+- **`blood/tools/release.sh TARGET OUT` builds the core library of each target**: the six Rust targets, the four Swift ones, both musl ones and the npm module. `--emit staticlib` covers Linux alone here: it refuses Windows and Intel Macs, and runs a Mac's `/usr/bin/ld` for the rest (TGT, #354, #4565).
+- **Leave an interpreter out with `ZEMBED_INTERPRETERS=none` or `sh`**, as `-Dcore-interpreters` does for the Zig library. `blood/tools/without/apply.sh` puts a stand-in in place of the package `shell` or `python` in a copy of the tree. Its `AVAILABLE` is false, so the runtime refuses the tool. A new name that `sdk` calls in either package goes into its stand-in too.
+- **Archive the final link for the rest.** `blood/tools/link/clang` stands in for the compiler of `--emit cdylib` and writes the objects to an archive. release.sh then renames each symbol that `include/zembed.h` lacks, since `--rt-prefix` acts on the link that the archive replaces.
+- **Remove `.drectve` from Blood's COFF objects.** It exports each `@export` by its old name and asks for the shared C library, which a program with a static one must not link.
+- **Build Apple objects with `--lto off`.** `--release` leaves LLVM 22 bitcode in them, which Apple's linker does not read.
+- **Compile a C source of an Apple target with Zig's Darwin headers.** For a Mac, Blood names no SDK here, so Clang read this system's `/usr/include`, failed on `<stdint.h>`, and the archive lacked `blood/pages/pages.c`. `ZEMBED_HEADERS` names them.
+- **Call one Blood function of a package whose C a Wasm module needs.** Blood 0.0.26 leaves the C out when the program uses only the package's service, so `blood/capi` calls `pages.serves()`.
+- **Blood calls `os_sync_wait_on_address`, new in macOS 14.4 and iOS 17.4.** `blood/capi/wait.c` supplies it, so the libraries keep the minimum versions of the Zig ones.
+- **Set `BLOOD_CPU=generic` in a release.** The default is `x86-64-v3` or `armv8.2-a`, which an older processor stops on.
 - **Set `--rt-prefix zembed`.** Two Blood static libraries in one program otherwise share symbols (G:ffi).
 - **Call `__wasm_call_ctors()` once** before any other export of a wasm module (G:ffi).
 
@@ -553,7 +567,7 @@ zig build jsmod
 /tmp/conform --jsmod tests/js/modules.txt
 
 # JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
-(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --strip-blame --target x86_64-unknown-linux-musl -o /tmp/cell)
 zig build jsdiff wasm wasm-ts
 J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
 "$J" /tmp/cell tests/js --departures tests/js/departures.txt
@@ -579,6 +593,14 @@ zig-out/bin/record-types 3>&1 >/dev/null | /tmp/conform --replay
 zig-out/bin/record-syntax 0 20000 3>&1 >/dev/null | /tmp/conform --replay
 printf '#!/bin/sh\nexec "$PWD/zig-out/bin/record-pairs" 3>>/tmp/pairs.bin\n' > /tmp/pairs && chmod +x /tmp/pairs
 node tests/migration/parity.mjs /tmp/pairs 0 4096 && /tmp/conform --replay < /tmp/pairs.bin
+
+# Python: the 820 cases of tests/python on both engines, against CPython's goldens and each other.
+# IMAGE holds what tools/pyimage.zig records, as build.zig passes it to the python module.
+(cd blood && blood build apps/py_probe --release --target x86_64-unknown-linux-musl -o /tmp/py-blood)
+zig build-exe -OReleaseSafe -femit-bin=/tmp/py-zig --dep python -Mroot=blood/tools/pyprobe/pyprobe.zig \
+  --dep python_image --dep python_capi -Mpython=src/python/root.zig -Mpython_image=$IMAGE/image.zig \
+  -Mpython_capi=$IMAGE/capi.zig
+python3 blood/tools/pyprobe/conform.py /tmp/py-zig /tmp/py-blood
 ```
 
 ## Host APIs

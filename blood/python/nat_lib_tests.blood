@@ -99,7 +99,7 @@ struct Ran { out: Vec<u8>, fuel: u64, asks: u64 }
 
 fn ran(program: str, serves: python.Serves, slice: u64) -> Ran {
     let m = python.world_tests.started(python.Options { memory: 4_000_000, serves })
-    let source = python.cat([b"import _native as N\n", std.bytes.of_str(program)])
+    let source = python.cat([b"import gc\nN = gc._native\n", std.bytes.of_str(program)])
     assert m.start(source, b"main.py")
     let h = Host { files: [] }
     loop {
@@ -173,15 +173,15 @@ print(N.file_read("/f"), N.file_stat("/f"), N.file_list("/"), N.file_mkdir("/d")
 """, python.Serves {}, "13 13 13 13 13\n")
 }
 
-// Zig's host stops on the first two values, which no library module passes.
+// No library module passes these values. Zig writes nothing for data that is not bytes.
 test "a wrong argument raises" {
     shows("""
 for f, *a in (N.file_write, "/f", 5, False), (N.file_write_at, "/f", 0, "s"), (N.file_read, "f"), (N.file_read, 1), (N.file_read, "/f", -1), (N.urandom, -1), (N.clock_ns, 9), (N.file_chown, "/f", "a", 1):
     try: print(f(*a))
     except Exception as e: print(type(e).__name__, e)
 """, ALL, """
-TypeError a bytes-like object is required, not 'int'
-TypeError a bytes-like object is required, not 'str'
+None
+None
 ValueError path must be absolute
 TypeError path must be str
 ValueError a read starts at a non-negative offset
@@ -190,4 +190,28 @@ ValueError unknown clock
 TypeError an integer is required
 
 """)
+}
+
+// The bound on nested code counts depth, so functions beside one another never reach it.
+const MARSHAL: str = """
+import marshal
+source = ''.join(f'def f{i}():\\n    return lambda: {i}\\n' for i in range(300))
+code = marshal.loads(marshal.dumps(compile(source, 'price.py', 'exec')))
+scope = {}
+exec(code, scope)
+print(sum(scope[f'f{i}']()() for i in range(300)))
+parts = N.code_parts(compile('a = lambda: 1', 'price.py', 'exec'))
+print(type(N.code_make(parts)).__name__)
+for i in range(len(parts) - 1):
+    for bad in (-1, 7, (), b'', None):
+        if parts[i] == bad: continue
+        try: N.code_make(parts[:i] + (bad,) + parts[i + 1:])
+        except ValueError as e: continue
+        print('made', i, bad)
+"""
+
+test "marshal writes a module of many functions and refuses changed code" {
+    let run = ran(MARSHAL, ALL, 1_000_000)
+    let got = str.from_utf8_lossy(run.out)
+    if got != "44850\ncode\n" { std.test.fail_msg("got $got") }
 }

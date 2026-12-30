@@ -105,8 +105,7 @@ priv fn Shell.unset_element(mut sh: Shell, name: [u8], i: u64, key: [u8]) -> u8 
         return 0
     }
     let at = sh.env.vars.find(name) ?? i
-    let n = sh.env.vars.at(at).items.len()
-    if index < 0 && n > 0 { index += sh.env.vars.at(at).items[n - 1].key + 1 }
+    if index < 0 { index = index.wrapping_add(sh.env.vars.after(at)) }
     if index < 0 {
         sh.fault("unset", ["[", key, "]: bad array subscript"])
         return 1

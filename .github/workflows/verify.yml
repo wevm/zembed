@@ -312,6 +312,9 @@ jobs:
           - { name: Linux · examples, group: 'examples -Dexamples-shard=1/2' }
           # The benchmark and jsdiff share the stripped native cell.
           - { name: Linux · tests, group: 'test-benchmarks jsdiff' }
+          # Release publishes what Verify passed, so a commit that no longer resumes a checkpoint
+          # of its spec version stops here.
+          - { name: Linux · checkpoints, group: checkpoints }
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 

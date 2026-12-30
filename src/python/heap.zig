@@ -283,6 +283,9 @@ pub const Heap = struct {
     /// by size for the next frame of that size. Nothing refers to them, and a collection,
     /// which frees them, empties the table.
     frames: [frame_slots]u32 = @splat(0),
+    /// The bytes of the kept frames that `allocUninit` gave again and of the frames that
+    /// `dropFrame` took from the top, for `written`.
+    reused: u64 = 0,
 
     pub const frame_slots = 16;
 
@@ -376,7 +379,10 @@ pub const Heap = struct {
         assert(kind_ == .frame);
         assert(count <= (std.math.maxInt(u32) - 64) / 8);
         const rounded: u32 = @sizeOf(Header) + count * 8;
-        if (h.takeFrame(rounded, cls)) |offset| return offset;
+        if (h.takeFrame(rounded, cls)) |offset| {
+            h.reused += rounded;
+            return offset;
+        }
         if (h.top > h.limit or rounded > h.limit - h.top) {
             h.wanted = rounded;
             return error.NeedGc;
@@ -386,6 +392,20 @@ pub const Heap = struct {
         h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .link = 0 };
         assert(h.top <= h.bytes.len);
         return offset;
+    }
+
+    /// A count that an instruction raises by the size of each cell it allocates. `top` alone
+    /// follows where collections fell, since they decide which frames are kept or dropped.
+    pub fn written(h: *const Heap) u64 {
+        return h.top + h.reused;
+    }
+
+    /// Gives the frame at `offset`, the newest cell, back to the heap.
+    pub fn dropFrame(h: *Heap, offset: u32) void {
+        assert(h.kind(offset) == .frame);
+        assert(offset + h.header(offset).size == h.top);
+        h.reused += h.top - offset;
+        h.top = offset;
     }
 
     /// Keeps the frame at `offset`, which returned and which nothing refers to, for the next
@@ -448,7 +468,8 @@ pub const Heap = struct {
         const hd = h.header(offset);
         assert(hd.kind.traced());
         const count = (hd.size - @sizeOf(Header)) / 8;
-        const base: [*]Value = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Header)]));
+        // A cell without values may end at the heap's last byte, which no index names.
+        const base: [*]Value = @ptrCast(@alignCast(h.bytes[offset + @sizeOf(Header) ..].ptr));
         return base[0..count];
     }
 

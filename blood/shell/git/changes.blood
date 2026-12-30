@@ -48,8 +48,7 @@ fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
             _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) }
         }
     }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
-    if r.work is .None { return fatal(mut sh, ["this operation must be run in a work tree"]) }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let lines = r.status_lines(mut sh, untracked, paths)?
     let out: Vec<u8> = []
     if format == .Long { r.push_status(mut sh, mut out, lines) } else {
@@ -92,7 +91,7 @@ priv fn Repo.status_lines(
         let _ = known.put(p.path, out.len())
         out.push(StatusLine { x: ' ', y, path: p.path.clone() })
     }
-    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(x.path, y.path))
     if untracked {
         for path in r.untracked(mut sh, index)? { if any_matches(specs, path) { out.push(StatusLine { x: '?', y: '?', path: path.clone() }) } }
     }
@@ -204,13 +203,14 @@ fn run_diff(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 n
 /// The sides that the options ask for. If there are none it writes git's error.
 priv fn Repo.diff_sides(r: Repo, mut sh: shell.Shell, o: DiffOptions) -> Option<DiffSides> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let index = r.read_index(mut sh)?
+    let is_range = o.revs.len() > 1 || o.revs.len() == 1 && shell.find_text(o.revs[0], 0, "..") is .Some(_)
+    if r.work is .None && !o.cached && !is_range { let _ = fatal(mut sh, ["this operation must be run in a work tree"]); return .None }
     if o.revs.is_empty() {
         if o.cached { return .Some(DiffSides { old: r.head_items(mut sh)?, new: index }) }
-        if r.work is .None { let _ = fatal(mut sh, ["this operation must be run in a work tree"]); return .None }
         let new = r.work_items(mut sh, index)?
         return .Some(DiffSides { old: index, new, is_work: true })
     }
-    if o.revs.len() > 1 || shell.find_text(o.revs[0], 0, "..") is .Some(_) {
+    if is_range {
         let .Some((x, y)) = r.range(mut sh, o.revs)? else { let _ = unknown_revision(mut sh, o.revs[0]); return .None }
         let old = r.tree_items(mut sh, x)?
         return .Some(DiffSides { old, new: r.tree_items(mut sh, y)? })
@@ -243,6 +243,7 @@ fn run_ls_files(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> 
         }
     }
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if r.work is .None && (others || modified || deleted) { return fatal(mut sh, ["this operation must be run in a work tree"]) }
     let index = r.read_index(mut sh)?
     let specs = r.pathspecs(sh, paths)?
     let list: Vec<Vec<u8>> = []
@@ -302,7 +303,7 @@ fn run_grep(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 n
     let o = GrepOptions {}
     o.read(args)
     let .Some(pattern) = o.pattern else { return fatal(mut sh, ["no pattern given"]) }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let source: Vec<u8> = []
     if o.fixed {
         for c in pattern { if shell.has_byte("\\^$.[]|()*+?{}", c) { source.push('\\') }; source.push(c) }

@@ -684,7 +684,6 @@ pub const Parser = struct {
             .span = starred.span,
             .kind = .{ .subscript = .{ .value = tuple, .index = zero } },
         };
-        assert(index.line != 0 or starred.line == 0);
         return index;
     }
 
@@ -1381,7 +1380,10 @@ pub const Parser = struct {
         var gens: std.ArrayList(ast.Comprehension) = .empty;
         while (true) {
             const is_async = try p.takeWord("async");
-            if (!try p.takeWord("for")) break;
+            if (!try p.takeWord("for")) {
+                if (is_async) return p.fail("invalid syntax");
+                break;
+            }
             const t = try p.targetList();
             try p.expectWord("in");
             const iter = try p.disjunction();

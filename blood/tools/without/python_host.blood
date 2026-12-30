@@ -1,0 +1,57 @@
+// The names of `python.host` in a library without Python, beside python.blood.
+namespace python.host
+
+pub const AVAILABLE: bool = false
+
+pub const MAX_ARGV: u64 = 15
+
+@derive(Copy, Eq, Show)
+pub enum Error { OutOfMemory, Limit }
+
+pub struct Invocation {
+    source: Vec<u8>
+    argv: Vec<Vec<u8>> = []
+    stdin: Vec<u8> = []
+    env: Vec<Vec<u8>> = []
+    files: bool = false
+    cwd: Vec<u8> = []
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    fuel: u64
+    memory: u64
+    time: i64 = 0
+    host: bool = false
+    tools_wait: bool = false
+    depth: u8 = 0
+    argv0: Vec<u8>
+    filename: Vec<u8>
+    script: Option<Vec<u8>> = .None
+    program: Vec<u8>
+}
+
+pub struct Execution { exit_code: u8 = 0, stdout: Vec<u8> = [], stderr: Vec<u8> = [] }
+
+pub enum Stop {
+    Ended
+    Sliced
+    Tool { name: Vec<u8>, input: Vec<u8> }
+    Clock(python.Clock)
+    Entropy(u32)
+}
+
+pub enum Answer {
+    Value(Vec<u8>)
+    Failed(Vec<u8>)
+    Time(i64)
+    Bytes(Vec<u8>)
+}
+
+pub struct Running {}
+
+pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Running needs { files.Host } fails { Error } { fail .Limit }
+pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } { .Ended }
+pub fn Running.answer(mut r: Running, move answer: Answer) {}
+pub fn Running.is_limited(r: Running) -> bool { true }
+pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
+pub fn Running.fuel_left(r: Running) -> u64 { 0 }
+pub fn Running.missing(mut r: Running, source: [u8], mut tree: files.Volume) -> Option<Vec<Vec<u8>>> needs { files.Host } { .Some([]) }

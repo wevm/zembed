@@ -1,16 +1,27 @@
-// Python's place in a core built without it, as src/python/none.zig is at 6818f0cd, under the
-// names src/sdk/python.zig exposes to the runtime.
+// Ports `Running` and `Bridge` of src/sdk/python.zig at 3f7b3592: Python on a runtime's volume.
 //
-// `Running.advance` returns when the script ends, when its slice is spent, or when it calls a
-// tool, a clock or the entropy source, as `Stop` says. The caller answers with `Running.answer`
-// and advances again.
+// A run never calls its host. `Running.advance` returns when the script ends, when its slice is
+// spent, or when it calls a tool, a clock or the entropy source, as `Stop` says. The caller answers
+// with `Running.answer` and advances again. Every file operation goes through the volume with the
+// view's access, so Python finds the files that the host, JavaScript and the shell find. The volume
+// passes through each call by `mut`, so no run holds it between slices.
 namespace python.host
 
-/// Whether this package runs scripts. The runtime refuses the `py` tool without it.
-pub const AVAILABLE: bool = false
+/// Whether this package runs scripts. The runtime refuses the `py` tool without it, and a build that
+/// turns it off links no interpreter.
+pub const AVAILABLE: bool = true
 
-/// The most arguments after `-c` a run takes.
+/// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.zon.
 pub const MAX_ARGV: u64 = 15
+
+/// The fuel of one slice.
+const SLICE_FUEL: u64 = 1_048_576
+/// Offsets are 32 bits, so the heap stays below 4 GiB.
+const MAX_HEAP: u64 = 2_147_483_648
+/// The prelude and the builtins need this much heap before a script runs.
+const MIN_HEAP: u64 = 4_194_304
+
+const CLOCKS: [python.Clock; 4] = [.Realtime, .Monotonic, .Process, .Thread]
 
 @derive(Copy, Eq, Show)
 pub enum Error { OutOfMemory, Limit }
@@ -21,8 +32,10 @@ pub struct Invocation {
     stdin: Vec<u8> = []
     /// The `NAME=VALUE` strings `os.environ` holds.
     env: Vec<Vec<u8>> = []
+    /// The script reaches the volume. Without it each path is missing.
     files: bool = false
     cwd: Vec<u8> = []
+    /// The roots of `files.Access`, separated by zero bytes.
     read: Vec<u8> = []
     write: Vec<u8> = []
     fuel: u64
@@ -31,13 +44,20 @@ pub struct Invocation {
     time: i64 = 0
     /// Guest code reads the host's clocks and entropy. Without them the wall clock reads zero.
     host: bool = false
-    /// The script reaches the runtime's tools.
-    tools: bool = false
+    /// A tool's answer comes after the run gave control back, so no nested run may call one.
+    tools_wait: bool = false
+    /// The run's level in the runtime's call tree. Its nested runs count from here toward the
+    /// tree's limit of 16 levels.
     depth: u8 = 0
+    /// `sys.argv[0]`: `-c` for a source, `-` for one read from stdin, `-m` for a module the source
+    /// runs, or the script's path as the command names it.
     argv0: Vec<u8>
+    /// The name tracebacks give the source, and `__main__.__file__` unless it starts with `<`.
     filename: Vec<u8>
-    /// A script on the volume that the run reads in place of `source`.
+    /// A script on the volume at this absolute path, which the run reads in place of `source` and
+    /// names as its file.
     script: Option<Vec<u8>> = .None
+    /// The command's name, which starts the error for a script the run cannot read.
     program: Vec<u8>
 }
 
@@ -45,36 +65,303 @@ pub struct Execution { exit_code: u8 = 0, stdout: Vec<u8> = [], stderr: Vec<u8> 
 
 pub enum Stop {
     Ended
+    /// The slice is spent.
     Sliced
-    /// A call of the tool `name` with JSON text.
+    /// A call of the tool `name` with JSON text, empty for a call without an argument.
     Tool { name: Vec<u8>, input: Vec<u8> }
     Clock(python.Clock)
+    /// The bytes of entropy the script reads.
     Entropy(u32)
 }
 
+/// The caller's answer to the last stop.
 pub enum Answer {
+    /// A tool's result as JSON text.
     Value(Vec<u8>)
+    /// The message of a tool that failed.
     Failed(Vec<u8>)
+    /// A clock's reading in nanoseconds.
     Time(i64)
+    /// The entropy, or fewer bytes than asked when the source failed.
     Bytes(Vec<u8>)
 }
 
-pub struct Running { priv fuel: u64 }
-
-pub fn Running.create(move invocation: Invocation) -> Running fails { Error } {
-    assert invocation.fuel > 0
-    assert invocation.argv.len() <= MAX_ARGV
-    fail .Limit
+/// The volume as the machine's file system, with one view's access.
+struct Bridge {
+    files: bool
+    cwd: Vec<u8>
+    read: Vec<u8>
+    write: Vec<u8>
+    time: i64
+    /// An operation waited on an unloaded file of a lazy mount.
+    pended: bool = false
 }
 
-/// Runs one slice.
-pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } { .Ended }
+pub struct Running { priv m: python.Machine, priv bridge: Bridge, priv result: Option<python.Result> }
 
-pub fn Running.answer(mut r: Running, move answer: Answer) {}
+/// Builds the machine and compiles the source, with no slice run.
+pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Running needs { files.Host } fails { Error } {
+    let i = invocation
+    assert i.fuel > 0
+    assert i.argv.len() <= MAX_ARGV
+    if !AVAILABLE || i.memory < MIN_HEAP { fail .Limit }
+    let served = i.files
+    let argv: Vec<Vec<u8>> = [i.argv0]
+    for arg in i.argv { argv.push(arg.clone()) }
+    let made = python.Machine.new(python.Options {
+        memory: std.num.min(i.memory, MAX_HEAP).to_u32() & 0xFFFF_FFF8
+        fuel: i.fuel
+        serves: python.Serves {
+            files: served, utime: served, read_range: served, lstat: served, chmod: served, chown: served, symlink: served, readlink: served, link: served
+            tools: true, tools_wait: i.tools_wait, clock: i.host
+        }
+        argv
+        stdin: i.stdin
+        cwd: i.cwd.clone()
+        env: i.env
+    }) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
+    made.vm.level = i.depth
+    let r = Running { m: made, bridge: Bridge { files: served, cwd: i.cwd, read: i.read, write: i.write, time: i.time }, result: .None }
+    let (source, filename) = match i.script {
+        .None => (i.source, i.filename),
+        .Some(path) => {
+            let .Some(text) = r.read_script(i.program, path, mut tree)? else { return r }
+            (text, path)
+        },
+    }
+    if !r.m.start(source, filename) { fail .OutOfMemory }
+    r
+}
 
-pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
+/// The script at `path`, or none after the run ends with CPython's error for a file it cannot open:
+/// status 2, or 1 for a directory without `__main__.py`.
+priv fn Running.read_script(mut r: Running, program: [u8], path: [u8], mut tree: files.Volume) -> Option<Vec<u8>> needs { files.Host } fails { Error } {
+    assert !path.is_empty()
+    let done = if r.bridge.files { try r.bridge.read_file(path, 0, files.MAX_FILE, mut tree) } else { Result<Vec<u8>, python.Error>.Err(.NotFound) }
+    let failure = match move done {
+        .Ok(text) => { return .Some(text) },
+        .Err(e) => e,
+    }
+    let why: [u8] = match failure {
+        .OutOfMemory => { fail .OutOfMemory },
+        .IsDirectory => "",
+        .Denied | .NotPermitted => "[Errno 13] Permission denied",
+        _ => "[Errno 2] No such file or directory",
+    }
+    let status: u8 = if failure == .IsDirectory { 1 } else { 2 }
+    r.m.vm.stderr = if status == 1 {
+        python.cat([program, ": can't find '__main__' module in '", path, "'\n"])
+    } else {
+        python.cat([program, ": can't open file '", path, "': ", why, "\n"])
+    }
+    r.result = .Some(python.Result { status })
+    .None
+}
 
-pub fn Running.fuel_left(r: Running) -> u64 { r.fuel }
+/// Runs to the end of the slice, or to a stop within it. The slice that a stop interrupted goes on
+/// after the answer.
+pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } {
+    if !AVAILABLE || r.result.is_some() { return .Ended }
+    loop {
+        match r.m.run(SLICE_FUEL) {
+            .Done(result) => {
+                r.result = .Some(result)
+                return .Ended
+            },
+            .Paused => { return .Sliced },
+            .Asking => {},
+        }
+        let reply = match r.m.vm.question() {
+            .None => python.unreachable(),
+            .Some(q) => match q.op {
+                .Tool => { return .Tool { name: q.path.clone(), input: q.data.clone() } },
+                .Clock => { return .Clock(CLOCKS[q.a.to_u64()]) },
+                .Entropy => { return .Entropy(q.a.to_u32()) },
+                _ => r.bridge.serve(q, mut tree),
+            },
+        }
+        r.m.vm.answer(reply)
+    }
+}
 
-/// The modules among those the source imports that the machine lacks.
-pub fn Running.missing(mut r: Running, source: [u8]) -> Vec<Vec<u8>> { [] }
+/// Answers the tool, the clock or the entropy that `advance` stopped at.
+pub fn Running.answer(mut r: Running, move answer: Answer) {
+    r.m.vm.answer(match move answer {
+        .Value(bytes) | .Bytes(bytes) => python.Reply { bytes },
+        .Failed(bytes) => python.Reply { bytes, failed: true },
+        .Time(value) => python.Reply { value },
+    })
+}
+
+/// Whether the run met a bound, so `finish` fails.
+pub fn Running.is_limited(r: Running) -> bool {
+    match r.result {
+        .Some(done) => done.limited.is_some(),
+        .None => true,
+    }
+}
+
+/// The execution of an ended run. A run that met a bound fails.
+pub fn Running.finish(move r: Running) -> Execution fails { Error } {
+    if r.is_limited() { fail .Limit }
+    let Running { m, result, .. } = r
+    let done = python.must(result)
+    Execution { exit_code: done.status, stdout: m.vm.stdout, stderr: m.vm.stderr }
+}
+
+/// The fuel the run has left, ended or not.
+pub fn Running.fuel_left(r: Running) -> u64 { r.m.vm.fuel }
+
+/// The top-level modules that the imports of `source` name and the machine cannot import, before any
+/// slice runs. None when a lookup waits on an unloaded file of a lazy mount, since the scan cannot
+/// then decide.
+pub fn Running.missing(mut r: Running, source: [u8], mut tree: files.Volume) -> Option<Vec<Vec<u8>>> needs { files.Host } {
+    assert r.result.is_none()
+    r.bridge.pended = false
+    let names: Vec<Vec<u8>> = []
+    for name in python.imports.imported(source) { if !r.importable(name, mut tree) { names.push(name.clone()) } }
+    if !AVAILABLE || r.bridge.pended { .None } else { .Some(names) }
+}
+
+priv fn Running.importable(mut r: Running, name: [u8], mut tree: files.Volume) -> bool needs { files.Host } {
+    loop {
+        if r.m.importable(name) is .Some(found) { return found }
+        // A lookup reads files alone.
+        let reply = match r.m.vm.question() {
+            .Some(q) => r.bridge.serve(q, mut tree),
+            .None => python.unreachable(),
+        }
+        r.m.vm.answer(reply)
+    }
+}
+
+// ## Files
+
+priv fn Bridge.serve(mut b: Bridge, q: python.Ask, mut tree: files.Volume) -> python.Reply needs { files.Host } {
+    match try b.file(q, mut tree) {
+        .Ok(reply) => reply,
+        .Err(e) => python.Reply { error: .Some(e) },
+    }
+}
+
+priv fn Bridge.file(mut b: Bridge, q: python.Ask, mut tree: files.Volume) -> python.Reply needs { files.Host } fails { python.Error } {
+    let r = files.Request { op: .Read, path: q.path }
+    match q.op {
+        .Read => { return python.Reply { bytes: b.read_file(q.path, 0, files.MAX_FILE, mut tree)? } },
+        // A file of the volume holds at most `MAX_FILE` bytes, so a start past it reads nothing.
+        .ReadRange => {
+            let most = files.MAX_FILE.to_u64()
+            return python.Reply { bytes: b.read_file(q.path, std.num.min(q.a.to_u64(), most).to_u32(), std.num.min(q.b.to_u64(), most).to_u32(), mut tree)? }
+        },
+        .Stat | .Lstat => {
+            r.op = if q.op == .Stat { .Stat } else { .Lstat }
+            return python.Reply { stat: described(b.apply(r, mut tree)?) }
+        },
+        .List => {
+            r.op = .List
+            let reply = b.apply(r, mut tree)?
+            return python.Reply { names: if reply.count == 0 { [] } else { names_in(tree.data(reply)) } }
+        },
+        .Readlink => {
+            r.op = .Readlink
+            r.end = files.MAX_FILE
+            let reply = b.apply(r, mut tree)?
+            return python.Reply { bytes: tree.data(reply).to_vec() }
+        },
+        .Write => {
+            r.op = if q.a == 1 { .Append } else { .Upsert }
+            r.a = q.data
+        },
+        // Bit 4 removes only an empty directory and bit 2 only a file, as rmdir and unlink do.
+        .Remove => {
+            r.op = .Remove
+            r.start = if q.a == 1 { 4 } else { 2 }
+        },
+        .Mkdir => r.op = .Mkdir,
+        .Rename => {
+            r.op = .Rename
+            r.a = q.data
+        },
+        .Utime => {
+            r.op = .Utimes
+            r.atime = q.a
+            r.mtime = q.b
+        },
+        .Chmod => {
+            r.op = .Chmod
+            r.start = q.a.to_u32() & 0xFFF
+        },
+        .Chown => {
+            r.op = .Chown
+            r.start = q.a.to_u32()
+            r.end = q.b.to_u32()
+        },
+        .Symlink => {
+            r.op = .Symlink
+            r.a = q.data
+        },
+        .Link => {
+            r.op = .Link
+            r.a = q.data
+        },
+        // `Serves` leaves `WriteAt` out, and the caller of `advance` answers the others.
+        .WriteAt | .Clock | .Entropy | .Tool => { fail .Invalid },
+    }
+    let _ = b.apply(r, mut tree)?
+    python.Reply {}
+}
+
+/// The names a listing holds, each ended by a zero byte or the end.
+priv fn names_in(text: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), 0)
+        if end > at { out.push(text[at..end].to_vec()) }
+        at = end + 1
+    }
+    out
+}
+
+/// At most `len` bytes of the file `path` from byte `start`.
+priv fn Bridge.read_file(mut b: Bridge, path: [u8], start: u32, len: u32, mut tree: files.Volume) -> Vec<u8> needs { files.Host } fails { python.Error } {
+    let reply = b.apply(files.Request { op: .Read, path, start, end: len }, mut tree)?
+    tree.data(reply).to_vec()
+}
+
+priv fn Bridge.apply(mut b: Bridge, r: files.Request, mut tree: files.Volume) -> files.Reply needs { files.Host } fails { python.Error } {
+    let stamped = r
+    stamped.time = .Some(b.time)
+    match try tree.apply(files.Access { cwd: b.cwd, read: b.read, write: b.write }, stamped) {
+        .Ok(reply) => reply,
+        .Err(e) => {
+            if e == .Pending { b.pended = true }
+            fail file_error(e)
+        },
+    }
+}
+
+priv fn described(r: files.Reply) -> python.Stat {
+    assert !(r.meta.is_link() && r.whole)
+    python.Stat {
+        directory: r.whole, link: r.meta.is_link(), size: r.count.to_u64(), mtime_ns: r.meta.mtime, atime_ns: .Some(r.meta.atime), ctime_ns: .Some(r.meta.ctime)
+        mode: r.meta.mode & 0xFFF, nlink: r.meta.nlink, uid: r.meta.uid, gid: r.meta.gid
+    }
+}
+
+priv fn file_error(e: files.Error) -> python.Error {
+    match e {
+        .NotFound => .NotFound,
+        .Exists => .Exists,
+        .Denied => .Denied,
+        .IsDirectory => .IsDirectory,
+        .NotDirectory => .NotDirectory,
+        .NotEmpty => .NotEmpty,
+        .OutOfMemory => .OutOfMemory,
+        .Limit => .NoSpace,
+        .Unsupported => .NotPermitted,
+        .Loop => .Loop,
+        .CrossDevice => .CrossDevice,
+        _ => .Invalid,
+    }
+}

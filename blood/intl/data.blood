@@ -88,8 +88,8 @@ pub fn open(bytes: [u8], kind: u16) -> Option<File> {
     }
     if f.strings == 0 || f.strings > 0x1_0000 { return .None }
     if f.ends > len || (len - f.ends) / 4 < f.strings + 1 { return .None }
-    // Zig subtracts before it compares, so a pool past the end stops its process.
     if f.pool > len || read32(bytes, f.ends + f.strings * 4) > len - f.pool { return .None }
+    if f.tables != 0 && f.directory < HEADER_LEN { return .None }
     if f.directory > len || (len - f.directory) / 12 < f.tables { return .None }
     for i in 0..f.tables {
         let d = f.directory + i * 12

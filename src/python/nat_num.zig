@@ -248,8 +248,6 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "box", .func = box, .kind = .function },
     .{ .owner = .native, .name = "hash_int", .func = hashInt, .kind = .function },
     .{ .owner = .native, .name = "unbox", .func = unboxNative, .kind = .function },
-    .{ .owner = .native, .name = "float_round", .func = floatRoundNative, .kind = .function },
-    .{ .owner = .native, .name = "format_float", .func = formatFloatNative, .kind = .function },
 } ++ operatorEntries(.int, &all_ops, true, false) ++ operatorEntries(.float, &float_ops, true, false) ++
     operatorEntries(.complex, &complex_ops, true, false);
 
@@ -298,7 +296,13 @@ fn hashInt(vm: *Vm, a: Args) Err!Value {
 }
 
 fn box(vm: *Vm, a: Args) Err!Value {
-    return boxAs(vm, a.at(0).asRef(), a.at(1));
+    const cls = a.at(0).asRef();
+    const inner = object.classOf(vm, a.at(1));
+    // A boxed cell holds a value of the builtin class that its own class extends.
+    const builtin = object.isBuiltinClass(vm, inner) and inner != vm.class(.object);
+    const extends = object.layoutKind(vm, cls) == .boxed and object.isSubclass(vm, cls, inner);
+    if (inner != cls and !(builtin and extends)) return vm.typeError("box() needs a value of the class's base", .{});
+    return boxAs(vm, cls, a.at(1));
 }
 
 fn unboxNative(vm: *Vm, a: Args) Err!Value {
@@ -536,6 +540,7 @@ fn bitLength(vm: *Vm, a: Args) Err!Value {
 fn bitCount(vm: *Vm, a: Args) Err!Value {
     var buf: num.Small = undefined;
     const i = num.view(vm, a.at(0), &buf) orelse return vm.typeError("descriptor 'bit_count' requires an 'int' object", .{});
+    try num.chargePass(vm, i.mag.len, 1);
     var n: u64 = 0;
     for (i.mag) |l| n += @popCount(l);
     return num.fromU64(vm, n);
@@ -574,6 +579,7 @@ fn toBytes(vm: *Vm, a: Args) Err!Value {
     if (i.neg and !signed and big.trimmed(i.mag) != 0) return vm.raiseMsg(.OverflowError, "can't convert negative int to unsigned");
     const n: usize = @intCast(length);
     const out = try seq.newBytesLen(vm, n);
+    try num.chargePass(vm, @max(n / 8, i.mag.len), 8);
     const d = vm.heap.data(out.asRef());
     // Two's complement bytes, least significant first, then the overflow check.
     var carry: u16 = 1;
@@ -622,6 +628,7 @@ fn fromBytes(vm: *Vm, a: Args) Err!Value {
     }
     const data = seq.bytesOf(vm, src);
     const n = data.len;
+    try num.chargePass(vm, n / 8, 8);
     const off = try vm.heap.newBig(vm.class(.int), @intCast(n / 8 + 2), false);
     const l = vm.heap.limbs(off);
     @memset(l, 0);
@@ -747,15 +754,6 @@ fn floatRound(vm: *Vm, a: Args) Err!Value {
     }
     const n = num.toI64(vm, unboxed(vm, nd)) orelse (if (num.isNegative(vm, unboxed(vm, nd))) @as(i64, -1000) else 1000);
     return Value.float(try num.roundFloat(vm, x, n));
-}
-
-fn floatRoundNative(vm: *Vm, a: Args) Err!Value {
-    return Value.float(try num.roundFloat(vm, a.at(0).asFloat(), a.at(1).asSmall()));
-}
-
-fn formatFloatNative(vm: *Vm, a: Args) Err!Value {
-    // `format_float(x, spec)`: a float through the format mini-language, for `%` formatting.
-    return try num.format(vm, a.at(0), text.slice(vm, a.at(1))) orelse .none;
 }
 
 fn floatIsInteger(vm: *Vm, a: Args) Err!Value {

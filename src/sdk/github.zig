@@ -352,6 +352,9 @@ pub const GitHub = struct {
         const tree = std.json.parseFromSliceLeaky(TreeJson, arena.allocator(), json, .{
             .ignore_unknown_fields = true,
         }) catch return error.Storage;
+        const kept = self.entries.items.len;
+        // A refused reply leaves no entry behind, since a retry adds each of them again.
+        errdefer while (self.entries.items.len > kept) self.gpa.free(self.entries.pop().?.path);
         self.entries.ensureUnusedCapacity(self.gpa, tree.tree.len) catch return error.Storage;
         for (tree.tree) |item| {
             // A blob of mode 120000 holds a symbolic link's target.
@@ -550,24 +553,26 @@ pub const GitHub = struct {
             try url.print("https://api.github.com/repos/{s}/{s}/commits?sha={s}&per_page={d}&page={d}", .{
                 self.options.owner, self.options.repo, &commit, size, self.commits.count() / size + 1,
             });
-            if (try self.loadPage(url.text()) < size) break;
+            if (try self.loadPage(url.text(), size) < size) break;
         }
         const head = git.parseOid(&commit).?;
         const text = self.commits.get(head) orelse return error.Storage;
-        // Each commit's first line names its tree, and `loadPage` checked the digits.
+        // Each commit's first line names its tree, and `commitOf` checked the digits.
         self.root = git.parseOid(text[5..45]).?;
         self.nameObjects() catch return error.Storage;
         self.listed = true;
     }
 
-    // Reads one page whole or not at all, and returns the commits it held.
-    fn loadPage(self: *GitHub, url: []const u8) Failure!u32 {
+    // Reads one page of at most `size` commits whole or not at all, and returns the commits it
+    // held. A longer page would shift every later one, so it is no reply to the request.
+    fn loadPage(self: *GitHub, url: []const u8, size: u32) Failure!u32 {
         var body: std.Io.Writer.Allocating = .init(self.gpa);
         defer body.deinit();
         try self.get(url, "application/vnd.github+json", &body.writer);
         var scratch: std.heap.ArenaAllocator = .init(self.gpa);
         defer scratch.deinit();
         const page = try listOf(scratch.allocator(), body.written());
+        if (page.len > size) return error.Storage;
         const before_page = self.commits.count();
         errdefer self.commits.shrinkRetainingCapacity(before_page);
         for (page) |item| {
@@ -590,7 +595,10 @@ pub const GitHub = struct {
     ) Failure![]const u8 {
         if (git.parseOid(json.tree.sha) == null) return error.Storage;
         for (parents) |parent| if (git.parseOid(parent.sha) == null) return error.Storage;
-        return (git.commitText(arena, sha, json, parents) catch return error.Storage) orelse error.Storage;
+        const text = (git.commitText(arena, sha, json, parents) catch return error.Storage) orelse
+            return error.Storage;
+        // A signed payload is GitHub's text, so its lines have had no check.
+        return if (git.namesObjects(text)) text else error.Storage;
     }
 
     fn nameObjects(self: *GitHub) Allocator.Error!void {

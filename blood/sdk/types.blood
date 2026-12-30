@@ -42,6 +42,8 @@ pub service Host {
     fn now() -> i64;
     /// The system's monotonic clock in nanoseconds.
     fn awake() -> i64;
+    /// The processor time the process spent, or this thread with `thread`, in nanoseconds.
+    fn cpu(thread: bool) -> i64 { 0 }
     /// `len` bytes of the system's entropy.
     fn entropy(len: u64) -> Vec<u8>;
     /// The clock that replaces the system's, in milliseconds, when `Setup.clock` is set.
@@ -57,6 +59,12 @@ pub service Host {
     fn pause();
     /// Whether each cell's heap starts small and grows (`cell.Host.grows`).
     fn grows() -> bool { false }
+    /// The memory services of `cell.Host`, by the same names. A host without them runs the same
+    /// cells with copies and page faults instead.
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { .Copy }
+    fn release(mut bytes: [u8]) -> bool { false }
+    fn commits() -> bool { false }
+    fn commit(mut bytes: [u8]) {}
     /// What the linked image serves.
     fn linked() -> Library;
     /// The trailer entry of each locale file the program links or names, sorted by tag, or empty
@@ -276,7 +284,9 @@ pub struct Setup {
 
 /// What the lock orders: file calls, admissions and revocations.
 pub struct Core {
-    tree: files.Volume
+    /// The private files, in a vector of one. A mutex moves the value it guards out and back, and
+    /// the volume alone takes over 900 bytes.
+    tree: Vec<files.Volume>
     has_tree: bool = false
     policies: Vec<Policy> = []
     /// The slots that ended runs and actions gave back.
@@ -303,6 +313,8 @@ pub struct Core {
     active: u32 = 0
     /// The last work token.
     tokens: u64 = 0
+    /// The heap of the last run that ended, which the next one opens on.
+    heap: cell.Memory = cell.Memory {}
 }
 
 /// One share of a runtime.

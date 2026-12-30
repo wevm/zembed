@@ -53,6 +53,8 @@ struct Sink {
     /// A direct walk met what it cannot write in place: a wide unit, no room, or a value whose
     /// writing allocates.
     failed: bool = false
+    /// The walk failed for want of room alone.
+    full: bool = false
     stop_at_promise: bool
     /// Scratch for the text of a number.
     text: Vec<u8> = []
@@ -74,6 +76,7 @@ priv fn put_unit_checked(mut vm: js.Vm, mut sink: Sink, u: u16) {
     match sink.mode {
         .Direct => {
             sink.failed = true
+            sink.full = u < 0x100
             return
         },
         .Count => {
@@ -99,6 +102,7 @@ priv fn claim_units(mut sink: Sink, n: u32) -> bool {
         .Direct => {
             if n > sink.cap.saturating_sub(sink.len) {
                 sink.failed = true
+                sink.full = true
                 return false
             }
         },
@@ -179,6 +183,13 @@ pub fn run(
             .Retry => return .None,
             .Written => {
                 if !sink.failed { return .Some(js.Value.string(claim_narrow(mut vm, sink.len))) }
+                // The text is longer than the room, so counting it would end in the same failure. A
+                // heap that can still grow makes room first. Each round asks for twice as much, so
+                // the rounds end at its ceiling.
+                if sink.full && !vm.gc_retry && vm.heap.growable() {
+                    vm.heap.need = std.num.min(room.to_u64() * 2, 0xFFFF_FFFF).to_u32()
+                    fail js.Error.NeedGc
+                }
             },
         }
     }

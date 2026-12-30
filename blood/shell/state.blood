@@ -394,6 +394,8 @@ pub struct Exec {
     last_called: bool = false
     argv: Vec<Vec<u8>> = []
     expanded: bool = false
+    /// How many words assign before the command.
+    assigns: u32 = 0
     outsubs: Vec<OutSub> = []
     parked: Option<Resume> = Option.None
 }
@@ -503,7 +505,16 @@ pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
 pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
 /// A command for the host.
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64 }
+pub struct HostCall {
+    argv: Vec<Vec<u8>>
+    cwd: Vec<u8>
+    stdin: Vec<u8>
+    env: Vec<Entry>
+    fuel: u64
+    /// The most memory a nested interpreter may take, and what the run has free for it.
+    memory: u64
+    room: u64
+}
 
 /// The host's answer. A `status` of `None` means it has no such command.
 pub struct HostReply {
@@ -521,12 +532,16 @@ pub struct HostReply {
 /// Runs a command for a shell that the shell started inside one step, as `awk`'s `system` and
 /// `fd -x` do. That step cannot wait for `Process.asks`, so the command runs at once.
 pub service Commands default Commands.None {
-    fn run(call: HostCall) -> HostReply;
+    /// `volume` holds the volume of the shell that asked, or nothing for a run without one.
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply;
+    /// Whether the owner ended the run at the file call that just failed. The shell then runs no
+    /// further step.
+    fn stopped() -> bool { false }
 }
 
 /// No such command.
 pub layer Commands.None: Commands {
-    fn run(call: HostCall) -> HostReply { HostReply { status: .None } }
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply { HostReply { status: .None } }
 }
 
 /// What a step of the shell may reach outside of it.
@@ -534,6 +549,8 @@ pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {
+    /// The bytes the run's processes share.
+    memory: u64 = 0
     /// The processes in the order they started. The slot of the running one is vacant.
     procs: Vec<Shell> = []
     at: u64 = 0
@@ -614,9 +631,12 @@ pub struct Shell {
     bad_write: bool = false
     /// The command read a device without an end.
     endless: bool = false
-    /// What an arithmetic error names first, such as `((`.
-    arith_label: Vec<u8> = []
+    /// What an arithmetic error names first.
+    arith_label: ArithLabel = .None
     arith_cache: ArithCache = ArithCache {}
+    /// The memory of the last evaluation, for the next one.
+    arith_stack: Vec<ArithSlot> = []
+    arith_frames: Vec<ArithFrame> = []
     arith_failure: ArithFailure = ArithFailure {}
     arith_unbound: bool = false
     redirect_failed: bool = false
@@ -633,9 +653,20 @@ pub struct Shell {
     persist: Vec<Open> = []
     timeouts: Vec<Timeout> = []
     signal_end: u32 = 0
+    /// `probe_arguments` runs a tool: its first read, write or file request sets `probed` and fails.
+    probe: bool = false
+    probed: bool = false
     resuming: Option<Resume> = Option.None
     parking: Option<Resume> = Option.None
     expander: Expander = Expander {}
+    /// Buffers of commands that ended, which the words of the next command fill again.
+    spare: Vec<Vec<u8>> = []
+    spare_argv: Vec<Vec<u8>> = []
+    /// Where `$BASH_COMMAND` and `$_` stood in the table of variables last.
+    command_at: u64 = 0
+    /// Where recent names stood in the table of builtins.
+    builtins_at: [u8; 32] = [0; 32]
+    last_at: u64 = 0
     history: History = History {}
     /// The operands of the declaration builtin that runs.
     decls: Decls = Decls {}
@@ -646,6 +677,29 @@ pub struct Shell {
 }
 
 pub fn Shell.new() -> Shell { Shell { env: Env.new() } }
+
+/// The most spare buffers, and the most bytes one holds.
+const MAX_SPARE: u64 = 16
+const MAX_SPARE_BYTES: u64 = 256
+
+/// A copy of `text` in a spare buffer.
+fn Shell.copy_word(mut sh: Shell, text: [u8]) -> Vec<u8> {
+    let .Some(v) = sh.spare.try_pop() else { return text.to_vec() }
+    v.push_bytes(text)
+    v
+}
+
+/// Keeps the buffer of `text` for `copy_word`.
+fn Shell.recycle(mut sh: Shell, move text: Vec<u8>) {
+    if sh.spare.len() >= MAX_SPARE || text.cap() == 0 || text.cap() > MAX_SPARE_BYTES { return }
+    text.clear()
+    sh.spare.push(text)
+}
+
+fn Shell.recycle_argv(mut sh: Shell, move argv: Vec<Vec<u8>>) {
+    while argv.try_pop() is .Some(word) { sh.recycle(word) }
+    if argv.cap() <= MAX_SPARE { sh.spare_argv = argv }
+}
 
 pub fn Shell.new_out(mut sh: Shell, move o: Out) -> u32 {
     if sh.k.free_outs.try_pop() is .Some(id) {

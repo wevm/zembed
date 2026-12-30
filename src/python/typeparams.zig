@@ -176,7 +176,6 @@ pub fn wrap(gpa: Allocator, params: []const Param, inner: *Stmt, decorators: []*
 /// function that computes the value and returns `_typing._make_typealias` over it. The value
 /// evaluates on first access, as CPython's does.
 pub fn alias(gpa: Allocator, name: []const u8, params: []const Param, value: *Expr, line: u32) Error!*Stmt {
-    assert(name.len > 0);
     assert(line >= 1);
     const b: Builder = .{ .gpa = gpa, .line = line };
     var body: std.ArrayList(*Stmt) = .empty;

@@ -261,9 +261,18 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Hos
     if items.is_empty() { return .Some(0) }
     let s = b"( __xargs_status=0\n".to_vec()
     if o.replace is .Some(r) {
+        // An empty replacement string stands once in an empty argument and without end in any other,
+        // which GNU xargs refuses. It never stands in the command's name.
         for item in items {
             let line: Vec<Vec<u8>> = []
-            for arg in o.command { line.push(shell.replace_all(arg, r, item.text)) }
+            for k in 0..o.command.len() {
+                let arg = o.command[k][..]
+                if r.is_empty() && k > 0 && !arg.is_empty() {
+                    complain(mut sh, ["command too long"])
+                    return .Some(1)
+                }
+                line.push(if r.is_empty() { if k == 0 { arg.to_vec() } else { item.text.clone() } } else { shell.replace_all(arg, r, item.text) })
+            }
             push_command(mut s, line, [], o)
         }
     } else { push_groups(mut s, items, o) }

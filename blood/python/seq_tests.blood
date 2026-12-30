@@ -1,0 +1,63 @@
+// Slices of text against a list of its characters, and the charge of a comparison against the first
+// byte that differs.
+namespace python.seq
+
+/// A text of characters of one to four bytes, and its characters.
+priv fn chars(mut t: std.Tape) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    for _ in 0..t.uint_span(1, 30) {
+        let c: Vec<u8> = []
+        python.text.push_cp(mut c, [0x41u32, 0x7f, 0x80, 0xe9, 0x7ff, 0x800, 0x20ac, 0xffff, 0x10000, 0x1f600][t.pick(10)])
+        all.push(c)
+    }
+    all
+}
+
+priv fn bound(mut t: std.Tape) -> Option<i64> { if t.pick(4) == 0 { .None } else { .Some(t.int_span(-35, 35)) } }
+
+priv fn slices(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "slices", seed: 12, trials: 3_000 }) { mut t =>
+        let all = chars(mut t)
+        let step = match t.pick(6) {
+            0 => std.i64.MIN + 1,
+            1 => std.i64.MAX,
+            _ => t.int_span(-7, 7),
+        }
+        if step == 0 { return true }
+        let r = adjust_indices(bound(mut t), bound(mut t), step, all.len())
+        let text: Vec<u8> = []
+        for c in all { text.push_bytes(c) }
+        let expected: Vec<u8> = []
+        for i: u64 in 0..r.len { expected.push_bytes(all[(r.start + i.to_i64() * r.step).to_u64()]) }
+        // A step short by one stays in the text and reaches other characters.
+        if bug { r.step -= if r.step > 0 { 1 } else { -1 } }
+        pick_chars(text, r) == expected
+    }
+}
+
+test "one walk over a text finds the characters of a slice" { slices(false).assert_ok() }
+
+test "the slice law catches a walk from another character" {
+    verify.breaks("walk", slices(true), .{}).assert_caught()
+}
+
+// The charge of a comparison follows the bytes before the first difference, in whole units.
+priv fn prefixes(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "prefixes", seed: 13, trials: 2_000 }) { mut t =>
+        let a: Vec<u8> = []
+        for _ in 0..t.uint_span(0, 1_100) { a.push('a') }
+        let b = a[..t.uint_span(0, a.len())].to_vec()
+        if t.bool() { b = a[..].to_vec() }
+        if b.len() > 0 && t.bool() { b[t.pick(b.len())] = 'b' }
+        let n = std.num.min(a.len(), b.len())
+        let at: u64 = 0
+        while at < n && a[at] == b[at] { at += 1 }
+        let got = python.ops.common(a, b)
+        if bug { got += python.PASS_UNIT }
+        got / python.PASS_UNIT == at / python.PASS_UNIT && got <= at
+    }
+}
+
+test "a comparison counts the bytes that two texts share" { prefixes(false).assert_ok() }
+
+test "the prefix law catches a unit too many" { verify.breaks("unit", prefixes(true), .{}).assert_caught() }

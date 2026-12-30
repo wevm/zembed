@@ -1,0 +1,279 @@
+// The twin of `blood/tools/pyprobe/host.zig`: an in-memory host for the machine's questions. Both keep
+// their files in a list and answer alike, so a comparison of two runs covers the file natives, and a
+// hash of the list covers what the runs wrote.
+namespace py_probe
+
+@derive(Copy, Eq, std.EnumTag)
+@repr(u8)
+enum Kind { File, Directory, Link }
+
+/// The modification time of an entry nobody set one for.
+const FRESH: i64 = 7
+
+/// The most links a path follows.
+const MAX_LINKS: u64 = 8
+
+/// The largest file a write past the end makes.
+const MAX_FILE: u64 = 16_777_216
+
+/// The bytes of a link are its target.
+struct Entry {
+    path: Vec<u8>
+    data: Vec<u8> = []
+    kind: Kind
+    mode: u32
+    mtime: i64 = FRESH
+    atime: i64 = FRESH
+    uid: u32 = 0
+    gid: u32 = 0
+    ino: u64
+}
+
+struct Host { entries: Vec<Entry> = [], inodes: u64 = 0, ticks: i64 = 0, seed: u64 = 0 }
+
+/// What a host serves with `full`, and what `plain` leaves out.
+const FULL: python.Serves = python.Serves {
+    files: true, utime: true, read_range: true, write_at: true, lstat: true, chmod: true, chown: true, symlink: true,
+    readlink: true, link: true, clock: true,
+}
+const PLAIN: python.Serves = python.Serves { files: true, clock: true }
+
+fn parent_of(path: [u8]) -> [u8] {
+    let slash: u64 = 0
+    for i in 0..path.len() { if path[i] == '/' { slash = i } }
+    if slash == 0 { b"/" } else { path[..slash] }
+}
+
+fn Host.add(mut h: Host, path: [u8], data: [u8], kind: Kind) {
+    h.inodes += 1
+    let mode: u32 = match kind {
+        .File => 0o644,
+        .Directory => 0o755,
+        .Link => 0o777,
+    }
+    h.entries.push(Entry { path: path.to_vec(), data: data.to_vec(), kind, mode, ino: h.inodes })
+}
+
+/// A host with the entries of a volume: a kind byte, the lengths of the path and the data, and both.
+fn load(volume: [u8], seed: u64) -> Host {
+    let h = Host { seed }
+    let at: u64 = 0
+    while at < volume.len() {
+        let kind = if volume[at] == 'd' { Kind.Directory } else { Kind.File }
+        let split = at + 9 + std.bytes.load_u32_le(volume, at + 1).to_u64()
+        let end = split + std.bytes.load_u32_le(volume, at + 5).to_u64()
+        h.add(volume[at + 9..split], volume[split..end], kind)
+        at = end
+    }
+    h
+}
+
+fn Host.find(h: Host, path: [u8]) -> Option<u64> {
+    for i in 0..h.entries.len() { if h.entries[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Where the links of `path` end, whether or not an entry is there.
+fn Host.follow(h: Host, path: [u8]) -> Vec<u8> fails { python.Error } {
+    let at = path.to_vec()
+    for _ in 0..MAX_LINKS {
+        let .Some(i) = h.find(at) else { return at }
+        if h.entries[i].kind != .Link { return at }
+        let target = h.entries[i].data
+        at = if target.len() > 0 && target[0] == '/' { target.clone() } else { python.cat([parent_of(at), b"/", target]) }
+    }
+    fail .Loop
+}
+
+fn Host.entry(h: Host, path: [u8]) -> u64 fails { python.Error } {
+    let .Some(i) = h.find(h.follow(path)?) else { fail .NotFound }
+    i
+}
+
+fn Host.file(h: Host, path: [u8]) -> u64 fails { python.Error } {
+    let i = h.entry(path)?
+    if h.entries[i].kind == .Directory { fail .IsDirectory }
+    i
+}
+
+fn Host.needs_parent(h: Host, path: [u8]) fails { python.Error } {
+    let i = h.entry(parent_of(path))?
+    if h.entries[i].kind != .Directory { fail .NotDirectory }
+}
+
+/// Fails unless a new entry fits at `path`.
+fn Host.needs_room(h: Host, path: [u8]) fails { python.Error } {
+    if h.find(path).is_some() { fail .Exists }
+    h.needs_parent(path)?
+}
+
+/// The name of `path` in the directory `parent`, when it lies there itself.
+fn name_in(path: [u8], parent: [u8]) -> Option<Vec<u8>> {
+    if path.len() < 2 || parent_of(path) != parent { return .None }
+    let from = if parent.len() == 1 { 1 } else { parent.len() + 1 }
+    .Some(path[from..].to_vec())
+}
+
+fn Host.is_empty(h: Host, dir: [u8]) -> bool {
+    for e in h.entries { if name_in(e.path, dir).is_some() { return false } }
+    true
+}
+
+fn Host.write(mut h: Host, path: [u8], data: [u8], append: bool) fails { python.Error } {
+    let to = h.follow(path)?
+    if h.find(to).is_none() {
+        h.needs_parent(to)?
+        h.add(to, [], .File)
+    }
+    let i = h.file(to)?
+    if !append { h.entries[i].data.clear() }
+    h.entries[i].data.push_bytes(data)
+}
+
+fn Host.write_at(mut h: Host, path: [u8], start: u64, data: [u8]) fails { python.Error } {
+    let i = h.file(path)?
+    if start > MAX_FILE { fail .NoSpace }
+    while h.entries[i].data.len() < start { h.entries[i].data.push(0) }
+    for k in 0..data.len() {
+        if start + k < h.entries[i].data.len() { h.entries[i].data[start + k] = data[k] } else { h.entries[i].data.push(data[k]) }
+    }
+}
+
+fn Host.remove(mut h: Host, path: [u8], directory: bool) fails { python.Error } {
+    let .Some(i) = h.find(path) else { fail .NotFound }
+    let is_directory = h.entries[i].kind == .Directory
+    if directory && !is_directory { fail .NotDirectory }
+    if !directory && is_directory { fail .IsDirectory }
+    if directory && !h.is_empty(path) { fail .NotEmpty }
+    let _ = try h.entries.remove(i)
+}
+
+fn Host.rename(mut h: Host, from: [u8], to: [u8]) fails { python.Error } {
+    let .Some(i) = h.find(from) else { fail .NotFound }
+    if from == to { return }
+    h.needs_parent(to)?
+    let below = python.cat([from, b"/"])
+    if to.starts_with(below) { fail .Invalid }
+    let moves_directory = h.entries[i].kind == .Directory
+    if h.find(to) is .Some(old) {
+        if h.entries[old].kind == .Directory != moves_directory {
+            fail if moves_directory { python.Error.NotDirectory } else { python.Error.IsDirectory }
+        }
+        h.remove(to, moves_directory)?
+    }
+    for k in 0..h.entries.len() {
+        let path = h.entries[k].path.clone()
+        if path == from || path[..].starts_with(below) { h.entries[k].path = python.cat([to, path[from.len()..]]) }
+    }
+}
+
+fn Host.stat(h: Host, i: u64) -> python.Stat {
+    let e = h.entries[i]
+    python.Stat {
+        directory: e.kind == .Directory, size: e.data.len(), mtime_ns: e.mtime, mode: e.mode, link: e.kind == .Link,
+        atime_ns: .Some(e.atime), uid: e.uid, gid: e.gid, ino: e.ino,
+    }
+}
+
+/// The next `n` random bytes, from Knuth's generator.
+fn Host.random(mut h: Host, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        h.seed = h.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push((h.seed >> 56).to_u8())
+    }
+    out
+}
+
+/// The wall clock reads 0 and each other clock 1 us more per read, as without a host.
+fn Host.now(mut h: Host, clock: i64) -> i64 {
+    if clock == 0 { return 0 }
+    h.ticks += 1000
+    h.ticks
+}
+
+fn Host.serve(mut h: Host, q: python.Ask) -> python.Reply {
+    match try h.answer(q) {
+        .Ok(reply) => reply,
+        .Err(e) => python.Reply { error: .Some(e) },
+    }
+}
+
+fn Host.answer(mut h: Host, q: python.Ask) -> python.Reply fails { python.Error } {
+    match q.op {
+        .Read => return python.Reply { bytes: h.entries[h.file(q.path)?].data.clone() },
+        .ReadRange => {
+            let i = h.file(q.path)?
+            let n = h.entries[i].data.len()
+            let from = std.num.min(q.a.to_u64(), n)
+            return python.Reply { bytes: h.entries[i].data[from..from + std.num.min(q.b.to_u64(), n - from)].to_vec() }
+        },
+        .Write => h.write(q.path, q.data, q.a == 1)?,
+        .WriteAt => h.write_at(q.path, q.a.to_u64(), q.data)?,
+        .Stat => return python.Reply { stat: h.stat(h.entry(q.path)?) },
+        .Lstat => {
+            let .Some(i) = h.find(q.path) else { fail .NotFound }
+            return python.Reply { stat: h.stat(i) }
+        },
+        .List => {
+            let dir = h.entries[h.entry(q.path)?].path.clone()
+            if h.entries[h.entry(q.path)?].kind != .Directory { fail .NotDirectory }
+            let names: Vec<Vec<u8>> = []
+            for e in h.entries { if name_in(e.path, dir) is .Some(name) { names.push(name) } }
+            return python.Reply { names }
+        },
+        .Remove => h.remove(q.path, q.a == 1)?,
+        .Mkdir => {
+            h.needs_room(q.path)?
+            h.add(q.path, [], .Directory)
+        },
+        .Rename => h.rename(q.path, q.data)?,
+        .Utime => {
+            let i = h.entry(q.path)?
+            h.entries[i].atime = q.a
+            h.entries[i].mtime = q.b
+        },
+        .Chmod => {
+            let i = h.entry(q.path)?
+            h.entries[i].mode = q.a.to_u32()
+        },
+        .Chown => {
+            let i = h.entry(q.path)?
+            h.entries[i].uid = q.a.to_u32()
+            h.entries[i].gid = q.b.to_u32()
+        },
+        .Symlink => {
+            h.needs_room(q.path)?
+            h.add(q.path, q.data, .Link)
+        },
+        .Readlink => {
+            let .Some(i) = h.find(q.path) else { fail .NotFound }
+            if h.entries[i].kind != .Link { fail .Invalid }
+            return python.Reply { bytes: h.entries[i].data.clone() }
+        },
+        .Link => {
+            let i = h.entry(q.path)?
+            if h.entries[i].kind == .Directory { fail .NotPermitted }
+            h.needs_room(q.data)?
+            let data = h.entries[i].data.clone()
+            h.add(q.data, data, .File)
+        },
+        .Clock => return python.Reply { value: h.now(q.a) },
+        .Entropy => return python.Reply { bytes: h.random(q.a.to_u64()) },
+        .Tool => fail .NotFound,
+    }
+    python.Reply {}
+}
+
+/// Each entry's fields and data in one text, whose hash names the volume's state.
+fn Host.state(h: Host) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for e in h.entries {
+        out.push_bytes(python.cat([
+            e.path, b" ", python.dec(e.kind.tag()), b" ", python.dec(e.mode.to_u64()), b" ", python.dec_i(e.mtime), b" ",
+            python.dec_i(e.atime), b" ", python.dec(e.uid.to_u64()), b" ", python.dec(e.gid.to_u64()), b" ", python.dec(e.data.len()),
+            b"\n", e.data, b"\n",
+        ]))
+    }
+    out
+}

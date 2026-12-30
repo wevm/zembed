@@ -273,14 +273,19 @@ priv fn by_filtered(a: [u8], b: [u8], o: Order) -> i64 {
     }
 }
 
-/// -1, 0 or 1. A NaN equals everything.
+/// -1, 0 or 1.
 priv fn by_float(x: f64, y: f64) -> i64 { if x < y { -1 } else if x > y { 1 } else { 0 } }
+
+/// Orders two numbers of `-g`, a NaN below every number.
+priv fn by_general(x: f64, y: f64) -> i64 {
+    if x.is_nan() || y.is_nan() { (if x.is_nan() { 0 } else { 1 }) - (if y.is_nan() { 0 } else { 1 }) } else { by_float(x, y) }
+}
 
 priv fn compare_key(x: [u8], y: [u8], o: Order) -> i64 {
     let r = if o.numeric { by_float(numeric(x), numeric(y)) } else if o.general {
         let a = general(x)
         let b = general(y)
-        if a is .Some(m) && b is .Some(n) { by_float(m, n) } else { (if a is .Some(_) { 1 } else { 0 }) - (if b is .Some(_) { 1 } else { 0 }) }
+        if a is .Some(m) && b is .Some(n) { by_general(m, n) } else { (if a is .Some(_) { 1 } else { 0 }) - (if b is .Some(_) { 1 } else { 0 }) }
     } else if o.human {
         let a = human(x)
         let b = human(y)
@@ -490,7 +495,7 @@ priv fn radix_sort(mut lines: Vec<Line>, text: [u8], bytes: bool) {
             while end < r.end && lines[end].rank == lines[start].rank { end += 1 }
             let offset = r.offset + 8
             if end - start < 2 {} else if !bytes || end - start < 32 || ended(lines[start..end], offset) {
-                std.slice.sort_by(mut lines[start..end], |a, b| std.bytes.cmp(a.of(text), b.of(text)))
+                files.sort_by(mut lines[start..end], |a, b| std.bytes.cmp(a.of(text), b.of(text)))
             } else {
                 for k in start..end {
                     let line = lines[k].of(text)
@@ -515,7 +520,7 @@ priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
     let g = o.global
     let whole = o.keys.is_empty() && !(g.general || g.human || g.month || g.version || g.random || g.filters())
     if !whole || g.numeric && (o.stable || o.unique) {
-        std.slice.sort_by(mut lines, |a, b| ordering(o.compare(a.of(text), b.of(text))))
+        files.sort_by(mut lines, |a, b| ordering(o.compare(a.of(text), b.of(text))))
         return
     }
     for k in 0..lines.len() {

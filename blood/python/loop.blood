@@ -141,11 +141,11 @@ const JUMP_IF_FALSE: u64 = python.code.Op.PopJumpIfFalse.tag()
 const JUMP_IF_TRUE: u64 = python.code.Op.PopJumpIfTrue.tag()
 const STORE_FAST: u64 = python.code.Op.StoreFast.tag()
 
+/// A tuple of this many items costs fuel for its bytes, which `exec` charges.
+const LONG_TUPLE: u64 = (python.LONG_PASS - HEADER_SIZE.to_u64()) / 8
+
 /// The most fuel any instruction charges in the loop.
 const MAX_COST: u64 = 2
-/// The fuel of a `build_slice` and the subscript after it, which run as one: one unit for the slice
-/// and two for the subscript, as `exec` and `ops` charge them.
-const SLICE_COST: u64 = 3
 /// The fuel of a `super()` call and the `load_method` after it, which run as one: one unit in the
 /// loop and one for each of `super.__new__` and `super.__init__`, and one in the loop and the one
 /// that `load_method` charges for a super method.
@@ -373,7 +373,10 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp += 1
                     pc += 8
                     // A module's attribute costs a unit more, as `object.getAttr` charges it.
-                    left = left.wrapping_sub(if found.receiver == EMPTY { 2 } else { 1 })
+                    // The choice comes before `left` is read. A register that lives across a branch into
+                    // the end of an arm keeps the compiler from giving each arm its own jump.
+                    let cost: u64 = if found.receiver == EMPTY { 2 } else { 1 }
+                    left = left.wrapping_sub(cost)
                 },
                 .BinarySubscr => {
                     let o = w.at(vm, sp.wrapping_sub(2))
@@ -400,7 +403,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     left = left.wrapping_sub(1)
                 },
                 .BuildTuple => {
-                    if arg == 0 { break }
+                    if arg == 0 || arg >= LONG_TUPLE { break }
                     let items = w.range(sp.wrapping_sub(arg), sp)
                     let .Some(t) = vm.heap.try_bump(.Tuple, vm.class(.Tuple), HEADER_SIZE + items.n * 8) else { break }
                     vm.copy_values(vm.cell_values(t), items)
@@ -516,10 +519,13 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                 },
             }
             if op == .BuildSlice && fuel >= fast_floor + SLICE_COST {
-                if vm.quick_slice(w, pc, sp, arg.to_u64()) is .Some(top) {
-                    fuel -= SLICE_COST
+                let cost = vm.quick_slice(w, pc, sp, arg.to_u64())
+                if cost != 0 {
+                    fuel = fuel.saturating_sub(cost)
+                    // A store also takes the container and the value, and a read leaves its result.
+                    let is_store = w.word(vm, pc + 8) & 0xFF == python.code.Op.StoreSubscr.tag()
+                    sp -= arg.to_u64() + 2 * bit(is_store).to_u64()
                     pc += 16
-                    sp = top
                     continue
                 }
             }
@@ -536,10 +542,12 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         w.save(mut vm, pc, sp)
         vm.begin()
         vm.fuel = fuel - 1
+        let written = vm.heap.written()
         match try vm.exec(frame, w.owner, op, arg, pc.to_u32(), pc.to_u32() + 8) {
             .Ok(_) => {},
             .Err(e) => fail vm.refund(e, fuel),
         }
+        vm.charge_growth(written)
         if vm.host.log.len() != 0 { vm.end_exchange() }
         fuel = vm.fuel
         vm.retry_after_gc = false

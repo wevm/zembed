@@ -1,4 +1,4 @@
-// Ports src/python/nat_codecs.zig at 540b43a6.
+// Ports src/python/nat_codecs.zig at 4e1e466a.
 //
 // The natives behind `_codecs`, `str.encode` and `bytes.decode`, over the codecs of `python.codecs`. A
 // decoder or encoder runs from a position and stops at the first error that its error handler cannot
@@ -167,16 +167,20 @@ priv fn undefined(start: u64, end: u64) -> python.codecs.Outcome {
     python.codecs.Outcome { at: start, stop: .Some(python.codecs.Stop { start, end, reason }) }
 }
 
+priv fn bad_mapping(mut vm: python.Vm) -> python.Error {
+    vm.type_error(b"the character mapping has the wrong type")
+}
+
 /// `charmap_decode(data, mapping, pos)`: `(text, pos, stop)`, for a str table or a dict.
 priv fn charmap_decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"charmap_decode", 3, 3)?
     let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
     let mapping = a.at(vm, 1)
-    if !python.text.is_str(vm, mapping) && !python.object.is_instance(vm, mapping, vm.class(.Dict)) {
-        fail vm.type_error(b"character mapping must be a str or a dict")
-    }
     let start = position_arg(mut vm, a.at(vm, 2), data.n)?
     vm.charge(data.n.to_u64() / 4 + 1)?
+    if !python.text.is_str(vm, mapping) && !python.object.is_instance(vm, mapping, vm.class(.Dict)) {
+        fail bad_mapping(mut vm)
+    }
     let out: Vec<u8> = []
     let end = if python.text.is_str(vm, mapping) {
         let table = vm.heap.view(python.text.slice(vm, mapping))
@@ -228,14 +232,15 @@ priv fn charmap_encode(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     python.natives.arity(mut vm, a, b"charmap_encode", 3, 3)?
     let text = str_arg(mut vm, a.at(vm, 0))?
     let mapping = a.at(vm, 1)
+    let is_dict = python.object.is_instance(vm, mapping, vm.class(.Dict))
+    if !is_dict && !python.nat_bin.is_bytes(vm, mapping) { fail bad_mapping(mut vm) }
     let start = position_arg(mut vm, a.at(vm, 2), python.text.len(vm, a.at(vm, 0)))?
     vm.charge(text.n.to_u64() / 4 + 1)?
     let out: Vec<u8> = []
-    let end = if python.object.is_instance(vm, mapping, vm.class(.Dict)) {
+    let end = if is_dict {
         dict_encode_all(mut vm, mapping.as_ref(), text, start, mut out)?
     } else {
-        let table = python.nat_bin.bytes_arg(mut vm, mapping)?
-        let map = vm.heap.view(table)
+        let map = vm.heap.view(python.seq.bytes_of(vm, mapping))
         python.codecs.charmap_encode(vm.heap.view(text), map, start, mut out)
     }
     let bytes = python.seq.new_bytes(mut vm, out)?

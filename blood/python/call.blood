@@ -330,14 +330,26 @@ pub fn call_function(
     }
     bind(mut vm, func, c, lay, frame, args)?
     fill_cells(mut vm, c, frame, vm.heap.get(func, python.FN_CLOSURE))?
-    let .Some(cls) = suspended_class(lay.flags) else { return .Frame(frame) }
+    let name = vm.heap.get(func, python.FN_NAME)
+    let qualname = vm.heap.get(func, python.FN_QUALNAME)
+    let .Some(g) = lazy_result(mut vm, frame, lay.flags, name, qualname)? else { return .Frame(frame) }
+    .Value(g)
+}
+
+/// The generator that runs `frame` when the frame's code yields or awaits, or none for a frame that
+/// runs at once.
+pub fn lazy_result(
+    mut vm: python.Vm, frame: u32, flags: u32, name: python.Value, qualname: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    assert vm.heap.get(frame, python.F_GEN) == python.NONE
+    let .Some(cls) = suspended_class(flags) else { return .None }
     let g = vm.heap.alloc_values(.Generator, vm.class(cls), G_COUNT, python.NONE)?
     vm.heap.set(g, G_FRAME, python.ref(frame))
-    vm.heap.set(g, G_NAME, vm.heap.get(func, python.FN_NAME))
-    vm.heap.set(g, G_QUALNAME, vm.heap.get(func, python.FN_QUALNAME))
+    vm.heap.set(g, G_NAME, name)
+    vm.heap.set(g, G_QUALNAME, qualname)
     vm.heap.set(g, G_STATE, python.int(CREATED))
     vm.heap.set(frame, python.F_GEN, python.ref(g))
-    .Value(python.ref(g))
+    .Some(python.ref(g))
 }
 
 /// A frame for code `c`. Its handler blocks, locals and cells start as `EMPTY`,
@@ -452,8 +464,10 @@ priv fn fill_defaults(
     let missing: Vec<u32> = []
     for i in 0..argcount {
         if vm.heap.at(locals, i) != python.EMPTY { continue }
-        if i >= argcount - values.n {
-            vm.heap.put(locals, i, vm.heap.at(values, i - (argcount - values.n)))
+        // A guest may assign more defaults than the function has parameters, and the last count.
+        let after = argcount - i
+        if after <= values.n {
+            vm.heap.put(locals, i, vm.heap.at(values, values.n - after))
         } else if missing.len() < MISSING_MOST {
             missing.push(i)
         }
@@ -512,7 +526,7 @@ priv fn too_many(mut vm: python.Vm, func: u32, c: u32, n: TooMany) -> python.Err
     let optional = if defaults == python.NONE { 0 } else { python.object.tuple_len(vm, defaults.as_ref()) }
     let most = python.dec(argcount.to_u64())
     let takes = if optional == 0 { most } else {
-        python.cat([b"from ", python.dec((argcount - optional).to_u64()), b" to ", most])
+        python.cat([b"from ", python.dec_i(argcount.to_i64() - optional.to_i64()), b" to ", most])
     }
     let keyword_only: Vec<u8> = if n.kwonly_given == 0 { [] } else {
         python.cat([

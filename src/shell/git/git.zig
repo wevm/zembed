@@ -82,6 +82,16 @@ pub const Ctx = struct {
         return null;
     }
 
+    /// The repository of a command that reads or writes a work tree, or git's error outside a
+    /// repository or in a bare one.
+    pub fn needWork(c: *Ctx) Error!?Repo {
+        assert(c.cwd.len > 0);
+        const r = (try c.need()) orelse return null;
+        if (r.work != null) return r;
+        _ = c.fatal("this operation must be run in a work tree", .{});
+        return null;
+    }
+
     /// A path the user typed, made absolute against the working directory.
     pub fn absolute(c: *Ctx, p: Bytes) Error!Bytes {
         assert(p.len <= max_len);

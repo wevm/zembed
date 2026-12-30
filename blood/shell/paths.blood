@@ -17,10 +17,20 @@ pub fn Shell.has_volume(sh: Shell) -> bool { !sh.k.volume.is_empty() }
 
 /// Runs one request on the volume. The reply's bytes are read with `reply_data`.
 pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.probe {
+        sh.probed = true
+        fail .File(.Busy)
+    }
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let cwd: [u8] = match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }
     let access = files.Access { cwd, read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
-    try { sh.k.volume[0].apply(access, r)? } catch { e => fail file_error(e) }
+    try { sh.k.volume[0].apply(access, r)? } catch { e => fail sh.refused(e) }
+}
+
+/// The failure of a file call, after which an owner that ended the run stops the shell.
+pub fn Shell.refused(mut sh: Shell, e: files.Error) -> Error needs { Host } {
+    if Commands.stopped() { sh.k.stopped = true }
+    file_error(e)
 }
 
 @inline
@@ -234,6 +244,7 @@ pub fn Shell.open_fd(sh: Shell, path: [u8]) -> Open {
 
 /// Reads all of the file, device or descriptor a path names.
 pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
+    if path.is_empty() { fail .File(.NotFound) }
     if path == b"/dev/null" { return [] }
     if starts(path, "/proc/") { return sh.read_proc(path)? }
     if path == b"/etc/passwd" { return ETC_PASSWD.to_vec() }

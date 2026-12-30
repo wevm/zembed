@@ -4,6 +4,8 @@ namespace shell.cmd.diff
 
 /// The most pairs that a comparison of directories visits.
 const MAX_PAIRS: u64 = 1 << 20
+/// The widest output. No line reaches it.
+const MAX_WIDTH: u32 = 1 << 30
 
 struct Command {
     options: shell.diff.Options = shell.diff.Options {}
@@ -115,12 +117,13 @@ priv fn Command.set(
             let .Ok(re) = try shell.regex.compile(src, false) else { return bad_regex(mut sh, src) }
             c.options.heads = .Matching(re)
         }
-        'y' => c.options.format = .Side
+        'y' => { c.options.format = .Side; c.options.room = sh.memory / 4 }
         'S' => c.options.suppress_common = true
         'l' => c.options.left_column = true
         'W' => {
-            let .Some(n) = shell.parse_u32(v) else { return refuse(mut sh, ["invalid width '", v, "'"]) }
-            c.options.width = n
+            let n = shell.parse_u32(v) ?? 0
+            if n == 0 { return refuse(mut sh, ["invalid width '", v, "'"]) }
+            c.options.width = std.num.min(n, MAX_WIDTH)
         }
         'I' => {
             let .Ok(re) = try shell.regex.compile(shell.regex.from_basic(v), false) else { return bad_regex(mut sh, v) }
@@ -152,7 +155,9 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
         _ => return refuse(mut sh, ["extra operand '", c.files[2], "'"]) ?? 2
     }
     let names = [c.files[0].clone(), c.files[1].clone()]
-    let dirs = [names[0][..] != b"-" && sh.is_dir(names[0]), names[1][..] != b"-" && sh.is_dir(names[1])]
+    let dirs = [false, false]
+    // No file has an empty name.
+    for k in 0u64..2 { dirs[k] = !names[k].is_empty() && names[k][..] != b"-" && sh.is_dir(names[k]) }
     let out: Vec<u8> = []
     let differ = if dirs[0] && dirs[1] {
         c.push_tree(mut sh, mut out, names)?
@@ -176,7 +181,7 @@ priv fn Command.contents(
     if name == b"-" { return .Some(sh.take_input()) }
     let read = try sh.read_path(name)
     if read is .Ok(data) { return .Some(data.clone()) }
-    if read is .Err(.File(.NotFound)) && c.new_file && sh.exists(other) { return .Some([]) }
+    if read is .Err(.File(.NotFound)) && c.new_file && !other.is_empty() && sh.exists(other) { return .Some([]) }
     sh.usage(["diff: ", name, ": No such file or directory"])
     .None
 }
@@ -211,7 +216,7 @@ priv fn Command.level(c: Command, mut sh: shell.Shell, left: [u8], right: [u8]) 
     let names: Vec<Vec<u8>> = []
     for name in sh.list_dir(left) { if !c.excludes_name(name) { names.push(name.clone()) } }
     for name in sh.list_dir(right) { if !c.excludes_name(name) { names.push(name.clone()) } }
-    names.sort()
+    shell.sort_bytes(mut names)
     names.dedup()
     Level { left: left.to_vec(), right: right.to_vec(), names }
 }

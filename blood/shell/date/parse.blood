@@ -29,39 +29,36 @@ pub fn Instant.of(ns: i64) -> Instant { Instant { t: shell.div_floor(ns, NS_PER_
 /// The instant that a date string names from `now`, or nothing if it names no date.
 pub fn parse(text: [u8], now: Instant, z: Zone) -> Option<Instant> {
     let p = Parsed {}
-    let read = try p.read(text)
-    if !(read is .Ok(true)) { return .None }
-    let found = try p.resolve(now.t, z)
-    let .Ok(t) = found else { return .None }
+    if !p.read(text) { return .None }
+    let t = p.resolve(now.t, z)?
     let timed = p.epoch is .Some(_) || p.hour is .Some(_) || p.year is .Some(_) || p.day is .Some(_)
     .Some(Instant { t, ns: if timed { p.ns } else { now.ns } })
 }
 
-/// The instant that the fields name, from `now`. It fails for one outside 64 bits.
-priv fn Parsed.resolve(p: Parsed, now: i64, z: Zone) -> i64 fails { std.Overflow } {
-    let days = p.rel_days.checked_mul(DAY)?
-    if p.epoch is .Some(e) { return e.checked_add(p.rel_secs)?.checked_add(days)? }
-    let base = shell.civil(now.wrapping_add(z.offset(now)))
+/// The instant that the fields name, from `now`, or nothing if it is out of range.
+priv fn Parsed.resolve(p: Parsed, now: i64, z: Zone) -> Option<i64> {
+    let later = in_range(p.rel_secs)?
+    if p.rel_months < -MAX_FIELD || p.rel_months > MAX_FIELD || p.rel_days < -MAX_FIELD || p.rel_days > MAX_FIELD { return .None }
+    if p.epoch is .Some(e) { return in_range(in_range(e)? + later + p.rel_days * DAY) }
+    let base = Fields.of(now, z)
     let dated = p.year is .Some(_) || p.month is .Some(_) || p.day is .Some(_)
-    let month = (p.month ?? base.month.to_i64()).checked_add(p.rel_months)?
-    let day = p.day ?? base.day
-    if !dated && p.weekday is .Some(w) { day += shell.mod_floor(w - base.weekday.to_i64(), 7) }
-    let secs = if dated || p.hour is .Some(_) {
-        (p.hour ?? 0) * 3600 + p.minute * 60 + p.second
-    } else {
-        base.hour * 3600 + base.minute * 60 + base.second
+    let f = base
+    f.year = p.year ?? base.year
+    f.month = (p.month ?? base.month) + p.rel_months
+    f.day = (p.day ?? base.day) + p.rel_days
+    if !dated && p.weekday is .Some(w) { f.day += shell.mod_floor(w - shell.civil(now + z.offset(now)).weekday.to_i64(), 7) }
+    if dated || p.hour is .Some(_) {
+        f.hour = p.hour ?? 0
+        f.minute = p.minute
+        f.second = p.second
     }
-    let year = p.year ?? base.year
-    // No date past this many years has seconds in 64 bits.
-    if std.num.max(year, month / 12) > 1 << 40 || std.num.min(year, month / 12) < -1 << 40 { fail std.Overflow {} }
-    let wall = days_from(year, month, day).checked_mul(DAY)?.checked_add(secs)?.checked_add(days)?
-    if wall > 1 << 62 || wall < -1 << 62 { fail std.Overflow {} }
-    let t = if p.off is .Some(off) { wall - off } else { z.instant(wall) }
-    t.checked_add(p.rel_secs)?
+    let wall = f.wall()?
+    in_range(if p.off is .Some(off) { wall - off } else { z.instant(wall) } + later)
 }
 
-/// Reads the words of a date string. Returns false when a word means nothing.
-priv fn Parsed.read(mut p: Parsed, text: [u8]) -> bool fails { std.Overflow } {
+/// Reads the words of a date string. Returns false when a word means nothing. A relative part that
+/// saturates is out of range, which `resolve` refuses.
+priv fn Parsed.read(mut p: Parsed, text: [u8]) -> bool {
     let list: Vec<Vec<u8>> = []
     let i: u64 = 0
     while i < text.len() {
@@ -97,29 +94,29 @@ priv fn Parsed.read(mut p: Parsed, text: [u8]) -> bool fails { std.Overflow } {
         if named_offset(w) is .Some(off) { p.off = .Some(off); continue }
         if lw == b"now" || lw == b"today" { continue }
         if lw == b"yesterday" || lw == b"tomorrow" {
-            p.rel_days = p.rel_days.checked_add(if lw == b"tomorrow" { 1 } else { -1 })?
+            p.rel_days = p.rel_days.saturating_add(if lw == b"tomorrow" { 1 } else { -1 })
             continue
         }
         if lw == b"ago" {
-            p.rel_months = 0i64.checked_sub(p.rel_months)?
-            p.rel_days = 0i64.checked_sub(p.rel_days)?
-            p.rel_secs = 0i64.checked_sub(p.rel_secs)?
+            p.rel_months = 0i64.saturating_sub(p.rel_months)
+            p.rel_days = 0i64.saturating_sub(p.rel_days)
+            p.rel_secs = 0i64.saturating_sub(p.rel_secs)
             continue
         }
         if lw == b"next" || lw == b"last" || lw == b"this" {
             let n: i64 = if lw == b"next" { 1 } else if lw == b"last" { -1 } else { 0 }
             if day_of(next) is .Some(d) {
                 p.weekday = .Some(d)
-                if n < 0 { p.rel_days = p.rel_days.checked_sub(7)? }
+                if n < 0 { p.rel_days = p.rel_days.saturating_sub(7) }
             } else {
                 let .Some(unit) = unit_of(next) else { return false }
-                p.relative(n, unit)?
+                p.relative(n, unit)
             }
             k += 1
             continue
         }
         let third: [u8] = if k + 1 < list.len() { list[k + 1] } else { "" }
-        let used = p.quantity(lw, next, third)?
+        let used = p.quantity(lw, next, third)
         if used > 0 { k += used - 1; continue }
         if month_of(lw) is .Some(m) { p.month = .Some(m); continue }
         if day_of(lw) is .Some(d) { p.weekday = .Some(d); continue }
@@ -188,17 +185,17 @@ priv fn unit_named(word: [u8]) -> Option<Unit> {
 }
 
 /// Adds `count` units.
-priv fn Parsed.relative(mut p: Parsed, count: i64, unit: Unit) fails { std.Overflow } {
+priv fn Parsed.relative(mut p: Parsed, count: i64, unit: Unit) {
     match unit {
-        .Seconds(n) => p.rel_secs = p.rel_secs.checked_add(count.checked_mul(n)?)?
-        .Days(n) => p.rel_days = p.rel_days.checked_add(count.checked_mul(n)?)?
-        .Months(n) => p.rel_months = p.rel_months.checked_add(count.checked_mul(n)?)?
+        .Seconds(n) => p.rel_secs = p.rel_secs.saturating_add(count.saturating_mul(n))
+        .Days(n) => p.rel_days = p.rel_days.saturating_add(count.saturating_mul(n))
+        .Months(n) => p.rel_months = p.rel_months.saturating_add(count.saturating_mul(n))
     }
 }
 
 /// Reads a number: a relative item with its unit, or a day or a year. `after` is the word that
 /// follows `next`. Returns how many words it takes, or 0 if the word is no number.
-priv fn Parsed.quantity(mut p: Parsed, lw: [u8], next: [u8], after: [u8]) -> u64 fails { std.Overflow } {
+priv fn Parsed.quantity(mut p: Parsed, lw: [u8], next: [u8], after: [u8]) -> u64 {
     let alone = lw == b"+" || lw == b"-"
     let signed = lw[0] == '+' || lw[0] == '-'
     let digits: [u8] = if alone { next } else if signed { lw[1..] } else { lw }
@@ -206,7 +203,7 @@ priv fn Parsed.quantity(mut p: Parsed, lw: [u8], next: [u8], after: [u8]) -> u64
     let .Some(n) = shell.parse_i64(digits) else { return 0 }
     let word: [u8] = if alone { after } else { next }
     if unit_of(lower(word[..std.num.min(word.len(), 16)])) is .Some(unit) {
-        p.relative(if lw[0] == '-' { 0 - n } else { n }, unit)?
+        p.relative(if lw[0] == '-' { 0 - n } else { n }, unit)
         return if alone { 3 } else { 2 }
     }
     if alone || lw[0] == '-' { return 0 }
@@ -268,8 +265,8 @@ priv fn Parsed.clock_time(mut p: Parsed, word: [u8]) -> bool {
             if dot < s.len() { p.ns = fraction(s[dot + 1..]) }
         }
     }
-    // A sign can make a part negative. The bound keeps its seconds far from overflow.
-    if h > 24 || minutes > 59 || seconds > 60 || h < -MAX_PART || minutes < -MAX_PART || seconds < -MAX_PART { return false }
+    // A sign can make a part negative.
+    if h < 0 || h > 24 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 60 { return false }
     p.hour = .Some(if half == 'p' && h < 12 { h + 12 } else if half == 'a' && h == 12 { 0 } else { h })
     p.minute = minutes
     p.second = seconds

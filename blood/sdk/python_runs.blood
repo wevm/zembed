@@ -1,0 +1,268 @@
+// Ports the Python half of `Pass` in src/sdk/script.zig at 3f7b3592: a Python script, and the
+// `python3` commands of a shell script.
+//
+// A Python script asks for its tools, clocks and entropy between slices, and `python_slice` answers
+// them. A shell's `python3` runs one level below it with half its fuel. A live shell keeps that run
+// across its own slices and waits, as `Nested`.
+//
+// Before a spawned script runs, `escalate` looks for imports of modules the machine lacks. One such
+// import sends the whole script to the host as `py.command`.
+namespace sdk
+
+/// A Python run, and the tool call that waits for its answer.
+struct PythonRun { running: python.host.Running, asked: Option<(Vec<u8>, Vec<u8>)> = .None }
+
+/// The `python3` a shell runs, and the fuel it borrowed.
+struct Nested { run: PythonRun, lent: u64 }
+
+/// What a Python run starts from, whichever script or command names it.
+struct PythonStart {
+    source: Vec<u8> = []
+    argv: Vec<Vec<u8>> = []
+    stdin: Vec<u8> = []
+    argv0: Vec<u8> = ['-', 'c']
+    filename: Option<Vec<u8>> = .None
+    script: Option<Vec<u8>> = .None
+}
+
+/// The capabilities a script reaches as its own files, commands and interpreter.
+const OWN_TOOLS: [str; 4] = ["fs.", "js.", "py.", "sh."]
+
+/// The bytes a Python run holds beside its heap, for its collector.
+const PYTHON_MARKS: u64 = 262144
+
+// ## A slice
+
+/// Runs one slice, or up to a tool call without an answer.
+fn Asking.python_slice(a: Asking, mut p: PythonRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
+    loop {
+        if p.asked.is_none() {
+            match p.running.advance(mut tree) {
+                .Ended => { return .Ended },
+                .Sliced => { return .Sliced },
+                .Clock(which) => {
+                    p.running.answer(.Time(a.rt.python_clock(which)))
+                    continue
+                },
+                .Entropy(len) => {
+                    p.running.answer(.Bytes(a.rt.python_entropy(len.to_u64())))
+                    continue
+                },
+                .Tool { name, input } => p.asked = .Some((name, input)),
+            }
+        }
+        let .Some((name, input)) = std.mem.replace(mut p.asked, .None) else { return .Waits }
+        match a.python_tool(name, input) {
+            .Some(answer) => p.running.answer(answer),
+            .None => {
+                p.asked = .Some((name, input))
+                return .Waits
+            },
+        }
+    }
+}
+
+/// The answer to a tool call. None when the script waits for it, or its pass ended.
+fn Asking.python_tool(a: Asking, name: [u8], input: [u8]) -> Option<python.host.Answer> {
+    let (stopped, exec, live) = a.pass.with_mutex { mut p => (p.stopped, p.exec, p.live) }
+    if stopped { return .None }
+    // Only a spawned script's host can answer a name the runtime does not know.
+    if !a.registered(name) && (exec || is_own(name)) { return .Some(.Failed(python.cat(["Unknown tool: ", name]))) }
+    let done: Result<Option<ScriptReply>, Error> = try a.request(.Value, name, input)
+    match move done {
+        .Ok(.Some(reply)) if !reply.failed => .Some(.Value(reply.value)),
+        .Ok(.Some(reply)) => match try read_text(reply.value) {
+            .Ok(message) => .Some(.Failed(message)),
+            .Err(e) => a.halt(.Some(e)),
+        },
+        .Ok(.None) => if live { .None } else { a.halt(.None) },
+        .Err(e) => a.halt(.Some(e)),
+    }
+}
+
+/// Ends the pass, so the call has no answer.
+fn Asking.halt(a: Asking, failure: Option<Error>) -> Option<python.host.Answer> {
+    a.pass.with_mutex { mut p => p.stop(failure) }
+    .None
+}
+
+fn is_own(name: [u8]) -> bool {
+    for own in OWN_TOOLS { if std.bytes.starts_with(name, own) { return true } }
+    false
+}
+
+/// Python reads the runtime's clock, as JavaScript does, and the host's clocks without one.
+fn Runtime.python_clock(rt: Runtime, which: python.Clock) -> i64 needs { Host } {
+    if (rt.setup.with { s => s.clock }) {
+        let ms = if which == .Realtime { Host.wall() } else { Host.monotonic() }
+        return if ms.is_finite() && ms >= 0.0 { (ms * 1000000.0).to_i64() } else { 0 }
+    }
+    match which {
+        .Realtime => Host.now(),
+        .Monotonic => Host.awake(),
+        .Process => Host.cpu(false),
+        .Thread => Host.cpu(true),
+    }
+}
+
+/// Entropy from the runtime's source, which can fail, or from the host.
+fn Runtime.python_entropy(rt: Runtime, len: u64) -> Vec<u8> needs { Host } {
+    if (rt.setup.with { s => s.random }) { Host.bytes(len) ?? [] } else { Host.entropy(len) }
+}
+
+// ## A shell's `python3`
+
+/// The fuel the run spent of what it borrowed.
+fn Nested.spent(n: Nested) -> u64 { n.lent - n.run.running.fuel_left() }
+
+/// Runs a `python3` command, or goes on with the one in `nested`. None when a live script waits or
+/// its slice ended, and the shell then asks again.
+fn Asking.run_python(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<Nested>, mut tree: files.Volume) -> Option<shell.Answer> needs { Host, files.Host } fails { Error } {
+    if nested.is_empty() { nested.push(a.start_python(call, mut tree)?) }
+    let live = a.pass.with_mutex { mut p => p.live }
+    loop {
+        match a.python_slice(mut nested[0].run, mut tree) {
+            .Ended => { break },
+            .Waits => { return .None },
+            .Sliced => {},
+        }
+        if live && !apart { return .None }
+        if a.rt.is_closed() { fail .Closed }
+    }
+    // A run that failed stays, so its shell still owes the fuel it spent.
+    if nested[0].run.running.is_limited() { fail .Limit }
+    let fuel = call.fuel - nested[0].spent()
+    let ran = nested.pop() catch { _ => { fail .Closed } }
+    let done = ended_python(move ran.run)?
+    .Some(.Ran { status: done.status, stdout: done.stdout, stderr: done.stderr, fuel, unread: false })
+}
+
+/// Lends the command at most half the calling process's fuel. Its heap halves until it fits, with
+/// its collector's marks, in what the shell has free.
+fn Asking.start_python(a: Asking, call: shell.Call, mut tree: files.Volume) -> Nested needs { files.Host } fails { Error } {
+    let start = python_command(call)
+    let depth = a.pass.with_mutex { mut p => p.depth }
+    if start.argv.len() > python.host.MAX_ARGV { fail .Unsupported }
+    if depth >= MAX_DEPTH { fail .Limit }
+    let lent = call.fuel / 2
+    if lent == 0 { fail .Limit }
+    let memory = call.memory.to_u64()
+    while memory > 0 && memory + PYTHON_MARKS >= call.room { memory /= 2 }
+    let made = a.python_invocation(start, call.cwd, Budget { fuel: lent, memory, depth: depth + 1 })
+    made.program = call.argv[0].clone()
+    match try python.host.Running.create(made, mut tree) {
+        .Ok(running) => Nested { run: PythonRun { running }, lent },
+        .Err(_) => { fail .Limit },
+    }
+}
+
+/// The run a `python3` command names, as CPython's command line reads it: `-c SOURCE`, `-m MODULE`,
+/// `-` or no argument for a script on stdin, or a script's path, each with the arguments after it.
+fn python_command(call: shell.Call) -> PythonStart {
+    assert shell.python_command(call.argv)
+    let flag: [u8] = if call.argv.len() > 1 { call.argv[1] } else { "-" }
+    let named = flag == b"-c" || flag == b"-m"
+    let argv: Vec<Vec<u8>> = []
+    for i in (if named { 3u64 } else { 2 })..std.num.max(call.argv.len(), if named { 3 } else { 2 }) { argv.push(call.argv[i].clone()) }
+    if flag == b"-c" { return PythonStart { source: call.argv[2].clone(), argv, stdin: call.stdin.clone() } }
+    if flag == b"-m" {
+        // `runpy` finds the module, sets `sys.argv[0]` and runs it as `__main__`, as CPython's `-m`
+        // does. A JSON string is a Python string literal.
+        let source = b"import runpy\nrunpy._run_module_as_main(".to_vec()
+        sdk.json.push_text(mut source, call.argv[2])
+        source.push_bytes(")\n")
+        return PythonStart { source, argv, stdin: call.stdin.clone(), argv0: b"-m".to_vec() }
+    }
+    if flag == b"-" { return PythonStart { source: call.stdin.clone(), argv, argv0: b"-".to_vec(), filename: .Some(b"<stdin>".to_vec()) } }
+    PythonStart { argv, stdin: call.stdin.clone(), argv0: flag.to_vec(), script: .Some(resolved(call.cwd, flag)) }
+}
+
+/// `path` from the absolute directory `cwd`, without `.`, `..` and empty parts.
+fn resolved(cwd: [u8], path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let texts: [[u8]; 2] = [cwd, path]
+    for k in (if path[0] == '/' { 1u64 } else { 0 })..2 {
+        let text = texts[k]
+        let at: u64 = 0
+        while at < text.len() {
+            let end = std.bytes.find_byte(text, at, text.len(), '/')
+            let part = text[at..end]
+            at = end + 1
+            if part.is_empty() || part == b"." { continue }
+            if part == b".." {
+                while !out.is_empty() { if (out.pop() catch { _ => '/' }) == '/' { break } }
+                continue
+            }
+            out.push('/')
+            out.push_bytes(part)
+        }
+    }
+    if out.is_empty() { out.push('/') }
+    out
+}
+
+/// The run of `start` in the directory `cwd` with the view's grants.
+fn Asking.python_invocation(a: Asking, start: PythonStart, cwd: [u8], budget: Budget) -> python.host.Invocation {
+    let s = start
+    a.pass.with_mutex { mut p =>
+        python.host.Invocation {
+            source: s.source.clone(), argv: s.argv.clone(), stdin: s.stdin.clone(), env: p.environ.clone(), files: p.files, cwd: cwd.to_vec()
+            read: p.read.clone(), write: p.write.clone(), fuel: budget.fuel, memory: budget.memory, time: p.time, host: p.live, tools_wait: p.live
+            depth: budget.depth.to_u8(), argv0: s.argv0.clone(), filename: s.filename.clone() ?? b"<string>".to_vec(), script: s.script.clone()
+            program: b"python3".to_vec()
+        }
+    }
+}
+
+// ## A script
+
+/// Starts a Python script. It reads no file before its first slice.
+fn Asking.open_python(a: Asking, budget: Budget, request: ScriptRequest) -> PythonRun needs { files.Host } fails { Error } {
+    if request.argv.len() > python.host.MAX_ARGV { fail .Unsupported }
+    let cwd = a.pass.with_mutex { mut p => p.cwd.clone() }
+    let start = PythonStart { source: request.source.clone(), argv: request.argv.clone(), stdin: request.stdin.clone() }
+    let unread = files.Volume.new()
+    match try python.host.Running.create(a.python_invocation(start, cwd, budget), mut unread) {
+        .Ok(running) => PythonRun { running },
+        .Err(e) => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } },
+    }
+}
+
+/// Ends a run, which fails when it met a bound.
+fn ended_python(move run: PythonRun) -> Ran fails { Error } {
+    let done = run.running.finish() catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
+    Ran { status: done.exit_code, stdout: done.stdout, stderr: done.stderr }
+}
+
+/// Sends the whole script to the host as `py.command` when an import names a module the machine
+/// cannot import, before any guest code runs. Returns the reply, or none to run the script here, as
+/// after a declined call, which then raises ModuleNotFoundError. None also ends a pass that waits.
+fn Asking.escalate(a: Asking, mut p: PythonRun, request: ScriptRequest) -> Option<Ran> needs { files.Host } fails { Error } {
+    // The lookups read the volume outside the journal, so the pass records what one without them
+    // would.
+    let missing: Option<Vec<Vec<u8>>> = a.rt.core.with_mutex { mut c => p.running.missing(request.source, mut c.tree[0]) }
+    let modules = missing?
+    if modules.is_empty() { return .None }
+    let input: Vec<u8> = b"{\"source\":".to_vec()
+    sdk.json.push_text(mut input, request.source)
+    input.push_bytes(",\"argv\":")
+    push_names(mut input, request.argv)
+    input.push_bytes(",\"stdin\":")
+    sdk.json.push_text(mut input, request.stdin)
+    input.push_bytes(",\"cwd\":")
+    let cwd: Vec<u8> = a.pass.with_mutex { mut p => p.cwd.clone() }
+    sdk.json.push_text(mut input, cwd)
+    input.push_bytes(",\"modules\":")
+    push_names(mut input, modules)
+    input.push('}')
+    // Only a cell's first pass yields. A later pass replays the call only when it opens the journal,
+    // so a wait saved before the scan existed resumes without it.
+    let key = effect_key(.Command, "py.command", input)
+    let skips = a.pass.with_mutex { mut p => p.known != 0 && p.seen.effects[0].key != key }
+    if skips { return .None }
+    let .Some(reply) = a.request(.Command, "py.command", input)? else {
+        a.pass.with_mutex { mut p => p.stop(.None) }
+        return .None
+    }
+    if reply.failed { .None } else { .Some(read_ran(reply.value)?) }
+}

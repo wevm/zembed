@@ -107,14 +107,9 @@ fn survives(source: [u8], extra: u32) -> bool {
     true
 }
 
-/// `async` without `for` in a comprehension stops Zig's parser and this one at the same assertion,
-/// so the sources leave the word out until the oracle has its fix.
-fn without_async(source: [u8]) -> bool { python.find_from(source, 0, b"async").is_none() }
-
 fn soup_survives(seed: u64, mut t: std.Tape) {
     let _ = seed
-    let source = soup(mut t)
-    if without_async(source) { assert survives(source, 0) }
+    assert survives(soup(mut t), 0)
 }
 
 test "no source stops the compiler" (seed: u64, mut t: std.Tape) {
@@ -123,8 +118,7 @@ test "no source stops the compiler" (seed: u64, mut t: std.Tape) {
 
 test "an error past the end of the source is caught" {
     let proof = verify.check(.{ name: "places", seed: 33, trials: 300, shrink_replays: 100 }) { mut t =>
-        let source = soup(mut t)
-        !without_async(source) || survives(source, 3)
+        survives(soup(mut t), 3)
     }
     verify.breaks("late line", proof, .{}).assert_caught()
 }

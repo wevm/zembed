@@ -49,7 +49,8 @@ pub const File = struct {
         };
         if (f.strings == 0 or f.strings > 0x10000) return error.Malformed;
         if (f.ends > len or (len - f.ends) / 4 < f.strings + 1) return error.Malformed;
-        if (read32(bytes, f.ends + f.strings * 4) > len - f.pool or f.pool > len) return error.Malformed;
+        if (f.pool > len or read32(bytes, f.ends + f.strings * 4) > len - f.pool) return error.Malformed;
+        if (f.tables != 0 and f.directory < header_len) return error.Malformed;
         if (f.directory > len or (len - f.directory) / 12 < f.tables) return error.Malformed;
         var i: u32 = 0;
         while (i < f.tables) : (i += 1) {
@@ -77,7 +78,7 @@ pub const File = struct {
         if (id >= f.strings) return "";
         const start = read32(f.bytes, f.ends + @as(u32, id) * 4);
         const end = read32(f.bytes, f.ends + (@as(u32, id) + 1) * 4);
-        if (start > end or f.pool + end > f.bytes.len) return "";
+        if (start > end or end > f.bytes.len - f.pool) return "";
         assert(start <= end);
         return f.bytes[f.pool + start .. f.pool + end];
     }

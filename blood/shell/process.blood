@@ -49,6 +49,7 @@ pub fn Process.new(move c: Config) -> Process needs { Host } {
     sh.k.host = c.host
     sh.k.procs.push(Shell.new())
     sh.memory = c.memory
+    sh.k.memory = c.memory
     sh.stdout = sh.new_out(Out {})
     sh.stderr = sh.new_out(Out {})
     sh.stdin = sh.new_in(In { data: c.stdin })
@@ -78,6 +79,12 @@ priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { Host } fails { Error 
     sh.push_program(l.src, .Main)?
     sh.feed_program(l)
     sh.start_interactive(l)?
+}
+
+/// Reports what `source` can run in this process, which is new.
+pub fn Process.inspect(mut p: Process, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } {
+    if std.mem.take(mut p.argv) is .Some(argv) && p.sh.start(argv) is .Some(_) { fail .Limit }
+    survey.run(mut p.sh, source, options)?
 }
 
 /// Runs until the script ends (true), or until `steps` are spent or the host has to answer
@@ -142,10 +149,12 @@ pub fn Shell.run_apart(mut sh: Shell, text: [u8], stdin: [u8]) -> Outcome needs 
     }
     let p = Process.new(c)
     while !p.advance(.None) {
-        let reply = match p.asks() { .Some(call) => Commands.run(call), .None => break }
+        let .Some(call) = std.mem.take(mut p.sh.k.call) else { break }
+        let reply = Commands.run(call, mut p.sh.k.volume)
         if reply.stopped { sh.k.stopped = true; break }
         p.answer(reply)
     }
+    if p.sh.k.stopped { sh.k.stopped = true }
     let r = p.result()
     sh.k.fuel = r.fuel_left
     if std.mem.take(mut r.volume) is .Some(v) { sh.k.volume.push(v) }

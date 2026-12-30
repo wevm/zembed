@@ -207,7 +207,9 @@ priv fn insert_slot(vm: python.Vm, index: python.Words, hash: i64) -> u32 {
 pub fn same_key(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
     if a == b { return .Some(true) }
     if a.is_ref() && b.is_ref() && vm.heap.kind(a.as_ref()) == .Str && vm.heap.kind(b.as_ref()) == .Str {
-        return .Some(vm.heap.view(vm.heap.text(a.as_ref())) == vm.heap.view(vm.heap.text(b.as_ref())))
+        let text = vm.heap.view(vm.heap.text(a.as_ref()))
+        // `eq_native` charges for a longer text.
+        if text.len() < python.LONG_PASS { return .Some(text == vm.heap.view(vm.heap.text(b.as_ref()))) }
     }
     python.ops.eq_native(mut vm, a, b)?
 }

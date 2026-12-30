@@ -93,7 +93,6 @@ const specials = std.StaticStringMap(void).initComptime(.{
 
 pub fn isSpecial(name: Bytes) bool {
     assert(name.len <= max_len);
-    assert(name.len > 0);
     return specials.has(name);
 }
 
@@ -693,22 +692,47 @@ pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocat
     const lower = std.ascii.toLower(conv);
     // `%#.0f` keeps the decimal point.
     if (lower == 'f') {
-        const body = try a.print("{d:.[1]}", .{ v, prec });
+        const body = try fixed(a, v, prec);
         if (!alt or prec != 0) return body;
         return std.mem.concat(a, u8, &.{ body, "." });
     }
     if (lower == 'e' or lower == 'a') return expForm(a, v, prec, upper);
-    const p: u32 = if (prec == 0) 1 else prec;
+    // `%g` drops the zeros at the end, so it writes none past the last digit.
+    const longest: u32 = if (alt) max_precision else 2 * max_decimals;
+    const p = @min(@max(prec, 1), longest);
     const exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
     var body: Bytes = undefined;
     if (exp < -4 or exp >= p) {
         body = try expForm(a, v, p - 1, upper);
     } else {
-        const decimals: u32 = @intCast(@max(@as(i32, @intCast(p)) - 1 - exp, 0));
-        body = try a.print("{d:.[1]}", .{ v, decimals });
+        const decimals: u32 = @intCast(@max(@as(i64, p) - 1 - exp, 0));
+        body = try fixed(a, v, decimals);
     }
     if (alt) return body;
     return trimZeros(a, body);
+}
+
+/// The longest precision `%#g` writes, which leaves room for the zeros of a small number.
+const max_precision = std.math.maxInt(u32) - max_decimals;
+
+/// The shortest digits of a double end within this many decimals, and zeros follow them.
+const max_decimals = 324;
+
+/// `v` with `decimals` digits after its point. std's own writer holds 347 bytes, which a large
+/// number or a long precision passes.
+fn fixed(a: Allocator, v: f64, decimals: u32) Allocator.Error!Bytes {
+    assert(std.math.isFinite(v));
+    var buf: [max_decimals + 320]u8 = undefined;
+    const digits = std.fmt.float.render(&buf, v, .{
+        .mode = .decimal,
+        .precision = @min(decimals, max_decimals),
+    }) catch unreachable;
+    const len = std.math.add(usize, digits.len, decimals -| max_decimals) catch
+        return error.OutOfMemory;
+    const out = try a.alloc(u8, len);
+    @memcpy(out[0..digits.len], digits);
+    @memset(out[digits.len..], '0');
+    return out;
 }
 
 fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
@@ -724,18 +748,25 @@ fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
     return std.mem.concat(a, u8, &.{ mant[0..end], body[e..] });
 }
 
+/// `D.DDDe+XX`. The shortest digits of a double are at most 17, and zeros follow them.
 fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
-    var exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
-    var mant = if (v == 0) 0 else v / std.math.pow(f64, 10, @floatFromInt(exp));
-    var digits = try a.print("{d:.[1]}", .{ mant, prec });
-    if (std.mem.startsWith(u8, std.mem.trimStart(u8, digits, "-"), "10")) {
-        exp += 1;
-        mant /= 10;
-        digits = try a.print("{d:.[1]}", .{ mant, prec });
-    }
-    const sign: u8 = if (exp < 0) '-' else '+';
-    const e: u8 = if (upper) 'E' else 'e';
-    return a.print("{s}{c}{c}{d:0>2}", .{ digits, e, sign, @abs(exp) });
+    assert(std.math.isFinite(v));
+    const most = 16;
+    var buf: [std.fmt.float.min_buffer_size]u8 = undefined;
+    const text = std.fmt.float.render(&buf, v, .{
+        .mode = .scientific,
+        .precision = @min(prec, most),
+    }) catch unreachable;
+    const at = std.mem.findScalar(u8, text, 'e').?;
+    const down = text[at + 1] == '-';
+    const exp = text[at + 1 + @intFromBool(down) ..];
+    assert(exp.len > 0);
+    const zeros = try a.alloc(u8, prec -| most);
+    @memset(zeros, '0');
+    const e: Bytes = if (upper) "E" else "e";
+    const sign: Bytes = if (down) "-" else "+";
+    const pad: Bytes = if (exp.len < 2) "0" else "";
+    return std.mem.concat(a, u8, &.{ text[0..at], zeros, e, sign, pad, exp });
 }
 
 /// Quotes a word with backslashes, as `printf %q` does.
@@ -772,7 +803,7 @@ fn singleQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 
 /// Whether a name may receive an assignment: a name, or a name and a nonempty subscript
 /// whose brackets balance as an assignment's do, with quotes and escapes inside.
-fn validTarget(name: Bytes) bool {
+pub fn validTarget(name: Bytes) bool {
     assert(name.len <= max_len);
     const open = std.mem.findScalar(u8, name, '[') orelse return syntax.isName(name);
     if (!syntax.isName(name[0..open])) return false;
@@ -1010,26 +1041,26 @@ fn continueFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var n: u32 = 1;
+    var count: i64 = 1;
     const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[2..] else argv[1..];
     if (ops.len > 1) return tooMany(sh, "shift");
     if (ops.len > 0) {
-        const v = number(ops[0]) orelse {
+        count = number(ops[0]) orelse {
             fail(sh, "shift", "{s}: numeric argument required", .{ops[0]});
             return 2;
         };
-        if (v < 0) {
+        if (count < 0) {
             fail(sh, "shift", "{s}: shift count out of range", .{ops[0]});
             return 1;
         }
-        n = @intCast(v);
     }
     const pos = &sh.env.positional;
-    if (n > pos.items.len) {
+    if (count > pos.items.len) {
         const verbose = sh.env.options.shift_verbose or sh.env.options.posix;
-        if (verbose) fail(sh, "shift", "{d}: shift count out of range", .{n});
+        if (verbose) fail(sh, "shift", "{d}: shift count out of range", .{count});
         return 1;
     }
+    const n: u32 = @intCast(count);
     for (pos.items[0..n]) |p| sh.gpa.free(p);
     std.mem.copyForwards([]u8, pos.items, pos.items[n..]);
     pos.shrinkRetainingCapacity(pos.items.len - n);
@@ -1391,7 +1422,7 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
             .assoc => sh.env.vars.unsetKey(v, try sh.runtimeString(sh.alloc(), k, .string)),
             .indexed => |l| {
                 var i = try sh.subscriptIndex(sh.alloc(), k);
-                if (i < 0 and l.items.len > 0) i += l.items[l.items.len - 1].key + 1;
+                if (i < 0) i +%= vars.after(l.items);
                 if (i < 0) {
                     fail(sh, "unset", "[{s}]: bad array subscript", .{k});
                     return 1;
@@ -2436,7 +2467,7 @@ fn printDynamic(sh: *Shell, name: Bytes) Error!void {
 /// Prints a call-stack array the shell computes, as `declare -p` shows it. Returns false for
 /// any other name.
 fn printStack(sh: *Shell, name: Bytes) Error!bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     assert(sh.frames.items.len <= interp.max_frames);
     const stack = eql(name, "FUNCNAME") or eql(name, "BASH_SOURCE") or
         eql(name, "BASH_LINENO") or eql(name, "BASH_ARGV") or eql(name, "BASH_ARGC");
@@ -2459,7 +2490,7 @@ fn printStack(sh: *Shell, name: Bytes) Error!bool {
 /// Prints `$SHELLOPTS` or `$BASHOPTS`, which the shell computes, as bash's readonly
 /// variables. Returns false for any other name.
 fn printOptions(sh: *Shell, name: Bytes) Error!bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     assert(sh.frames.items.len <= interp.max_frames);
     const options = eql(name, "SHELLOPTS") or eql(name, "BASHOPTS");
     if (!options) return false;
@@ -2899,7 +2930,6 @@ const Kind = enum { alias, keyword, function, builtin, file, none };
 fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    if (name.len == 0) return .none;
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
     // POSIX mode finds a special builtin before a function (execute_cmd.c).
@@ -2914,7 +2944,7 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
 /// The path a command found in PATH reports, as `type` and `command -v` print it.
 fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     if (std.mem.findScalar(u8, name, '/') != null) {
         // A path names a command only as an executable file, as bash's `file_status` checks.
         if (sh.stat(sh.alloc(), name)) |st| {
@@ -2981,7 +3011,6 @@ fn typeAll(sh: *Shell, name: Bytes, mode: u8, functions: bool) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var found = false;
-    if (name.len == 0) return false;
     const kinds = [_]Kind{ .alias, .keyword, .function, .builtin };
     const present = [_]bool{
         sh.env.options.expand_aliases and sh.env.aliases.contains(name),
@@ -3907,7 +3936,7 @@ fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try sh.print(1, "{d} {s}\n", .{ stack[0].line, file });
         return 0;
     }
-    if (n + 1 >= stack.len) return 1;
+    if (n >= stack.len -| 1) return 1;
     try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
     return 0;
 }
@@ -4062,7 +4091,9 @@ pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
         error.Denied => "Permission denied",
         else => "Input/output error",
     };
-    sh.write(2, sh.alloc().print("{s}: {s}: {s}\n", .{ name, path, what }) catch return 1) catch {};
+    const shown = if (path.len == 0) "''" else path;
+    const text = sh.alloc().print("{s}: {s}: {s}\n", .{ name, shown, what }) catch return 1;
+    sh.write(2, text) catch {};
     return 1;
 }
 

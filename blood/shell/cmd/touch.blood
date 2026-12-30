@@ -57,10 +57,11 @@ priv fn plain_date(text: [u8], now: i64) -> Option<i64> {
     iso_date(t)
 }
 
-/// Seconds as nanoseconds, or `None` past what a time holds.
+/// Seconds as nanoseconds, or `None` past what an `i64` holds, in 1677 and 2262.
 priv fn in_ns(secs: i64, ns: i64) -> Option<i64> {
-    if secs > 9_000_000_000 || secs < -9_000_000_000 { return .None }
-    .Some(secs * NS_PER_S + ns)
+    let .Ok(whole) = try secs.checked_mul(NS_PER_S) else { return .None }
+    let .Ok(t) = try whole.checked_add(ns) else { return .None }
+    .Some(t)
 }
 
 priv fn relative_date(t: [u8], now: i64) -> Option<i64> {
@@ -72,9 +73,10 @@ priv fn relative_date(t: [u8], now: i64) -> Option<i64> {
     let secs: [i64; 5] = [1, 60, 3600, 86400, 604800]
     for k in 0u64..5 {
         if !shell.starts(words[1], units[k]) { continue }
-        if n > 9_000_000_000 / secs[k] || n < -9_000_000_000 / secs[k] { return .None }
-        let delta = n * secs[k] * NS_PER_S
-        return .Some(if ago { now.wrapping_sub(delta) } else { now.wrapping_add(delta) })
+        let .Ok(far) = try n.checked_mul(secs[k]) else { return .None }
+        let delta = in_ns(far, 0)?
+        let .Ok(t) = try { if ago { now.checked_sub(delta)? } else { now.checked_add(delta)? } } else { return .None }
+        return .Some(t)
     }
     .None
 }

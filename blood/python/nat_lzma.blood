@@ -1,4 +1,4 @@
-// Ports src/python/nat_lzma.zig at 540b43a6.
+// Ports src/python/nat_lzma.zig at 58596f99.
 //
 // The byte work behind `lib/_lzma.py`: the `.xz` and legacy `.lzma` formats and raw LZMA1 and LZMA2
 // streams, which `python.lzma` reads and writes. These natives keep no state between calls. A
@@ -27,12 +27,13 @@ priv fn lzma1_arg(mut vm: python.Vm, v: python.Value) -> Option<Lzma1> fails { p
         fail vm.raise_msg(.ValueError, b"Invalid or unsupported options")
     }
     let props = python.lzma.Props { lc: n[0].to_u8(), lp: n[1].to_u8(), pb: n[2].to_u8() }
-    .Some(Lzma1 { props, dict_size: std.num.max(0x1000, n[3]).to_u32() })
+    .Some(Lzma1 { props, dict_size: std.num.max(python.lzma.MIN_DICTIONARY.to_i64(), n[3]).to_u32() })
 }
 
 /// `lzma_decode(data, format, lzma1)`: decodes the stream at the start of `data` and returns
 /// `(status, output, consumed, check)`. Status 0 means that the stream ended after `consumed` bytes, and
-/// 1 that it needs more input. -3 stands for invalid data, and -1 for a feature that the decoder lacks.
+/// 1 that it needs more input. -3 stands for invalid data, and -1 for a feature that the decoder lacks. The
+/// output is at most the machine's heap, which has to hold it.
 priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"lzma_decode", 3, 3)?
     let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
@@ -41,27 +42,29 @@ priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     if format < XZ || format > RAW { fail vm.raise_msg(.ValueError, b"bad format") }
     vm.charge(data.n.to_u64() / 2 + 16)?
     let out: Vec<u8> = []
-    match try decode_as(vm.heap.view(data), format, options, mut out) {
+    let cap = vm.heap.end.to_u64()
+    match try decode_as(vm.heap.view(data), format, options, cap, mut out) {
         .Ok(done) => result(mut vm, 0, out, done)?,
         // The output so far stays a prefix of the whole, as liblzma emits it before a check.
         .Err(.More) => result(mut vm, 1, out, NOTHING)?,
         .Err(.Corrupt) => result(mut vm, -3, [], NOTHING)?,
         .Err(.Unsupported) => result(mut vm, -1, [], NOTHING)?,
+        .Err(.Full) => fail vm.raise_msg(.MemoryError, b""),
     }
 }
 
 const NOTHING: python.lzma.Decoded = python.lzma.Decoded { used: 0, check: 0 }
 
 priv fn decode_as(
-    data: [u8], format: i64, options: Option<Lzma1>, mut out: Vec<u8>,
+    data: [u8], format: i64, options: Option<Lzma1>, cap: u64, mut out: Vec<u8>,
 ) -> python.lzma.Decoded fails { python.lzma.Fault } {
-    if format == XZ { return python.lzma.decode_xz(data, mut out)? }
+    if format == XZ { return python.lzma.decode_xz(data, cap, mut out)? }
     let used = if format == ALONE {
-        python.lzma.decode_alone(data, mut out)?
+        python.lzma.decode_alone(data, cap, mut out)?
     } else if options is .Some(o) {
-        python.lzma.decode_lzma1(data, 0, o.props, o.dict_size, mut out)?
+        python.lzma.decode_lzma1(data, 0, o.props, o.dict_size, cap, mut out)?
     } else {
-        python.lzma.decode_lzma2(data, 0, mut out)?
+        python.lzma.decode_lzma2(data, 0, cap, mut out)?
     }
     python.lzma.Decoded { used, check: 0 }
 }

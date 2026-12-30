@@ -187,8 +187,8 @@ priv fn link_all(mut sh: shell.Shell, o: LnOptions, words: [Vec<u8>]) -> u8 need
     if words.len() == 1 { return link_one(mut sh, o, words[0], last_part(words[0]))? }
     let last = words[words.len() - 1][..]
     // `-n` takes a link to a directory for a file.
-    let kept = o.no_deref && sh.lstat(last) is .Some(l) && shell.is_link(l.meta.mode)
-    if o.no_dir || kept || !sh.is_dir(last) {
+    let single = o.no_dir || o.no_deref && sh.lstat(last) is .Some(l) && shell.is_link(l.meta.mode)
+    if single || !sh.is_dir(last) {
         if words.len() == 2 { return link_one(mut sh, o, words[0], last)? }
         sh.usage(["ln: target '", last, "' is not a directory"])
         return 1

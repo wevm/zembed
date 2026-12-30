@@ -1872,7 +1872,6 @@ test.test_exceptions.AssertionErrorTests.test_assertion_error_location
 test.test_exceptions.AssertionErrorTests.test_multiline_not_highlighted
 test.test_exceptions.ExceptionTests.testChainingDescriptors
 test.test_exceptions.ExceptionTests.testExceptionCleanupState
-test.test_exceptions.ExceptionTests.testInvalidTraceback
 test.test_exceptions.ExceptionTests.testRaising
 test.test_exceptions.ExceptionTests.testSyntaxErrorMissingParens
 test.test_exceptions.ExceptionTests.testSyntaxErrorNonUTF8Offset
@@ -1880,7 +1879,6 @@ test.test_exceptions.ExceptionTests.testSyntaxErrorOffset
 test.test_exceptions.ExceptionTests.testSyntaxErrorRange
 test.test_exceptions.ExceptionTests.test_error_offset_continuation_characters
 test.test_exceptions.ExceptionTests.test_invalid_delattr
-test.test_exceptions.ExceptionTests.test_invalid_setattr
 test.test_exceptions.ExceptionTests.test_notes
 test.test_exceptions.ExceptionTests.test_object_attributes
 test.test_exceptions.ExceptionTests.test_unhandled
@@ -2292,9 +2290,7 @@ test.test_funcattrs.FunctionDictsTest.test_delete___dict__
 test.test_funcattrs.FunctionDictsTest.test_setting_dict_to_invalid
 test.test_funcattrs.FunctionDocstringTest.test_delete_docstring
 test.test_funcattrs.FunctionPropertiesTest.test___builtins__
-test.test_funcattrs.FunctionPropertiesTest.test___code__
 test.test_funcattrs.FunctionPropertiesTest.test___doc__
-test.test_funcattrs.FunctionPropertiesTest.test___kwdefaults__
 test.test_funcattrs.FunctionPropertiesTest.test___name__
 test.test_funcattrs.FunctionPropertiesTest.test___qualname__
 test.test_funcattrs.FunctionPropertiesTest.test___type_params__
@@ -2769,7 +2765,6 @@ test.test_int.IntSubclassStrDigitLimitsTests.test_underscores_ignored
 test.test_int.IntTestCases.test_int_base_indexable
 test.test_int.IntTestCases.test_int_base_limits
 test.test_int.IntTestCases.test_int_returns_int_subclass
-test.test_int.PyLongModuleTests.test_pylong_compute_powers
 test.test_int.PyLongModuleTests.test_pylong_int_to_decimal
 test.test_int.PyLongModuleTests.test_pylong_int_to_decimal_2
 test.test_int.PyLongModuleTests.test_pylong_roundtrip
@@ -3011,7 +3006,6 @@ test.test_long.LongTest.test_from_bytes
 test.test_long.LongTest.test_logs
 test.test_long.LongTest.test_long
 test.test_long.LongTest.test_round
-test.test_lzma.CompressorDecompressorTestCase.test_decompressor_chunks_maxsize
 test.test_lzma.FileTestCase.test_decompress_limited
 test.test_mailbox.TestMMDF.test_lock_conflict
 test.test_mailbox.TestMbox.test_lock_conflict
@@ -5504,7 +5498,6 @@ test.test_selectors.PollSelectorTestCase.test_above_fd_setsize
 test.test_selectors.PollSelectorTestCase.test_unregister_after_fd_close_and_reuse
 test.test_selectors.SelectSelectorTestCase.test_unregister_after_fd_close_and_reuse
 test.test_set.TestFrozenSet.test_do_not_rehash_dict_keys
-test.test_set.TestFrozenSet.test_frozen_as_dictkey
 test.test_set.TestFrozenSet.test_iterator_pickling
 test.test_set.TestFrozenSet.test_new_or_init
 test.test_set.TestFrozenSetSubclass.test_do_not_rehash_dict_keys
@@ -6154,7 +6147,6 @@ test.test_sys.ExceptHookTest.test_original_excepthook
 test.test_sys.SysModuleTest.test_c_locale_surrogateescape
 test.test_sys.SysModuleTest.test_current_exceptions
 test.test_sys.SysModuleTest.test_exit
-test.test_sys.SysModuleTest.test_getframe
 test.test_sys.SysModuleTest.test_implementation
 test.test_sys.SysModuleTest.test_int_max_str_digits
 test.test_sys.SysModuleTest.test_intern
@@ -7251,7 +7243,6 @@ test.test_yield_from.TestInterestingEdgeCases.test_close_and_throw_work
 test.test_yield_from.TestInterestingEdgeCases.test_close_and_throw_yield
 test.test_yield_from.TestPEP380Operation.test_attempting_to_send_to_non_generator
 test.test_yield_from.TestPEP380Operation.test_broken_getattr_handling
-test.test_zipfile.test_core.Bzip2TestsWithRandomBinaryFiles.test_open
 test.test_zipfile.test_core.PyZipFileTests.test_write_filtered_python_package
 test.test_zipfile.test_core.PyZipFileTests.test_write_pyfile
 test.test_zipfile.test_core.PyZipFileTests.test_write_python_package

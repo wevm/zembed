@@ -1,0 +1,90 @@
+// What `inspect` reports, against the report src/sdk/root.test.zig expects at 6818f0cd.
+namespace shell
+
+/// Inspects `source` in /work with the SDK's defaults.
+fn inspected(source: str, path: str = "/usr/bin:/bin") -> str {
+    provide { files.Host.None, Commands.None } {
+        let v = files.Volume.new()
+        let before = v.revision
+        let env: Vec<Entry> = [Entry { name: b"PATH".to_vec(), value: std.bytes.of_str(path) }]
+        let i = Invocation {
+            argv: [], env, files: true, cwd: b"/work".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), fuel: 1_000_000, memory: 64 << 20
+        }
+        let json = inspect(i, mut v, std.bytes.of_str(source), InspectOptions {}) catch { _ => b"refused".to_vec() }
+        assert v.revision == before
+        std.text.from_utf8_lossy(json)
+    }
+}
+
+test "inspect reports each command and its verdicts without running any" {
+    // `./ls` names a utility only in /bin, and the write grant ends at /work.
+    assert inspected("cd /bin && ./ls -a\ngrep --bogus x /work/a.txt > /etc/out\ndeploy")
+        == "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"cd\",\"argv\":[\"cd\",\"/bin\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"./ls\",\"argv\":[\"./ls\",\"-a\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":2,\"name\":\"grep\",\"argv\":[\"grep\",\"--bogus\",\"x\",\"/work/a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":false,\"paths\":[{\"path\":\"/etc/out\",\"access\":\"write\",\"allowed\":false}],\"urls\":[]},{\"line\":3,\"name\":\"deploy\",\"argv\":[\"deploy\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"
+}
+
+test "inspect lets no written file answer to an empty name" {
+    // `./x` can write /work/bin, where PATH looks first.
+    assert inspected("./x; ''", "/work/bin:/usr/bin")
+        == "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"./x\",\"argv\":[\"./x\"],\"kind\":\"dynamic\",\"reason\":\"path\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"\",\"argv\":[\"\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"
+}
+
+/// Each script and its report from src/shell/inspect.zig at 4e1e466a. The options of a row follow from
+/// its number, as in `apps/shell_probe`.
+const REPORTS: [(str, str); 12] = [
+    ("ls -l a.txt | grep one > out; cat < a.txt >> b.txt", "{\"complete\":true,\"runnable\":true,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"ls\",\"argv\":[\"ls\",\"-l\",\"a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"grep\",\"argv\":[\"grep\",\"one\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[{\"path\":\"/work/case/out\",\"access\":\"write\",\"allowed\":true}],\"urls\":[]},{\"line\":1,\"name\":\"cat\",\"argv\":[\"cat\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[{\"path\":\"/work/case/a.txt\",\"access\":\"read\",\"allowed\":true},{\"path\":\"/work/case/b.txt\",\"access\":\"write\",\"allowed\":true}],\"urls\":[]}]}"),
+    ("cd d && rm e.txt; f() { cp \"$$1\" /etc/x; }; f a.txt; $$cmd now; \"$$x\"y", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"cd\",\"argv\":[\"cd\",\"d\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"rm\",\"argv\":[\"rm\",\"e.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"cp\",\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"f\",\"argv\":[\"f\",\"a.txt\"],\"kind\":\"function\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"expansion\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"expansion\",\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("if curl -s https://example.org/a http://u@x/; then deploy --now; else python3 -c 'print(1)'; fi", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"curl\",\"argv\":[\"curl\",\"-s\",\"https://example.org/a\",\"http://u@x/\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[{\"url\":\"https://example.org/a\",\"allowed\":false},{\"url\":\"http://u@x/\",\"allowed\":false}]},{\"line\":1,\"name\":\"deploy\",\"argv\":[\"deploy\",\"--now\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"python3\",\"argv\":[\"python3\",\"-c\",\"print(1)\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("x=$$(cat a.txt | wc -l); echo `date` \"$$(node x.js)\"; cat <<E\n$$(sort a.txt) `ls d`\nE", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"cat\",\"argv\":[\"cat\",\"a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"wc\",\"argv\":[\"wc\",\"-l\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"date\",\"argv\":[\"date\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"node\",\"argv\":[\"node\",\"x.js\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"echo\",\"argv\":null,\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"sort\",\"argv\":[\"sort\",\"a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"ls\",\"argv\":[\"ls\",\"d\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"cat\",\"argv\":[\"cat\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]}]}"),
+    ("eval \"$$x\"; source ./x.sh; . a.txt; bash -c 'ls | tool'; sh x.sh; exec rg one", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"eval\",\"argv\":null,\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"source\",\"argv\":[\"source\",\"./x.sh\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\".\",\"argv\":[\".\",\"a.txt\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"bash\",\"argv\":[\"bash\",\"-c\",\"ls | tool\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"sh\",\"argv\":[\"sh\",\"x.sh\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"exec\",\"argv\":[\"exec\",\"rg\",\"one\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("find . -name '*.txt' -exec rm {} \\; ; ls | xargs -n1 gzip; env A=1 make all; timeout 5 sleep 1; nohup nice curl x &", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"find\",\"argv\":[\"find\",\".\",\"-name\",\"*.txt\",\"-exec\",\"rm\",\"{}\",\";\"],\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"ls\",\"argv\":[\"ls\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"xargs\",\"argv\":[\"xargs\",\"-n1\",\"gzip\"],\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"env\",\"argv\":[\"env\",\"A=1\",\"make\",\"all\"],\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"timeout\",\"argv\":[\"timeout\",\"5\",\"sleep\",\"1\"],\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"nohup\",\"argv\":[\"nohup\",\"nice\",\"curl\",\"x\"],\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("if ls; then echo", "{\"complete\":false,\"runnable\":false,\"syntax\":{\"line\":1,\"token\":\"end of file\"},\"commands\":[]}"),
+    ("echo a; echo $$(if); echo b", "{\"complete\":false,\"runnable\":false,\"syntax\":{\"line\":1,\"token\":\")\"},\"commands\":[]}"),
+    ("sed -i s/a/b/ a.txt b.txt; mv a.txt d/; mkdir -p q/r; touch q/r/s; tee log < a.txt; ln -s a.txt l; ln -n -T a b c; mktemp", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"sed\",\"argv\":[\"sed\",\"-i\",\"s/a/b/\",\"a.txt\",\"b.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"mv\",\"argv\":[\"mv\",\"a.txt\",\"d/\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"mkdir\",\"argv\":[\"mkdir\",\"-p\",\"q/r\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"touch\",\"argv\":[\"touch\",\"q/r/s\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"tee\",\"argv\":[\"tee\",\"log\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[{\"path\":\"/work/case/a.txt\",\"access\":\"read\",\"allowed\":false}],\"urls\":[]},{\"line\":1,\"name\":\"ln\",\"argv\":[\"ln\",\"-s\",\"a.txt\",\"l\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"ln\",\"argv\":[\"ln\",\"-n\",\"-T\",\"a\",\"b\",\"c\"],\"kind\":\"utility\",\"reason\":null,\"options\":false,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"mktemp\",\"argv\":[\"mktemp\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]}]}"),
+    ("PATH=/bin ls; /bin/ls; ./a.txt; command -v ls; builtin cd d; alias g=grep; g x; enable -n echo; echo hi 2>&1 >&3", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"ls\",\"argv\":[\"ls\"],\"kind\":\"dynamic\",\"reason\":\"search\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"/bin/ls\",\"argv\":[\"/bin/ls\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"./a.txt\",\"argv\":[\"./a.txt\"],\"kind\":\"dynamic\",\"reason\":\"path\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"command\",\"argv\":[\"command\",\"-v\",\"ls\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"builtin\",\"argv\":[\"builtin\",\"cd\",\"d\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":null,\"argv\":null,\"kind\":\"dynamic\",\"reason\":\"nested\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"alias\",\"argv\":[\"alias\",\"g=grep\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"g\",\"argv\":[\"g\",\"x\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"enable\",\"argv\":[\"enable\",\"-n\",\"echo\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"echo\",\"argv\":[\"echo\",\"hi\"],\"kind\":\"dynamic\",\"reason\":\"eval\",\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("for i in 1 2; do case $$i in 1) git status;; *) git commit -m x;& esac; done > \"$$out\"; [[ -f a && $$(pwd) == x ]]", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":null,\"argv\":[],\"kind\":\"redirection\",\"reason\":null,\"options\":null,\"paths\":[{\"path\":\"\\\"$$out\\\"\",\"access\":\"write\",\"allowed\":null}],\"urls\":[]},{\"line\":1,\"name\":\"git\",\"argv\":[\"git\",\"status\"],\"kind\":\"dynamic\",\"reason\":\"files\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"git\",\"argv\":[\"git\",\"commit\",\"-m\",\"x\"],\"kind\":\"dynamic\",\"reason\":\"files\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"pwd\",\"argv\":[\"pwd\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+    ("diff <(sort a.txt) <(jq . b.txt) >(tail) || { ssh host ls; } |& less", "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"sort\",\"argv\":[\"sort\",\"a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"jq\",\"argv\":[\"jq\",\".\",\"b.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"tail\",\"argv\":[\"tail\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"diff\",\"argv\":null,\"kind\":\"utility\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"ssh\",\"argv\":[\"ssh\",\"host\",\"ls\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"less\",\"argv\":[\"less\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"),
+]
+
+fn names(list: [str]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for n in list { out.push(std.bytes.of_str(n)) }
+    out
+}
+
+fn entry(name: str, value: str) -> Entry { Entry { name: std.bytes.of_str(name), value: std.bytes.of_str(value) } }
+
+/// The report of row `k`.
+fn report(k: u64) -> Vec<u8> needs { Host } {
+    let v = files.Volume.new()
+    for d in ["/work/tmp", "/work/case", "/work/home", "/work/case/d"] {
+        let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: std.bytes.of_str(d), whole: true })
+        assert made is .Ok(_)
+    }
+    seed_file(mut v, "/work/case/a.txt", "one\ntwo\nthree\n")
+    seed_file(mut v, "/work/case/b.txt", "b1 x\nb2 y\n")
+    seed_file(mut v, "/work/case/d/e.txt", "e\n")
+    let kind = (k + 1) % 6
+    let i = Invocation {
+        argv: [], env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
+        files: kind != 3, cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: if kind == 4 { b"/work/tmp".to_vec() } else { b"/work".to_vec() }
+        fuel: 2_000_000_000, memory: 256 << 20
+    }
+    let o = InspectOptions { python: kind == 1 || kind == 2 }
+    if kind == 1 || kind == 5 {
+        o.registered = names(["deploy", "net.fetch", "hcat"])
+        o.hosts = names(["example.org", "x"])
+    }
+    if kind == 2 {
+        o.registered = names(["net.fetch"])
+        i.hidden = names(["grep", "python3", "curl", "wc", "echo"])
+    }
+    if kind == 5 { i.env = [entry("PATH", "/work/case:bin:/usr/bin"), entry("CDPATH", "/work")] }
+    inspect(i, mut v, std.bytes.of_str(REPORTS[k].0), o) catch { _ => b"refused".to_vec() }
+}
+
+test "reports are those of the Zig shell" {
+    for k in 0..REPORTS.len() {
+        let got = provide { files.Host.None, Commands.None } { report(k) }
+        assert std.text.from_utf8_lossy(got) == REPORTS[k].1
+    }
+}

@@ -216,9 +216,14 @@ fn Heap.sorted_keys(h: Heap, s: Span) -> Vec<u32> {
     let out: Vec<u32> = Vec.with_capacity(s.n.to_u64())
     for i in 0..s.n { out.push(i) }
     let members = h.members(s)
-    out.sort_by({ x, y => std.bytes.cmp(h.text(members[x].key), h.text(members[y].key)) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(h.text(members[x].key), h.text(members[y].key)))
     out
 }
+
+/// The order of two numbers. As in jq 1.7, a NaN on the left is below every number, another NaN
+/// included, so no NaN equals itself.
+@inline
+priv fn number_order(a: f64, b: f64) -> std.Ordering { if a == b { .Equal } else if a < b || a.is_nan() { .Less } else { .Greater } }
 
 /// The order of two values when neither holds others.
 @inline
@@ -226,7 +231,7 @@ priv fn Heap.scalar_order(h: Heap, x: Value, y: Value) -> Option<std.Ordering> {
     let (tx, ty) = (type_order(x), type_order(y))
     if tx != ty { return .Some(if tx < ty { .Less } else { .Greater }) }
     match (x, y) {
-        (.Number { f: a, .. }, .Number { f: b, .. }) => .Some(if a < b { .Less } else if a > b { .Greater } else { .Equal })
+        (.Number { f: a, .. }, .Number { f: b, .. }) => .Some(number_order(a, b))
         (.Text(a), .Text(b)) => .Some(std.bytes.cmp(h.text(a), h.text(b)))
         (.Array(_), _) | (.Object(_), _) => .None
         _ => .Some(.Equal)
@@ -236,8 +241,7 @@ priv fn Heap.scalar_order(h: Heap, x: Value, y: Value) -> Option<std.Ordering> {
 priv enum Task { Values(Value, Value), Sizes(u32, u32) }
 
 /// Orders two values as jq sorts them: by type, arrays by their elements, and objects by their sorted
-/// keys and then their values. As in Zig's `jq`, a NaN equals every number. A list with a NaN then has no
-/// order, and this sort and Zig's can leave one of more than three elements in different orders.
+/// keys and then their values. Each of two NaNs is below the other, so a sort uses `sort_order`.
 fn Heap.compare(h: Heap, x: Value, y: Value) -> std.Ordering {
     if h.scalar_order(x, y) is .Some(order) { return order }
     let stack: Vec<Task> = [.Values(x, y)]
@@ -274,6 +278,14 @@ fn Heap.compare(h: Heap, x: Value, y: Value) -> std.Ordering {
         }
     }
     .Equal
+}
+
+/// The order that a sort puts two values in. Two NaNs keep their places, and so do two lists that
+/// first differ at a pair of them.
+fn Heap.sort_order(h: Heap, x: Value, y: Value) -> std.Ordering {
+    let order = h.compare(x, y)
+    if order != .Less || !(x is .Number { .. } | .Array(_) | .Object(_)) { return order }
+    if h.compare(y, x) == .Greater { .Less } else { .Equal }
 }
 
 @inline

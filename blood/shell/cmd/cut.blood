@@ -103,6 +103,8 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8
 priv fn shorts(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i - 1][..]
     for k in 1..arg.len() {
+        // These two stand for long options, which have no letter.
+        if arg[k] == 'C' || arg[k] == 'O' { return usage(mut sh, "invalid option") }
         if !shell.has_byte(b"bcfd", arg[k]) {
             let ended = apply(mut sh, mut o, arg[k], "")
             if ended is .Some(_) { return ended }

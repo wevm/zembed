@@ -134,10 +134,28 @@ pub fn Lexer.next(mut lx: Lexer, mut tree: Tree) -> Token fails { shell.Error } 
     word(mut lx, mut tree, start, line)?
 }
 
+// The tag of a `;`, `&`, `|`, `(` or `)` that no byte after it extends.
+priv fn lone_operator(src: [u8], at: u32) -> Option<Tag> {
+    let next = at_or(src, at + 1, 0)
+    if next == '&' || next == ';' || next == '|' || next == '>' || next == '\\' { return .None }
+    match src[at] {
+        ';' => .Some(.Semi)
+        '&' => .Some(.Amp)
+        '|' => .Some(.Pipe)
+        '(' => .Some(.Lparen)
+        ')' => .Some(.Rparen)
+        _ => .None
+    }
+}
+
 // The operator at the lexer's place, unless `<(` or `>(` starts a process substitution there.
 priv fn operator(mut lx: Lexer, src: [u8]) -> Option<Token> {
     let start = lx.i
     let line = lx.line
+    if lone_operator(src, start) is .Some(tag) {
+        lx.i = start + 1
+        return .Some(Token { tag, text: lx.src.sub(start, start + 1), line, start })
+    }
     for k in 0u64..23 {
         let o = OPERATORS[k]
         if o.text[0] != src[start] { continue }

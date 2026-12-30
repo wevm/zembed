@@ -63,7 +63,7 @@ priv fn finish_cell(image: cell.Image, mut m: Machine, mut trace: Vec<u8>, resum
             let saved: Vec<u8> = []
             m.checkpoint(image, mut saved)?
             let rt = move loop_runtime(setup)?
-            let next = try rt.restore_checkpoint(rt.root(), image, saved, [reply])
+            let next = try rt.restore_checkpoint(rt.root(), .Js, image, saved, [reply])
             rt.release()
             let resumed = move next?
             std.mem.swap(mut m, mut resumed)
@@ -116,7 +116,7 @@ priv fn resealed(bytes: Vec<u8>) -> Vec<u8> {
 
 /// The name of the error a restore of `bytes` refuses with, or `ok`.
 priv fn refusal_of(image: cell.Image, rt: Runtime, bytes: Vec<u8>) -> Vec<u8> needs { Host, files.Host } {
-    match move try rt.restore_checkpoint(rt.root(), image, bytes, []) {
+    match move try rt.restore_checkpoint(rt.root(), .Js, image, bytes, []) {
         .Ok(m) => {
             m.release()
             b"ok".to_vec()

@@ -60,7 +60,7 @@ fn scalarOrder(x: Value, y: Value) ?i32 {
     assert(tx <= 6);
     if (tx != ty) return if (tx < ty) -1 else 1;
     return switch (x) {
-        .number => |n| if (n.f < y.number.f) -1 else if (n.f > y.number.f) 1 else 0,
+        .number => |n| numberOrder(n.f, y.number.f),
         .string => |str| switch (std.mem.order(u8, str, y.string)) {
             .lt => -1,
             .gt => 1,
@@ -69,6 +69,19 @@ fn scalarOrder(x: Value, y: Value) ?i32 {
         .array, .object => null,
         else => 0,
     };
+}
+
+/// The order of two numbers. As in jq 1.7, a NaN on the left is below every number, another NaN
+/// included, so no NaN equals itself.
+fn numberOrder(x: f64, y: f64) i32 {
+    if (x == y) return 0;
+    return if (x < y or std.math.isNan(x)) -1 else 1;
+}
+
+/// Whether a sort puts `p` before `q`. It asks whether `q` is above `p`, since each of two NaNs is
+/// below the other, and a sort needs neither to come first.
+fn sortsBefore(a: Allocator, p: Value, q: Value) bool {
+    return (compare(a, q, p) catch 0) > 0;
 }
 
 /// The order of two arrays of scalars, or null when either holds a container.
@@ -102,9 +115,8 @@ pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
                 if (tx != ty) return if (tx < ty) -1 else 1;
                 switch (p[0]) {
                     .number => |n| {
-                        const m = p[1].number.f;
-                        if (n.f < m) return -1;
-                        if (n.f > m) return 1;
+                        const c = numberOrder(n.f, p[1].number.f);
+                        if (c != 0) return c;
                     },
                     .string => |s| switch (std.mem.order(u8, s, p[1].string)) {
                         .lt => return -1,
@@ -322,8 +334,14 @@ pub fn toInt(f: f64) i64 {
 
 /// Indexes a value with a key, a number or a slice object, as `.[k]` does.
 pub fn index(a: Allocator, target: Value, key: Value) Error!Result {
-    if (key == .object and key.object.len == 2 and std.mem.eql(u8, key.object[0].key, "start"))
-        return slice(a, target, key.object[0].value, key.object[1].value);
+    if (key == .object) switch (target) {
+        .null => return .{ .ok = .null },
+        .array, .string => {
+            const ends = sliceEnds(key.object) orelse return err(a, bad_slice, .{});
+            return slice(a, target, ends);
+        },
+        else => {},
+    };
     switch (target) {
         .null => if (key == .string or key == .number or key == .null) return .{ .ok = .null },
         .object => |o| if (key == .string) {
@@ -381,19 +399,32 @@ pub fn bounds(len: u32, from: Value, to: Value) [2]u32 {
     return .{ @intFromFloat(lo), @intFromFloat(hi) };
 }
 
-fn slice(a: Allocator, target: Value, from: Value, to: Value) Error!Result {
-    if ((from != .null and from != .number) or (to != .null and to != .number))
-        return err(a, "Start and end indices of an array slice must be numbers", .{});
+const bad_slice = "Array/string slice indices must be integers";
+
+/// The `start` and `end` of an object that names a slice, as a path holds one. Each is a
+/// number or null. Null when the object lacks one or holds another type there.
+fn sliceEnds(pairs: []const json.Pair) ?[2]Value {
+    var ends: [2]Value = undefined;
+    for ([_]Bytes{ "start", "end" }, &ends) |name, *end| {
+        end.* = for (pairs) |p| {
+            if (std.mem.eql(u8, p.key, name)) break p.value;
+        } else return null;
+        if (end.* != .null and end.* != .number) return null;
+    }
+    assert(pairs.len >= ends.len);
+    return ends;
+}
+
+fn slice(a: Allocator, target: Value, ends: [2]Value) Error!Result {
     switch (target) {
-        .null => return .{ .ok = .null },
         .array => |xs| {
-            const b = bounds(@intCast(xs.len), from, to);
+            const b = bounds(@intCast(xs.len), ends[0], ends[1]);
             assert(b[1] <= xs.len);
             return .{ .ok = .{ .array = xs[b[0]..b[1]] } };
         },
         .string => |s| {
             const len = std.unicode.utf8CountCodepoints(s) catch s.len;
-            const b = bounds(@intCast(len), from, to);
+            const b = bounds(@intCast(len), ends[0], ends[1]);
             assert(b[0] <= b[1]);
             return .{ .ok = .{ .string = s[strings.offset(s, b[0])..strings.offset(s, b[1])] } };
         },
@@ -523,9 +554,8 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
         var i = toInt(@floor(key.number.f));
         if (i < 0) i += @intCast(xs.len);
         if (i < 0) return err(a, "Out of bounds negative array index", .{});
+        if (i > 1 << 24) return err(a, "Array index too large", .{});
         const at: u32 = @intCast(i);
-        assert(i >= 0);
-        if (at > 1 << 24) return err(a, "Array index too large", .{});
         const out = try a.alloc(Value, @max(xs.len, at + 1));
         @memcpy(out[0..xs.len], xs);
         for (out[xs.len..]) |*x| x.* = .null;
@@ -535,7 +565,8 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
     }
     if (key == .object and (container == .array or container == .null)) {
         const xs = if (container == .array) container.array else &.{};
-        const b = bounds(@intCast(xs.len), key.object[0].value, key.object[1].value);
+        const ends = sliceEnds(key.object) orelse return err(a, bad_slice, .{});
+        const b = bounds(@intCast(xs.len), ends[0], ends[1]);
         assert(b[0] <= b[1]);
         if (v != .array) return err(
             a,
@@ -595,7 +626,8 @@ fn delpath(a: Allocator, v: Value, path: []const Value) Error!Result {
         },
         .array => |xs| blk: {
             if (key == .object) {
-                const b = bounds(@intCast(xs.len), key.object[0].value, key.object[1].value);
+                const ends = sliceEnds(key.object) orelse return err(a, bad_slice, .{});
+                const b = bounds(@intCast(xs.len), ends[0], ends[1]);
                 break :blk .{
                     .array = try std.mem.concat(a, Value, &.{ xs[0..b[0]], xs[b[1]..] }),
                 };
@@ -725,7 +757,7 @@ fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
     const Ctx = struct {
         a: Allocator,
         fn less(ctx: @This(), p: Value, q: Value) bool {
-            return (compare(ctx.a, p, q) catch 0) < 0;
+            return sortsBefore(ctx.a, p, q);
         }
     };
     std.sort.block(Value, out, Ctx{ .a = a }, Ctx.less);
@@ -746,7 +778,7 @@ fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]u32 {
         fn less(ctx: @This(), p: u32, q: u32) bool {
             assert(p < ctx.ks.len);
             assert(q < ctx.ks.len);
-            return (compare(ctx.a, ctx.ks[p], ctx.ks[q]) catch 0) < 0;
+            return sortsBefore(ctx.a, ctx.ks[p], ctx.ks[q]);
         }
     };
     std.sort.block(u32, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);

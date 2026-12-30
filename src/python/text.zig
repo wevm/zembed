@@ -139,6 +139,15 @@ pub fn offsetIn(bytes: []const u8, index: u32) usize {
     return i;
 }
 
+/// The offset of the character that ends at `at`.
+pub fn before(bytes: []const u8, at: usize) usize {
+    assert(at > 0);
+    assert(at <= bytes.len);
+    var i = at - 1;
+    while (i > 0 and bytes[i] & 0xC0 == 0x80) i -= 1;
+    return i;
+}
+
 pub fn cpLen(b0: u8) usize {
     if (b0 < 0x80) return 1;
     if (b0 < 0xE0) return 2;

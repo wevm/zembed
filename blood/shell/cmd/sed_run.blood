@@ -149,7 +149,7 @@ priv fn Exec.selects(mut x: Exec, mut sh: shell.Shell, script: Script, k: u64) -
         .Line(n) => n > x.line
         .Plus(n) => { x.ranges[k].end = x.line.saturating_add(n); n > 0 }
         .Tilde(n) => {
-            x.ranges[k].end = if n == 0 { x.line } else { (x.line + n - 1) / n * n }
+            x.ranges[k].end = if n == 0 { x.line } else if n > x.line { n } else { (x.line + n - 1) / n * n }
             x.ranges[k].end > x.line
         }
         .Last => !x.at_last(mut sh)?

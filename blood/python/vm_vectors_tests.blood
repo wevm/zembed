@@ -1,23 +1,93 @@
 // What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 540b43a6. Do not edit.
+// Recorded by blood/tools/pyprobe/record.py at 8c3c2fcc. Do not edit.
 namespace python.vm_vectors_tests
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32, heap: u64 }
 
 pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
 
-pub const VECTORS: [Vector; 15] = [
+pub const VECTORS: [Vector; 23] = [
     Vector {
         name: "arithmetic",
         source: b"print(7 + 3, 7 - 9, 7 * 6, 7 // 2, -7 // 2, 7 % -3, 7 / 2, 2 ** 10, 2 ** -1)\nprint(1 << 70, -(1 << 70) >> 3, 5 & 3, 5 | 8, 5 ^ 1, ~5, -5, +5, not 5)\nprint(0.1 + 0.2, 1e308 * 10, 7.5 // 2, -7.5 % 2, 3 * 1.5, (1 + 2j) * (3 - 1j))\nprint(1 < 2 < 3, 1 == 1.0, 2 != 2, 3 is None, 'a' in 'cat', 3 not in (1, 2))\nx = 5\nx += 2; x *= 3; x -= 1; x //= 2; x **= 2; x %= 7; x <<= 3; x |= 1\nprint(x, 12345678901234567890 * 98765432109876543210, -17 // 5, divmod(17, -5))\n",
         stdout: b"10 -2 42 3 -4 -2 3.5 1024 0.5\n1180591620717411303424 -147573952589676412928 1 13 4 -6 -5 5 False\n0.30000000000000004 inf 3.0 0.5 4.5 (5+5j)\nTrue True False False True True\n17 1219326311370217952237463801111263526900 -4 (-4, -3)\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 239, top: 1583920, collections: 0, heap: 0x75d4429ec6182b3b },
-            Run { memory: 1703936, status: 0, fuel: 239, top: 1583920, collections: 0, heap: 0x75d4429ec6182b3b },
+            Run { memory: 16777216, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+            Run { memory: 1703936, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+        ],
+    },
+    Vector {
+        name: "charges",
+        source: b"# Natives that pass over text, bytes, ints and items without allocating, on both sides of the size\n# from which a pass costs more than its instruction.\nfor n in (4095, 4096):\n    s = 'a' * n\n    q = 'a' * (n - 1) + 'b'\n    b = bytes(n)\n    w = 'a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80' * (n // 10)\n    print(s == q, s < q, s.find('b'), q.rfind('a'), q.count('b'), 'b' in s, s.isalpha(), s.islower(), s.isascii())\n    print(s.split('b') == [s], q.partition('b')[1:], len(s.strip('a')), s.replace('b', 'c') is s, q.endswith(q))\n    print(b.find(1), b.count(1), 1 in b, b == bytes(n), hash(b) == hash(bytes(n)), len(q.strip('ba' * 40)))\n    print(w[::-1][:4], w[::7][:4], w[-2:1:-3][-4:], w[-5], w.find('b', 3, -3), len(w[::-1]) == len(w))\nimport sys\ndef traced(n):\n    return 'x' * n + 'y' * n\nsys.settrace(lambda *a: None)\nprint(len(traced(5000)))\nsys.settrace(None)\n",
+        stdout: b"False True -1 4093 1 False True True True\nTrue ('b', '') 0 True True\n-1 0 False True True 0\n\xf0\x9f\x98\x80\xe2\x82\xac\xc3\xa9a a\xf0\x9f\x98\x80\xe2\x82\xac\xc3\xa9 \xf0\x9f\x98\x80a\xc3\xa9\xe2\x82\xac \xf0\x9f\x98\x80 -1 True\nFalse True -1 4094 1 False True True True\nTrue ('b', '') 0 True True\n-1 0 False True True 0\n\xf0\x9f\x98\x80\xe2\x82\xac\xc3\xa9a a\xf0\x9f\x98\x80\xe2\x82\xac\xc3\xa9 \xf0\x9f\x98\x80a\xc3\xa9\xe2\x82\xac \xf0\x9f\x98\x80 -1 True\n10000\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 9899, top: 1711584, collections: 0, heap: 0xe45ce1965bedbd77 },
+            Run { memory: 1703936, status: 0, fuel: 9899, top: 1632256, collections: 1, heap: 0xb34d30d8f81925de },
+        ],
+    },
+    Vector {
+        name: "charges_defaults",
+        source: b"# A tuple of 4096 bytes or more that the stack holds charges for its bytes on each path.\nx = 1\nfor i in range(100):\n    def f(\n        a0=x, a1=x, a2=x, a3=x, a4=x, a5=x, a6=x, a7=x, a8=x, a9=x, a10=x, a11=x, a12=x, a13=x,\n        a14=x,\n        a15=x, a16=x, a17=x, a18=x, a19=x, a20=x, a21=x, a22=x, a23=x, a24=x, a25=x, a26=x, a27=x,\n        a28=x, a29=x, a30=x, a31=x, a32=x, a33=x, a34=x, a35=x, a36=x, a37=x, a38=x, a39=x, a40=x,\n        a41=x, a42=x, a43=x, a44=x, a45=x, a46=x, a47=x, a48=x, a49=x, a50=x, a51=x, a52=x, a53=x,\n        a54=x, a55=x, a56=x, a57=x, a58=x, a59=x, a60=x, a61=x, a62=x, a63=x, a64=x, a65=x, a66=x,\n        a67=x, a68=x, a69=x, a70=x, a71=x, a72=x, a73=x, a74=x, a75=x, a76=x, a77=x, a78=x, a79=x,\n        a80=x, a81=x, a82=x, a83=x, a84=x, a85=x, a86=x, a87=x, a88=x, a89=x, a90=x, a91=x, a92=x,\n        a93=x, a94=x, a95=x, a96=x, a97=x, a98=x, a99=x, a100=x, a101=x, a102=x, a103=x, a104=x,\n        a105=x, a106=x, a107=x, a108=x, a109=x, a110=x, a111=x, a112=x, a113=x, a114=x, a115=x,\n        a116=x, a117=x, a118=x, a119=x, a120=x, a121=x, a122=x, a123=x, a124=x, a125=x, a126=x,\n        a127=x, a128=x, a129=x, a130=x, a131=x, a132=x, a133=x, a134=x, a135=x, a136=x, a137=x,\n        a138=x, a139=x, a140=x, a141=x, a142=x, a143=x, a144=x, a145=x, a146=x, a147=x, a148=x,\n        a149=x, a150=x, a151=x, a152=x, a153=x, a154=x, a155=x, a156=x, a157=x, a158=x, a159=x,\n        a160=x, a161=x, a162=x, a163=x, a164=x, a165=x, a166=x, a167=x, a168=x, a169=x, a170=x,\n        a171=x, a172=x, a173=x, a174=x, a175=x, a176=x, a177=x, a178=x, a179=x, a180=x, a181=x,\n        a182=x, a183=x, a184=x, a185=x, a186=x, a187=x, a188=x, a189=x, a190=x, a191=x, a192=x,\n        a193=x, a194=x, a195=x, a196=x, a197=x, a198=x, a199=x, a200=x, a201=x, a202=x, a203=x,\n        a204=x, a205=x, a206=x, a207=x, a208=x, a209=x, a210=x, a211=x, a212=x, a213=x, a214=x,\n        a215=x, a216=x, a217=x, a218=x, a219=x, a220=x, a221=x, a222=x, a223=x, a224=x, a225=x,\n        a226=x, a227=x, a228=x, a229=x, a230=x, a231=x, a232=x, a233=x, a234=x, a235=x, a236=x,\n        a237=x, a238=x, a239=x, a240=x, a241=x, a242=x, a243=x, a244=x, a245=x, a246=x, a247=x,\n        a248=x, a249=x, a250=x, a251=x, a252=x, a253=x, a254=x, a255=x, a256=x, a257=x, a258=x,\n        a259=x, a260=x, a261=x, a262=x, a263=x, a264=x, a265=x, a266=x, a267=x, a268=x, a269=x,\n        a270=x, a271=x, a272=x, a273=x, a274=x, a275=x, a276=x, a277=x, a278=x, a279=x, a280=x,\n        a281=x, a282=x, a283=x, a284=x, a285=x, a286=x, a287=x, a288=x, a289=x, a290=x, a291=x,\n        a292=x, a293=x, a294=x, a295=x, a296=x, a297=x, a298=x, a299=x, a300=x, a301=x, a302=x,\n        a303=x, a304=x, a305=x, a306=x, a307=x, a308=x, a309=x, a310=x, a311=x, a312=x, a313=x,\n        a314=x, a315=x, a316=x, a317=x, a318=x, a319=x, a320=x, a321=x, a322=x, a323=x, a324=x,\n        a325=x, a326=x, a327=x, a328=x, a329=x, a330=x, a331=x, a332=x, a333=x, a334=x, a335=x,\n        a336=x, a337=x, a338=x, a339=x, a340=x, a341=x, a342=x, a343=x, a344=x, a345=x, a346=x,\n        a347=x, a348=x, a349=x, a350=x, a351=x, a352=x, a353=x, a354=x, a355=x, a356=x, a357=x,\n        a358=x, a359=x, a360=x, a361=x, a362=x, a363=x, a364=x, a365=x, a366=x, a367=x, a368=x,\n        a369=x, a370=x, a371=x, a372=x, a373=x, a374=x, a375=x, a376=x, a377=x, a378=x, a379=x,\n        a380=x, a381=x, a382=x, a383=x, a384=x, a385=x, a386=x, a387=x, a388=x, a389=x, a390=x,\n        a391=x, a392=x, a393=x, a394=x, a395=x, a396=x, a397=x, a398=x, a399=x, a400=x, a401=x,\n        a402=x, a403=x, a404=x, a405=x, a406=x, a407=x, a408=x, a409=x, a410=x, a411=x, a412=x,\n        a413=x, a414=x, a415=x, a416=x, a417=x, a418=x, a419=x, a420=x, a421=x, a422=x, a423=x,\n        a424=x, a425=x, a426=x, a427=x, a428=x, a429=x, a430=x, a431=x, a432=x, a433=x, a434=x,\n        a435=x, a436=x, a437=x, a438=x, a439=x, a440=x, a441=x, a442=x, a443=x, a444=x, a445=x,\n        a446=x, a447=x, a448=x, a449=x, a450=x, a451=x, a452=x, a453=x, a454=x, a455=x, a456=x,\n        a457=x, a458=x, a459=x, a460=x, a461=x, a462=x, a463=x, a464=x, a465=x, a466=x, a467=x,\n        a468=x, a469=x, a470=x, a471=x, a472=x, a473=x, a474=x, a475=x, a476=x, a477=x, a478=x,\n        a479=x, a480=x, a481=x, a482=x, a483=x, a484=x, a485=x, a486=x, a487=x, a488=x, a489=x,\n        a490=x, a491=x, a492=x, a493=x, a494=x, a495=x, a496=x, a497=x, a498=x, a499=x, a500=x,\n        a501=x, a502=x, a503=x, a504=x, a505=x, a506=x, a507=x, a508=x, a509=x, a510=x, a511=x,\n    ): pass\nprint(len(f.__defaults__))\n",
+        stdout: b"512\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 53650, top: 2039584, collections: 0, heap: 0x2396151904dee0bc },
+            Run { memory: 1703936, status: 0, fuel: 53650, top: 1653592, collections: 5, heap: 0xecd99b21ecc26d38 },
+        ],
+    },
+    Vector {
+        name: "charges_frames",
+        source: b"# Calls that make a cell of 4096 bytes or more, and keys long enough to cost fuel, charge for them\n# on each path. A collection that runs an instruction again changes nothing.\nb = 0\ndef f(*x): return x\ndef g(): return 1\ndef near():\n    return d and 'near' or f(\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n    )\ndef wide():\n    return d and 'wide' or f(\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n        b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b,\n    )\nu = (1,) * 500\ns = 'a' * 5000; j = s[1:] + 'a'; d = {s: 1}; m = {s}\nfor i in range(300):\n    y = f(*u), g(), near(), wide()\n    if i % 10 == 0: d[j] += j in d; z = [j in m, i in d]; pad = [i] * 300\nprint(len(y[0]), y[1:], d[j], z)\n",
+        stdout: b"500 (1, 'near', 'wide') 31 [True, False]\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 34044, top: 2940304, collections: 1, heap: 0x9179bd1ae92fb4be },
+            Run { memory: 1703936, status: 0, fuel: 34044, top: 1695576, collections: 64, heap: 0x5e32557592f4d441 },
+        ],
+    },
+    Vector {
+        name: "charges_instances",
+        source: b"# A call that makes an instance of 4096 bytes or more charges for it, also when a collection runs it\n# again.\nclass R: __slots__ = ['r%d' % i for i in range(256)]\nclass S(R):\n    __slots__ = ['s%d' % i for i in range(256)]\n    def __init__(self, x): self.s0 = x\nfor i in range(2000): x = S(i)\nprint(x.s0)\n",
+        stdout: b"1999\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 87585, top: 3302336, collections: 2, heap: 0xe7dc265d369fa8bc },
+            Run { memory: 1703936, status: 0, fuel: 87585, top: 1697632, collections: 251, heap: 0xbf54084ba702676 },
+        ],
+    },
+    Vector {
+        name: "charges_ints",
+        source: b"# Calls on ints from 2,048 bits, on texts of many digits, and on source from 1,024 bytes.\nfor bits in (2047, 9000):\n    i = 1 << bits\n    m = i.to_bytes(bits // 8 + 1)\n    print(-i < i, i == i + 1, hash(i) == hash(i + 0), i.bit_count(), int.from_bytes(m) == i, len(hex(i)), len(f'{i:o}'))\n    print(int(hex(i), 16) == i, int(bin(i), 0) == i, (+i, ~i, abs(-i))[2] == i, int('7' * (bits // 10), 9) % 1000)\nprint(float(' ' * 5000 + '1.5'), float('1' * 400 + 'e-399'), int(' ' * 5000 + '12'))\nprint(len('%.20000f' % 1.5), ('%.1100f' % 5e-324)[1070:1080], format(5e-324, '.1200e')[748:755], round(1.5, 99999))\nprint(len(compile('a = 1\\n' * 200, 'f', 'exec').co_code) > 0, eval(' ' * 1100 + '7'))\n",
+        stdout: b"True False True 1 True 514 683\nTrue True True 740\nTrue False True 1 True 2253 3001\nTrue True True 500\n1.5 1.1111111111111112 12\n20002 2656250000 5625000 1.5\nTrue 7\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 24184, top: 1700624, collections: 0, heap: 0x7fa71f5b8942c22b },
+            Run { memory: 1703936, status: 0, fuel: 24184, top: 1700624, collections: 0, heap: 0x7fa71f5b8942c22b },
+        ],
+    },
+    Vector {
+        name: "charges_slices",
+        source: b"# Instructions that write a cell of 4096 bytes or more charge for it on each path, and a collection\n# that runs one again changes nothing. The bounds are variables, so the slices build no constant.\na, b, step = 1, 508, 2\nfor n in (508, 512):\n    l = list(range(n)); t = tuple(l); k = l[a:]; e = l[::step]\n    for i in range(20):\n        x = len(l[a:]), len(t[a:]), len(l[:b]), len(t[:b]), len(l[::step]), len(l[b::-1])\n        l[a:] = k; l[::step] = e; l[a:a] = k[:b]; del l[a:b]\n        l[a:b] = l; l[n:] = ()\n    print(len(l), x)\n",
+        stdout: b"508 (507, 507, 508, 508, 254, 508)\n512 (511, 511, 508, 508, 256, 509)\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 20780, top: 2950864, collections: 0, heap: 0xc2ac3cd04795e3e5 },
+            Run { memory: 1703936, status: 0, fuel: 20780, top: 1682864, collections: 14, heap: 0x8de816ed5fd2ddb9 },
+        ],
+    },
+    Vector {
+        name: "checks",
+        source: b"p = property(lambda self: 1, lambda self, v: None, lambda self: None)\nfor name in \"__get__\", \"__set__\", \"__delete__\", \"getter\", \"setter\", \"deleter\":\n    for args in (), (1,), (1, 2), (1, 2, 3):\n        try:\n            print(name, len(args), type(getattr(p, name)(*args)).__name__)\n        except TypeError as e:\n            print(name, len(args), e)\nfor q in property(), property(None, None, None, 'd'):\n    for name, args in (\"__get__\", (1,)), (\"__set__\", (1, 2)), (\"__set__\", (1,)), (\"__delete__\", (1,)), (\"__delete__\", ()):\n        try:\n            print(name, getattr(q, name)(*args))\n        except (AttributeError, TypeError) as e:\n            print(name, type(e).__name__, e)\n\nn = 10 ** 18\nfor a in -1, 0, 1, True, False:\n    print(a ** (n + 1), a ** n, a ** 0, a ** 1, a ** (n ** 2), a ** (n ** 2 + 1), pow(a, n, 7), n.__rpow__(a))\nprint(2 ** 62, (-2) ** 62, 2 ** 63, (-2) ** 63, 3 ** 40, -3 ** 39)\nprint(b\"\" * n, bytearray() * n, \"\" * n, () * n, [] * n, b\"ab\" * 0, b\"ab\" * -3, bytearray(b\"ab\") * 2, b\"ab\" * 3)\nx = bytearray(b\"ab\") * 0\nx += b\"c\"\nprint(x, bytearray(b\"ab\") * 0 is x)\n\nfor base in 2, 3, 4, 8, 10, 16, 32, 36:\n    top = \"0123456789abcdefghijklmnopqrstuvwxyz\"[base - 1]\n    for k in 1, 13, 64, 150:\n        assert int(top * k, base) == base ** k - 1 and int(\"-1\" + \"0\" * k, base) == -base ** k\n        assert int(\"_\".join(top * k), base) == base ** k - 1\nprint(int(\"f1_e0\" + \"9a\" * 40, 16), int(\"vutsr0123456789\", 32), int(\"-0o7654321076543210765432107\", 0), int(\"1\" * 70, 2))\nprint(hex(int(\"9a\" * 600, 16))[-9:], int(\"z\" * 400, 36) % 1000007, int(\"0\" * 500, 2), int(\"+0B_1\", 0), int(\" 0x_f \", 16))\nfor s, base in (\"1__0\", 16), (\"_1\", 2), (\"1_\", 8), (\"0x\", 16), (\"2\", 2), (\"\", 4), (\"g\", 16):\n    try:\n        print(int(s, base))\n    except ValueError as e:\n        print(e)\n",
+        stdout: b"__get__ 0 property\n__get__ 1 int\n__get__ 2 int\n__get__ 3 int\n__set__ 0  expected 2 arguments, got 0\n__set__ 1  expected 2 arguments, got 1\n__set__ 2 NoneType\n__set__ 3  expected 2 arguments, got 3\n__delete__ 0 expected 1 argument, got 0\n__delete__ 1 NoneType\n__delete__ 2 expected 1 argument, got 2\n__delete__ 3 expected 1 argument, got 3\ngetter 0 property.getter() takes exactly one argument (0 given)\ngetter 1 property\ngetter 2 property.getter() takes exactly one argument (2 given)\ngetter 3 property.getter() takes exactly one argument (3 given)\nsetter 0 property.setter() takes exactly one argument (0 given)\nsetter 1 property\nsetter 2 property.setter() takes exactly one argument (2 given)\nsetter 3 property.setter() takes exactly one argument (3 given)\ndeleter 0 property.deleter() takes exactly one argument (0 given)\ndeleter 1 property\ndeleter 2 property.deleter() takes exactly one argument (2 given)\ndeleter 3 property.deleter() takes exactly one argument (3 given)\n__get__ AttributeError property has no getter\n__set__ AttributeError property has no setter\n__set__ TypeError  expected 2 arguments, got 1\n__delete__ AttributeError property has no deleter\n__delete__ TypeError expected 1 argument, got 0\n__get__ AttributeError property has no getter\n__set__ AttributeError property has no setter\n__set__ TypeError  expected 2 arguments, got 1\n__delete__ AttributeError property has no deleter\n__delete__ TypeError expected 1 argument, got 0\n-1 1 1 -1 1 -1 1 1\n0 0 1 0 0 0 0 0\n1 1 1 1 1 1 1 1\n1 1 1 1 True True 1 1\n0 0 1 0 False False 0 0\n4611686018427387904 4611686018427387904 9223372036854775808 -9223372036854775808 12157665459056928801 -4052555153018976267\nb'' bytearray(b'')  () [] b'' b'' bytearray(b'abab') b'ababab'\nbytearray(b'c') False\n132261607232864053557400484568931412469633380951760970591695607903048334133426557832499081192373131930 37739618817081529801993 -37007935826994711114823 1180591620717411303423\na9a9a9a9a 347281 0 1 15\ninvalid literal for int() with base 16: '1__0'\ninvalid literal for int() with base 2: '_1'\ninvalid literal for int() with base 8: '1_'\ninvalid literal for int() with base 16: '0x'\ninvalid literal for int() with base 2: '2'\ninvalid literal for int() with base 4: ''\ninvalid literal for int() with base 16: 'g'\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 92949, top: 1882032, collections: 0, heap: 0x304dcce6e57b184d },
+            Run { memory: 1703936, status: 0, fuel: 92949, top: 1648264, collections: 2, heap: 0xb6e6f0acce2b988a },
         ],
     },
     Vector {
@@ -26,8 +96,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"28 8 3 10 5 True True\n3 True True A! True True\n1 False 9\nFalse\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 2100, top: 1607720, collections: 0, heap: 0xb8eb997a813eb10 },
-            Run { memory: 1703936, status: 0, fuel: 2100, top: 1607720, collections: 0, heap: 0xb8eb997a813eb10 },
+            Run { memory: 16777216, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
+            Run { memory: 1703936, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
         ],
     },
     Vector {
@@ -36,8 +106,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"(3, 7, 1) (3, 17, 10)\n(1, 2, (), 5, {}) (1, 3, (4, 5), 6, {'m': 7}) (1, 2, (3,), 5, {'q': 1})\n4\n2432902008176640000\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 484, top: 1588392, collections: 0, heap: 0x6277d94539529b82 },
-            Run { memory: 1703936, status: 0, fuel: 484, top: 1588392, collections: 0, heap: 0x6277d94539529b82 },
+            Run { memory: 16777216, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
+            Run { memory: 1703936, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
         ],
     },
     Vector {
@@ -46,8 +116,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"[0, 97, 194, 291, 388] True\n350 v1753 1750\n1090 8\xc3\xa9299\n928612402\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 76659, top: 2226544, collections: 0, heap: 0xa850a3e48c7c9b6 },
-            Run { memory: 1703936, status: 0, fuel: 76659, top: 1671576, collections: 7, heap: 0x24c4a3bd5f1818a2 },
+            Run { memory: 16777216, status: 0, fuel: 82101, top: 2224856, collections: 0, heap: 0x173761ddf31a5a3b },
+            Run { memory: 1703936, status: 0, fuel: 82101, top: 1656624, collections: 7, heap: 0x4c9afe7a0ffa6f4d },
         ],
     },
     Vector {
@@ -56,8 +126,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"[9, 7, 4] [4, 7, 9] [7, 4] (2, 3) ell \xc3\xa9 98\n{'a': 2, None: (1,), 'z': [9, 7, 4]} 3 True {'a': 2, None: (1,), 'z': [9, 7, 4], 'k': 1} [9, 7, 4, 1, 2] {1, 2, 3}\n1 2 3 a ['b', 'c'] d [0, 0, 0, 1] (1, 1) ababab\nTrue True True True\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 310, top: 1586952, collections: 0, heap: 0x8486c9a4561b3cbe },
-            Run { memory: 1703936, status: 0, fuel: 310, top: 1586952, collections: 0, heap: 0x8486c9a4561b3cbe },
+            Run { memory: 16777216, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
+            Run { memory: 1703936, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
         ],
     },
     Vector {
@@ -66,8 +136,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"done 5\n25 yes 7 x 0\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 288, top: 1580576, collections: 0, heap: 0x954a891583e71fc3 },
-            Run { memory: 1703936, status: 0, fuel: 288, top: 1580576, collections: 0, heap: 0x954a891583e71fc3 },
+            Run { memory: 16777216, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
+            Run { memory: 1703936, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
         ],
     },
     Vector {
@@ -76,8 +146,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"fin 0\nfin 1\nfin 2\nfin 3\nV True False ok\nTrue True\n0\n1\n2\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 710, top: 1590576, collections: 0, heap: 0xbe16afcd566eae53 },
-            Run { memory: 1703936, status: 0, fuel: 710, top: 1590576, collections: 0, heap: 0xbe16afcd566eae53 },
+            Run { memory: 16777216, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
+            Run { memory: 1703936, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
         ],
     },
     Vector {
@@ -86,8 +156,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"0 0\n0 1\n1 0\n1 1\n2 0\n(2, 0)\n300 299 43\n200\n1000 bab\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 11996, top: 1795816, collections: 0, heap: 0x7658888bb86d2eff },
-            Run { memory: 1703936, status: 0, fuel: 11996, top: 1678112, collections: 1, heap: 0x8c03afa609b908c4 },
+            Run { memory: 16777216, status: 0, fuel: 11996, top: 1794128, collections: 0, heap: 0x518086ebee5d68d1 },
+            Run { memory: 1703936, status: 0, fuel: 11996, top: 1673856, collections: 1, heap: 0xaac7f5931019149d },
         ],
     },
     Vector {
@@ -96,8 +166,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"42     42|42    |  42  |000042 2a 0b101010 42 \"a'b\" 3.14 3.141590e+00      3.142|  42\n1e+16 1000000000000000.0 0.0001 1e-05 100.0 0.3333333333333333 -0.0 inf n=42\n1234567.891 5e-324 1.7976931348623157e+308 0.1 2.5 1.2345678901234568e+17\n12_345_678 0XFF -5 +5 150.000000% 3.14159 ***x***\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 264, top: 1584392, collections: 0, heap: 0x62d87a8df10adeb9 },
-            Run { memory: 1703936, status: 0, fuel: 264, top: 1584392, collections: 0, heap: 0x62d87a8df10adeb9 },
+            Run { memory: 16777216, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
+            Run { memory: 1703936, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
         ],
     },
     Vector {
@@ -106,18 +176,28 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"0\n1\nclosed\nend\n9\nclosed\n0 1 [2, 3, 4] 0 1\n[0, 0, 0, 2, 0, 2] {0: 1, 1: 2, 2: 3} {0, 1}\n0\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
-            Run { memory: 1703936, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
+            Run { memory: 16777216, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
+            Run { memory: 1703936, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
         ],
     },
     Vector {
         name: "library",
         source: b"import _native, sys\nprint(_native.library_names())\nprint(sys.builtin_module_names)\nprint([n for n in (\"hashlib\", \"json\", \"enum\", \"_socket\", \"nope\") if _native.is_library(n)])\n",
-        stdout: b"('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'termios', 'time', 'unicodedata', 'zlib')\n('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_native', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'builtins', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'sys', 'termios', 'time', 'unicodedata', 'zlib')\n['_socket']\n",
-        stderr: b"",
+        stdout: b"",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 1, in <module>\nModuleNotFoundError: No module named '_native'\n",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
-            Run { memory: 1703936, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
+            Run { memory: 16777216, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+            Run { memory: 1703936, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+        ],
+    },
+    Vector {
+        name: "library_natives",
+        source: b"# `_native` stays out of a guest's imports, and a call that reaches it through a library module's\n# globals has its arguments checked.\nimport gc\nimport sys\n\n\ndef attempt(f, *args):\n    try:\n        print(f(*args))\n    except Exception as e:\n        print(type(e).__name__, e)\n\n\nattempt(__import__, \"_native\")\nprint(\"_native\" in sys.modules, hasattr(gc._native, \"prelude\"))\nnative = gc._native\nattempt(native.class_layout)\nattempt(native.class_layout, 1)\nattempt(native.gen_state, len)\nattempt(native.write, 3, \"x\")\nattempt(native.box, int, \"a\")\nattempt(native.sort, [2, 1], [1], False)\nattempt(native.bytearray_splice, bytearray(b\"abc\"), 2, 1, b\"\")\nattempt(native.code_make, (1, 2))\n\n\ndef f(a, b=2):\n    return a, b\n\n\nf.__defaults__ = (1, 2, 3, 4)\nprint(f(), f(9))\nattempt(f.__code__.replace, 1)\nattempt(type(f).__dict__[\"__code__\"].fset, f)\nprint(type(eval((x for x in ()).gi_code, {\".0\": iter([])})).__name__)\n\n\ndef helper_globals():\n    return sorted(map(lambda _: globals() is f.__globals__, [1]))\n\n\nprint(helper_globals())\ndeep = ()\nfor _ in range(3000):\n    deep = (deep,)\nattempt(hash, deep)\n",
+        stdout: b"ModuleNotFoundError No module named '_native'\nFalse False\nTypeError class_layout() takes 1 arguments (0 given)\nTypeError class_layout() argument 1 must not be int\nTypeError gen_state() argument 1 must not be builtin_function_or_method\nValueError write() takes stdout or stderr\nTypeError box() needs a value of the class's base\nValueError sort() needs a key for each item\nIndexError bytearray_splice() slice out of range\nValueError bad marshal data (code fields)\n(3, 4) (9, 4)\nTypeError replace() takes no positional arguments\n",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 34, in <module>\nAttributeError: 'getset_descriptor' object has no attribute 'fset'\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 4219, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
+            Run { memory: 1703936, status: 1, fuel: 4219, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
         ],
     },
     Vector {
@@ -126,8 +206,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"small\nbig\n(1, 2)\n[2, 3]\n(4, {'z': 5})\n7\nP\ns\nnone\nother\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 2472, top: 1595216, collections: 0, heap: 0x8e5f9558ec863ce0 },
-            Run { memory: 1703936, status: 0, fuel: 2472, top: 1595216, collections: 0, heap: 0x8e5f9558ec863ce0 },
+            Run { memory: 16777216, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
+            Run { memory: 1703936, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
         ],
     },
     Vector {
@@ -136,8 +216,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"",
         stderr: b"  File \"main.py\", line 2\n    def f(:\nSyntaxError: invalid syntax\n",
         runs: [
-            Run { memory: 16777216, status: 1, fuel: 294, top: 1581472, collections: 0, heap: 0xf8dbb1806a043c34 },
-            Run { memory: 1703936, status: 1, fuel: 294, top: 1581472, collections: 0, heap: 0xf8dbb1806a043c34 },
+            Run { memory: 16777216, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
+            Run { memory: 1703936, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
         ],
     },
     Vector {
@@ -146,8 +226,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"",
         stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 8, in <module>\n  File \"main.py\", line 2, in a\n  File \"main.py\", line 5, in b\nIndexError: list index out of range\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"main.py\", line 10, in <module>\nTypeError: outer\n",
         runs: [
-            Run { memory: 16777216, status: 1, fuel: 755, top: 1588080, collections: 0, heap: 0x3792c1ab6eace331 },
-            Run { memory: 1703936, status: 1, fuel: 755, top: 1588080, collections: 0, heap: 0x3792c1ab6eace331 },
+            Run { memory: 16777216, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
+            Run { memory: 1703936, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
         ],
     },
     Vector {
@@ -156,8 +236,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"in 1\nin 2\n1\nout 2 False\nout 1 True\nafter\nw\n42\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 1133, top: 1595840, collections: 0, heap: 0xe02d965e97a7f448 },
-            Run { memory: 1703936, status: 0, fuel: 1133, top: 1595840, collections: 0, heap: 0xe02d965e97a7f448 },
+            Run { memory: 16777216, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
+            Run { memory: 1703936, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
         ],
     },
 ]

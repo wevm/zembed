@@ -1,4 +1,5 @@
-import _native as N
+import gc
+N = gc._native
 import bz2
 import lzma
 import zlib

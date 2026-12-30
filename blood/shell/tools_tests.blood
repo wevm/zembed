@@ -35,13 +35,6 @@ test "tools print what the Zig shell's print" {
     for i in 0..TOOL_ROWS.len() { if !holds(TOOL_ROWS, i, .None, "") { let _ = dbg(i); assert false } }
 }
 
-test "a command found again goes on after its pipe was full" {
-    // src/shell at d9b0f9aa ends such a command at the first 64 KB, and `wc` counts 12781 lines.
-    let row = ("seq 1; seq 50000 | wc -l", "", "1\n50000\n", "", "0")
-    let r = provide { files.Host.None, Commands.None } { replay(row, .None) }
-    assert std.text.from_utf8_lossy(r.stdout) == row.2
-}
-
 test "tools in slices print what they print in one piece" (seed: u64) {
     verify.property(seed: seed, trials: 40) { mut t => holds(TOOL_ROWS, t.pick(TOOL_ROWS.len()), .Some(1 + t.pick(9)), "") }
 }

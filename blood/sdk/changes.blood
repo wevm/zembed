@@ -8,7 +8,7 @@ fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mu
         let f = inputs(d, ["path"], 1)?
         let mount = bytes_at(d, f[0])?
         let at = c.overlay_at(who, mount, .Stat)?
-        let result = try c.tree.overlays[at].changes()
+        let result = try c.tree[0].overlays[at].changes()
         c.attempted(at, result is .Err(.Pending))
         match result {
             .Ok(edits) => push_changes(edits, mut out),
@@ -21,7 +21,7 @@ fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mu
     let theirs = record(d, f[1])?
     let base = record(d, f[2])?
     let at = c.overlay_at(who, mount, .Mkdir)?
-    let merged = match try c.tree.overlays[at].merge(theirs, base) {
+    let merged = match try c.tree[0].overlays[at].merge(theirs, base) {
         .Ok(m) => m,
         .Err(e) => {
             c.attempted(at, e == .Pending)
@@ -38,7 +38,7 @@ fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mu
     if merged.changed.is_empty() {
         c.attempted(at, false)
     } else {
-        let result = try c.tree.overlays[at].apply_merged(theirs, merged.changed, note)
+        let result = try c.tree[0].overlays[at].apply_merged(theirs, merged.changed, note)
         c.attempted(at, result is .Err(.Pending))
         if result is .Err(e) { fail file_error(e) }
     }
@@ -48,7 +48,7 @@ fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mu
 
 /// A call outside the volume ends the backend's operation as a volume call would.
 fn Core.attempted(c: Core, at: u64, pending: bool) needs { files.Host } {
-    files.Host.attempt(c.tree.overlays[at].lower, pending)
+    files.Host.attempt(c.tree[0].overlays[at].lower, pending)
 }
 
 fn push_applied(committed: bool, paths: Vec<Vec<u8>>, version: Option<Vec<u8>>, mut out: Vec<u8>) {
@@ -156,7 +156,7 @@ fn record(d: sdk.json.Doc, n: u32) -> files.Changes fails { Error } {
         let .Some(data) = sdk.json.decode_base64(text) else { fail .Unsupported }
         written.push(files.ChangedFile { path: move path, data: move data })
     }
-    written.sort_by { a, b => a.path.cmp(b.path) }
+    files.sort_by(mut written, |a, b| a.path.cmp(b.path))
     // A mode at a written file's path is the file's, and the rest are directories'.
     let dirs: Vec<files.ChangedMode> = []
     if f[5] != sdk.json.NONE_INDEX {

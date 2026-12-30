@@ -687,11 +687,6 @@ priv fn repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     fail vm.prelude_tail(b"_repr", vm.vals([a.at(vm, 0)]))
 }
 
-priv fn native_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    if python.ops.native_repr(mut vm, a.at(vm, 0))? is .Some(r) { return r }
-    python.NONE
-}
-
 priv fn isinstance(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"isinstance", 2, 2)?
     let obj = a.at(vm, 0)
@@ -928,13 +923,52 @@ priv fn next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
 @inline
 priv fn globals(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"globals", 0, 0)?
-    vm.heap.get(vm.roots.frame, python.F_GLOBALS)
+    globals_of(mut vm, vm.heap.get(caller_frame(vm), python.F_GLOBALS).as_ref())?
 }
+
+/// The frame whose names a builtin such as `globals` reads: the innermost one outside the prelude,
+/// since CPython runs the prelude's functions in C, which leaves no frame. The prelude's own module
+/// code reads its own.
+priv fn caller_frame(vm: python.Vm) -> u32 {
+    let frame = vm.roots.frame
+    while vm.heap.get(frame, python.F_GLOBALS).as_ref() == vm.roots.prelude {
+        if vm.code_int(vm.code_of(frame), python.C_FLAGS) & python.code.FLAGS_MODULE != 0 { return frame }
+        let back = vm.heap.get(frame, python.F_BACK)
+        if back == python.NONE { break }
+        frame = back.as_ref()
+    }
+    assert vm.heap.kind(frame) == .Frame
+    frame
+}
+
+/// What a guest receives for the globals dict `d`: `d` itself, or for the prelude's a copy of its
+/// public names. Natives call the prelude's helpers by name and rely on what they return, so a guest
+/// never holds the dict.
+pub fn globals_of(mut vm: python.Vm, d: u32) -> python.Value fails { python.Error } {
+    if d != vm.roots.prelude { return python.ref(d) }
+    let frame = vm.roots.frame
+    let own = vm.heap.get(frame, python.F_GLOBALS).as_ref() == d
+    if own && vm.code_int(vm.code_of(frame), python.C_FLAGS) & python.code.FLAGS_MODULE != 0 {
+        return python.ref(d)
+    }
+    vm.charge((python.coll.dict_len(vm, d) / 16 + 1).to_u64())?
+    let out = python.coll.new_dict(mut vm, 0)?
+    let entries = python.coll.DictIter.init(vm, d)
+    while entries.next(vm) is .Some(e) {
+        if !python.text.is_str(vm, e.key) || is_private(vm.str_bytes(e.key)) { continue }
+        python.coll.dict_set_hashed(mut vm, out.as_ref(), e.key, e.value, e.hash)?
+    }
+    assert out.as_ref() != d
+    out
+}
+
+/// Whether a name starts with one underscore, as the prelude's helpers do.
+priv fn is_private(name: [u8]) -> bool { std.bytes.starts_with(name, b"_") && !std.bytes.starts_with(name, b"__") }
 
 @inline
 priv fn locals(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"locals", 0, 0)?
-    locals_of(mut vm, vm.roots.frame)?
+    locals_of(mut vm, caller_frame(vm))?
 }
 
 /// A frame's locals: its names dict, its globals for module code, or a snapshot of a
@@ -944,7 +978,8 @@ pub fn locals_of(mut vm: python.Vm, frame: u32) -> python.Value fails { python.E
     let c = vm.code_of(frame)
     if l != python.NONE { return with_hidden(mut vm, frame, l)? }
     if vm.code_int(c, python.C_FLAGS) & python.code.FLAGS_OPTIMIZED == 0 {
-        return with_hidden(mut vm, frame, vm.heap.get(frame, python.F_GLOBALS))?
+        let names = globals_of(mut vm, vm.heap.get(frame, python.F_GLOBALS).as_ref())?
+        return with_hidden(mut vm, frame, names)?
     }
     // A function's locals snapshot: its bound locals and cells.
     let d = python.coll.new_dict(mut vm, 0)?
@@ -1076,7 +1111,9 @@ priv fn checked_source(mut vm: python.Vm, v: python.Value, is_eval: bool) -> Vec
     if std.bytes.find_byte_opt(source, 0).is_some() {
         fail vm.raise_msg(.SyntaxError, b"source code string cannot contain null bytes")
     }
-    if is_eval { python.trim_start(source, b" \t").to_vec() } else { source.to_vec() }
+    let kept = if is_eval { python.trim_start(source, b" \t").to_vec() } else { source.to_vec() }
+    python.imports.charge_source(mut vm, source.len())?
+    kept
 }
 
 /// Tail-calls the prelude's `_ast_compile` with the arguments of `compile`.
@@ -1099,7 +1136,7 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
     let g = python.natives.opt(vm, a, 1, b"globals", python.NONE)
     let l = python.natives.opt(vm, a, 2, b"locals", python.NONE)
     if g == python.NONE {
-        g = vm.heap.get(vm.roots.frame, python.F_GLOBALS)
+        g = globals_of(mut vm, vm.heap.get(caller_frame(vm), python.F_GLOBALS).as_ref())?
         if l == python.NONE { l = caller_locals(mut vm)? }
     }
     if !python.object.is_kind(vm, g, .Dict) {
@@ -1130,6 +1167,13 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
     let closure = if is_eval { python.NONE } else { python.natives.opt(vm, a, 3, b"closure", python.NONE) }
     check_closure(mut vm, code, closure)?
     python.call.fill_cells(mut vm, code, f, closure)?
+    // The code of a generator function runs only when its generator does.
+    let flags = vm.code_int(code, python.C_FLAGS)
+    let own = vm.heap.get(code, python.C_NAME)
+    let qualname = vm.heap.get(code, python.C_QUALNAME)
+    if python.call.lazy_result(mut vm, f, flags, own, qualname)? is .Some(g) {
+        return if is_eval { g } else { python.NONE }
+    }
     if !is_eval {
         // `exec` returns None whatever the code returns, as an import pushes `extra`.
         vm.set_frame_int(f, python.F_MODE, python.Mode.Import.tag().to_u32())
@@ -1142,7 +1186,7 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
 /// The namespace `exec` without arguments writes to: the frame's locals, a snapshot of a
 /// function's, or None where the globals serve.
 priv fn caller_locals(mut vm: python.Vm) -> python.Value fails { python.Error } {
-    let frame = vm.roots.frame
+    let frame = caller_frame(vm)
     let own = vm.heap.get(frame, python.F_LOCALS)
     if own != python.NONE { return own }
     if vm.code_int(vm.code_of(frame), python.C_FLAGS) & python.code.FLAGS_OPTIMIZED == 0 { return python.NONE }
@@ -1190,11 +1234,12 @@ priv fn import(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
 // Helpers for the prelude.
 
 priv fn write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let fd = a.at(vm, 0).as_small().to_u8()
+    let fd = a.at(vm, 0).as_small()
     let s = a.at(vm, 1)
     let is_str = python.text.is_str(vm, s)
+    if fd != 1 && fd != 2 { fail vm.raise_msg(.ValueError, b"write() takes stdout or stderr") }
     let data = vm.heap.view(if is_str { python.text.slice(vm, s) } else { python.seq.bytes_of(vm, s) })
-    vm.write(fd, data)?
+    vm.write(fd.to_u8(), data)?
     python.num.from_u64(mut vm, if is_str { python.text.len(vm, s).to_u64() } else { data.len() })?
 }
 
@@ -1220,7 +1265,7 @@ priv fn tool(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     if a.count() == 0 { return python.boolean(vm.host.serves.tools) }
     if !vm.host.serves.tools { fail vm.raise_msg(.RuntimeError, b"No tool host") }
     // A nested interpreter runs inside one instruction of its parent, which cannot pause.
-    if vm.nest > 0 { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a Python subprocess") }
+    if vm.nest > 0 && vm.host.serves.tools_wait { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a Python subprocess") }
     if a.count() < 2 || a.count() > 3 || !python.text.is_str(vm, a.at(vm, 0)) {
         fail vm.type_error(b"Invalid tool")
     }
@@ -1370,17 +1415,6 @@ priv fn read_stdin(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     result
 }
 
-priv fn new_class_native(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    python.object.new_class(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2), a.at(vm, 3).as_ref())?
-}
-
-priv fn frame_caller(mut vm: python.Vm, a: python.call.Args) -> python.Value {
-    let f = vm.roots.frame
-    let back = vm.heap.get(f, python.F_BACK)
-    if back != python.NONE { vm.heap.set_flags(back.as_ref(), vm.heap.flags(back.as_ref()) | python.ESCAPED) }
-    back
-}
-
 @inline
 priv fn object_subclasshook(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NOT_IMPLEMENTED
@@ -1396,13 +1430,14 @@ priv fn type_subclasses(mut vm: python.Vm, a: python.call.Args) -> python.Value 
 /// `sys._getframe(depth=0)`: the frame `depth` calls above the caller. A native runs in its
 /// caller's frame, so depth 0 is the current frame. The frame escapes its return.
 priv fn getframe(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    // Zig stops on a depth that is no int.
-    if a.count() > 0 && !a.at(vm, 0).is_small() {
+    python.natives.arity(mut vm, a, b"_getframe", 0, 1)?
+    let given = if a.count() > 0 { a.at(vm, 0) } else { python.int(0) }
+    if !given.is_bool() && !python.num.is_int(vm, given) {
         fail vm.type_error(python.cat([
-            b"'", vm.type_name(a.at(vm, 0)), b"' object cannot be interpreted as an integer",
+            b"'", vm.type_name(given), b"' object cannot be interpreted as an integer",
         ]))
     }
-    let depth: i64 = if a.count() > 0 { a.at(vm, 0).as_small() } else { 0 }
+    let depth = python.seq.index_arg(mut vm, given)?.unwrap_or(0)
     let f = python.ref(vm.roots.frame)
     while depth > 0 && f != python.NONE {
         f = vm.heap.get(f.as_ref(), python.F_BACK)
@@ -1412,24 +1447,6 @@ priv fn getframe(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     assert vm.heap.kind(f.as_ref()) == .Frame
     vm.heap.set_flags(f.as_ref(), vm.heap.flags(f.as_ref()) | python.ESCAPED)
     f
-}
-
-priv fn set_class(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let obj = a.at(vm, 0)
-    let cls = a.at(vm, 1)
-    if !obj.is_ref() || !python.object.is_class(vm, cls) {
-        fail vm.type_error(b"__class__ assignment only supported for mutable types or ModuleType subclasses")
-    }
-    python.object.detach_keys(mut vm, obj)?
-    vm.heap.set_cls(obj.as_ref(), cls.as_ref())
-    python.NONE
-}
-
-priv fn set_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value {
-    let cls = a.at(vm, 0)
-    vm.heap.set(cls.as_ref(), python.K_QUALNAME, a.at(vm, 1))
-    if a.count() > 2 { vm.heap.set(cls.as_ref(), python.K_NAME, a.at(vm, 2)) }
-    python.NONE
 }
 
 @inline
@@ -1565,16 +1582,10 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         70 => tool(mut vm, a)?,
         71 => getframe(mut vm, a)?,
         72 => type_subclasses(mut vm, a)?,
-        73 => new_class_native(mut vm, a)?,
-        74 => native_repr(mut vm, a)?,
-        75 => object_repr(mut vm, a)?,
-        76 => frame_caller(mut vm, a),
-        77 => set_class(mut vm, a)?,
-        78 => set_qualname(mut vm, a),
-        79 => fuel(mut vm, a)?,
-        80 => lookup(mut vm, a)?,
-        81 => class_dict_set(mut vm, a)?,
-        82 => class_dict_del(mut vm, a)?,
+        73 => fuel(mut vm, a)?,
+        74 => lookup(mut vm, a)?,
+        75 => class_dict_set(mut vm, a)?,
+        76 => class_dict_del(mut vm, a)?,
         _ => python.unreachable(),
     }
 }

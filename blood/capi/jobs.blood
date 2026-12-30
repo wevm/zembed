@@ -1,12 +1,12 @@
 // The jobs of the C ABI: a cell its host drives by answers, a run or a turn it drives by step and
-// settle, and a direct call of an action.
+// settle, a script, and a direct call of an action.
 //
 // A manual turn's job refers to its session's box, which it takes out for each call. The box
 // outlives the session until the last job that borrowed it goes.
 namespace capi
 
 @derive(Copy, Eq, Show)
-enum Kind { Cell, Steps, Turn, Invoke }
+enum Kind { Cell, Steps, Turn, Invoke, Script }
 
 linear struct Job {
     kind: Kind
@@ -15,6 +15,9 @@ linear struct Job {
     cells: Vec<sdk.Machine> = []
     runs: Vec<sdk.Steps> = []
     calls: Vec<sdk.Invoking> = []
+    scripts: Vec<sdk.Stepping> = []
+    /// The cell runs a script as `exec` does, so its result is the script's streams.
+    exec: bool = false
     /// The session's generation when the job is a manual turn.
     generation: u64 = 0
     home: View
@@ -61,9 +64,10 @@ fn job_of(raw: u64) -> Job needs { Shim } {
 fn put_back(raw: u64, move j: Job) needs { Shim } { if move std.hot.try_box_put(raw, move j) is .Some(back) { back.drop() } }
 
 fn Job.drop(move j: Job) needs { Shim } {
-    let Job { kind, cells, runs, calls, generation, home, seat, loan, .. } = move j
+    let Job { kind, cells, runs, calls, scripts, generation, home, seat, loan, .. } = move j
     for m in move cells { m.release() }
     for call in move calls { call.release() }
+    for script in move scripts { script.release() }
     for run in move runs {
         let s = move run
         if seat != 0 { leave_steps(seat, loan, move s.give_back(false)) }
@@ -99,7 +103,7 @@ fn Job.shut(mut j: Job, move o: Open) needs { Shim } {
 
 @export("zb_spawn")
 pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let spare = spare_of(previous, v)
         if !v.owner {
@@ -141,14 +145,14 @@ fn spare_of(previous: u64, v: View) -> Option<cell.Cell> needs { Shim } {
 
 fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Option<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
     let read = sdk.parse_spawn(options)?
-    // No interpreter of scripts runs in this build.
-    if read.language != .Js { fail .CapabilityDenied }
-    v.rt.spawn(v.policy, image, source, move read.cell, move spare)?
+    if read.language == .Js { return move v.rt.spawn(v.policy, image, source, move read.cell, move spare)? }
+    let request = sdk.ScriptRequest { source: source.to_vec(), stdin: read.stdin, argv: read.argv, host_commands: read.host_commands }
+    v.rt.spawn_script(v.policy, read.language, request, move read.cell, image)?
 }
 
 @export("zb_restore")
 pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
@@ -205,7 +209,7 @@ fn moment(now: f64) -> Option<f64> { if now.is_nan() { .None } else { .Some(now)
 /// What a host does to a job's cell between steps.
 enum Move { Resolve(u32), Reject(u32), Proceed }
 
-fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { realm.Linked, Shim } {
+fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { pages.Sys, realm.Linked, Shim } {
     let j = job_of(job)
     match move try j.open() {
         .Ok(opened) => {
@@ -234,17 +238,17 @@ fn changed(mut m: sdk.Machine, act: Move, text: [u8], now: Option<f64>) needs { 
 }
 
 @export("zb_job_resolve")
-pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Resolve(id), value, now) } } }
+pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Resolve(id), value, now) } } }
 
 @export("zb_job_reject")
-pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Reject(id), message, now) } } }
+pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Reject(id), message, now) } } }
 
 @export("zb_job_proceed")
-pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Proceed, "", 0.0) } } }
+pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Proceed, "", 0.0) } } }
 
 @export("zb_job_snapshot")
 pub fn job_snapshot(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {
@@ -265,7 +269,7 @@ pub fn job_snapshot(job: u64, reply: u64) -> i32 {
 /// Writes the last clean wait with the driver's state, its nested runs and the volume.
 @export("zb_job_checkpoint")
 pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let j = job_of(job)
         if j.kind != .Cell {
             put_back(job, move j)
@@ -292,7 +296,7 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
 /// Opens the cell a checkpoint holds. Its first step delivers the replies in order.
 @export("zb_restore_checkpoint")
 pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }
@@ -309,12 +313,9 @@ pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: 
 
 fn resumed(v: View, image: cell.Image, language: [u8], checkpoint: [u8], replies: [u8]) -> sdk.Machine needs { sdk.Host, files.Host } fails { sdk.Error } {
     if !v.owner { fail .Unsupported }
-    let script = language == b"sh" || language == b"py"
-    if language != b"js" && !script { fail .Unsupported }
+    let named: sdk.Interpreter = if language == b"js" { .Js } else if language == b"sh" { .Sh } else if language == b"py" { .Py } else { fail .Unsupported }
     let queued = sdk.parse_deliveries(replies)?
-    // No interpreter of scripts runs in this build.
-    if script { fail .CapabilityDenied }
-    v.rt.restore_checkpoint(v.policy, image, checkpoint, move queued)?
+    v.rt.restore_checkpoint(v.policy, named, image, checkpoint, move queued)?
 }
 
 /// Every host refuses a snapshot past the shared bound, as the cell process does.

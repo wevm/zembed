@@ -1614,7 +1614,7 @@ priv fn Shell.pathnames(mut sh: Shell, bytes: [u8], flags: [u8]) -> Vec<Vec<u8>>
         paths = sh.glob_ignore(paths)?
     }
     if sh.dictionary_locale() {
-        std.slice.sort_by(mut paths, |a, b| if dictionary_less(a, b) { std.Ordering.Less } else if dictionary_less(b, a) { std.Ordering.Greater } else { std.Ordering.Equal })
+        files.sort_by(mut paths, |a, b| if dictionary_less(a, b) { std.Ordering.Less } else if dictionary_less(b, a) { std.Ordering.Greater } else { std.Ordering.Equal })
     } else {
         sort_bytes(mut paths)
     }
@@ -1809,14 +1809,14 @@ priv fn literal(raw: [u8]) -> bool {
 /// Expands the words of a tree to fields. With `arg` they are arguments, where `name=~` finds a
 /// home directory.
 pub fn Shell.fields(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, arg: bool) -> Vec<Vec<u8>> needs { Host } fails { Error } {
-    let o: Vec<Vec<u8>> = Vec.with_capacity(words.n.to_u64())
+    let o = std.mem.take(mut sh.spare_argv)
     for i in 0..words.n { sh.push_fields(tree.raw(tree.word(words, i)), tree.word(words, i).raw.at, subs, arg, mut o)? }
     o
 }
 
 /// Expands one word, which starts at `base` of its tree's text, and appends its fields.
 pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
-    if literal(raw) { o.push(raw.to_vec()); return }
+    if literal(raw) { o.push(sh.copy_word(raw)); return }
     let e = sh.take_expander(.Fields)
     if sh.env.options.braceexpand && has_byte(raw, '{') {
         let list = braces(raw)?

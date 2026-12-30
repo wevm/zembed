@@ -385,14 +385,14 @@ fn Core.push_entry(mut c: Core, who: Caller, path: [u8], mut out: Vec<u8>) needs
     if s.kind == 2 {
         let reply = c.file(who, files.Request { op: .Readlink, path, output: .Within(4096) })?
         out.push_bytes("{\"kind\":\"link\",\"target\":")
-        sdk.json.push_string(mut out, node_text(reply_bytes(c.tree, reply)))
+        sdk.json.push_string(mut out, node_text(reply_bytes(c.tree[0], reply)))
         push_metadata(s, mut out)
         out.push('}')
         return
     }
     let reply = c.read_whole(who, Shape { size: MAX_SYNC.to_u32() }, path, 0, std.u32.MAX)?
     let data: Vec<u8> = []
-    c.tree.append_data(reply, mut data)
+    c.tree[0].append_data(reply, mut data)
     out.push_bytes("{\"kind\":\"file\"")
     push_metadata(s, mut out)
     out.push_bytes(",\"data\":\"")

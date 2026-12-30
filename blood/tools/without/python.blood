@@ -1,0 +1,25 @@
+// The package `python` of a library without Python, as src/python/none.zig is for Zig. apply.sh puts
+// it in place of the package's files, except for the DEFLATE codec, which the shell calls. It has the
+// names the runtime uses, and python_host.blood a script that cannot start.
+namespace python
+
+@derive(Copy, Eq, Show)
+pub enum Clock { Realtime, Monotonic, Process, Thread }
+
+/// The parts of a message joined.
+pub fn cat(parts: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+/// The value of an option known to hold one.
+pub fn must<T: std.Storable>(move x: Option<T>) -> T {
+    match x {
+        .Some(v) => v,
+        .None => {
+            assert false
+            must(x)
+        },
+    }
+}

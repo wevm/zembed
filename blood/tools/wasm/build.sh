@@ -1,25 +1,26 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh cell|core OUT - build a module for JavaScript hosts from Blood, a drop-in
-# for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and Python (`cellWasm`
-# and `coreWasm` in build.zig).
+# blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT - build a module for JavaScript hosts from
+# Blood, a drop-in for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and
+# Python, with the shell, or with both (`cellWasm` and `coreWasm` in build.zig).
 #
-# Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, with BLOOD_CC, zig and
+# Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, and for `core-py`
+# blood/tools/pylib/pylib.py, with BLOOD_CC, zig and
 # wasm-opt 133 on the machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes
 # about two minutes. ZEMBED_RAW names a file that receives the linked module with its symbol names,
 # before wasm-opt and the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
-# leaves out. `--opt z` compiles each function for size and ignores `@inline(always)`, which the
-# native build needs and which costs the cell 350 KB.
+# leaves out. The copy only hints at each inline that the native build forces, since they cost the
+# cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh cell|core OUT" >&2; exit 1; }
+usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-core) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+core | core-sh | core-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 
@@ -28,7 +29,15 @@ tree=${ZEMBED_WASM_TREE:-${TMPDIR:-/tmp}/zembed-wasm-tree}
 rm -rf "$tree"
 cp -R "$root/blood" "$tree"
 sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blood/js/features.blood" >"$tree/js/features.blood"
-sed 's/^const SPEED: bool = true$/const SPEED: bool = false/' "$root/blood/files/features.blood" >"$tree/files/features.blood"
+sed "s/^pub const SPEED: bool = true\$/pub const SPEED: bool = false/" "$root/blood/files/features.blood" >"$tree/files/features.blood"
+case $1 in
+core) "$tools/../without/apply.sh" "$tree" none ;;
+core-sh) "$tools/../without/apply.sh" "$tree" sh ;;
+esac
+grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
+  sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
+  mv "$file.hint" "$file"
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
@@ -56,10 +65,13 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
 # of the cell.
 "${WASM_OPT:-wasm-opt}" --flatten --rereloop -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
   --enable-call-indirect-overlong --enable-extended-const --enable-multivalue --enable-mutable-globals \
-  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --const-hoisting --reorder-functions \
+  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
 
 # tools/pack.zig compresses the data segments and makes `zcc_unpack` the start function.
 (cd "$root" && zig run -OReleaseSafe --dep js -Mroot=tools/pack.zig -Mjs=src/zembed.zig -- \
   16777216 "$work/small.wasm" "$work/packed.wasm")
-mv "$work/packed.wasm" "$out"
+
+# pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core.
+zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- --self-test
+zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- "$work/packed.wasm" "$out"

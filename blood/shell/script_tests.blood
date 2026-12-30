@@ -116,10 +116,9 @@ fn replay(row: (str, str, str, str, str), steps: Option<u64>, host: bool = false
         memory: 256 << 20, host
     })
     while !p.advance(steps) {
-        let reply: Option<HostReply> = match p.asks() { .Some(call) => .Some(Commands.run(call)), .None => .None }
-        if reply is .Some(r) {
+        if std.mem.take(mut p.sh.k.call) is .Some(call) {
             assert host
-            p.answer(r)
+            p.answer(Commands.run(call, mut p.sh.k.volume))
         }
     }
     p.result()

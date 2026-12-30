@@ -4,7 +4,7 @@ namespace shell
 
 /// Reports why a tool failed on `path`, as `NAME: PATH: REASON`. Returns status 1.
 pub fn Shell.tool_error(mut sh: Shell, name: [u8], path: [u8], e: Error) -> u8 needs { Host } {
-    sh.usage([name, ": ", path, ": ", io_message(e)])
+    sh.usage([name, ": ", if path.is_empty() { "''" } else { path }, ": ", io_message(e)])
     1
 }
 
@@ -16,6 +16,10 @@ pub fn Shell.try_help(mut sh: Shell, name: [u8], parts: [[u8]], status: u8) -> u
 
 /// Runs a request of a tool on the volume, whose paths are as the script wrote them.
 pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.probe {
+        sh.probed = true
+        fail .File(.Busy)
+    }
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let path = sh.resolve(r.path)
     let other = if !r.a.is_empty() && r.op is .Rename | .Copy { sh.resolve(r.a) } else { r.a.to_vec() }
@@ -24,7 +28,7 @@ pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { H
     req.a = other
     if writes(r.op) && r.time is .None { req.time = .Some(sh.tick()) }
     let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
-    try { sh.k.volume[0].apply(access, req)? } catch { e => fail file_error(e) }
+    try { sh.k.volume[0].apply(access, req)? } catch { e => fail sh.refused(e) }
 }
 
 /// The one-letter options of a command line and its operands.

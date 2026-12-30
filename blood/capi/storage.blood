@@ -3,7 +3,7 @@ namespace capi
 
 @export("zb_fs")
 pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
@@ -47,39 +47,35 @@ fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length
         end: std.num.min(length, files.MAX_FILE),
         output: if reserve == 0 { .Borrow } else { .Runs },
     })?
-    deliver(c.tree, reply, reserve, out)?
+    deliver(c.tree[0], reply, reserve, out)?
 }
 
 @export("zb_fs_read")
 pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
-        let v = view_of(view)
-        let who = v.rt.caller(v.policy)
-        let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } {
-                v.rt.core.with_mutex { mut c => try read_window(mut c, who, path, offset, length, reserve, out) }
-            }
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let f = files_of(view)
+        let done = provide { Program(f.host), Storage(f.host) } {
+            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_window(mut c, f.who, path, offset, length, reserve, out) } }
         }
-        v.drop()
+        f.drop()
         code_of(done)
     } }
 }
 
 fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
     let reply = c.file(who, files.Request { op: .List, path })?
-    if !std.bytes.is_valid_utf8(c.tree.data(reply)) { fail .InvalidText }
-    deliver(c.tree, reply, reserve, out)?
+    if !std.bytes.is_valid_utf8(c.tree[0].data(reply)) { fail .InvalidText }
+    deliver(c.tree[0], reply, reserve, out)?
 }
 
 @export("zb_fs_readdir")
 pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
-        let v = view_of(view)
-        let who = v.rt.caller(v.policy)
-        let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_names(mut c, who, path, reserve, out) } }
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let f = files_of(view)
+        let done = provide { Program(f.host), Storage(f.host) } {
+            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_names(mut c, f.who, path, reserve, out) } }
         }
-        v.drop()
+        f.drop()
         code_of(done)
     } }
 }
@@ -103,13 +99,12 @@ fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8
 
 @export("zb_fs_write")
 pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
-        let v = view_of(view)
-        let who = v.rt.caller(v.policy)
-        let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try write_file(mut c, who, mode, path, data, out) } }
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let f = files_of(view)
+        let done = provide { Program(f.host), Storage(f.host) } {
+            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try write_file(mut c, f.who, mode, path, data, out) } }
         }
-        v.drop()
+        f.drop()
         code_of(done)
     } }
 }
@@ -121,13 +116,12 @@ fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u6
 
 @export("zb_fs_stat")
 pub fn fs_stat(view: u64, path: [u8], follow: u32, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
-        let v = view_of(view)
-        let who = v.rt.caller(v.policy)
-        let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_stat(mut c, who, path, follow != 0, out) } }
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let f = files_of(view)
+        let done = provide { Program(f.host), Storage(f.host) } {
+            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_stat(mut c, f.who, path, follow != 0, out) } }
         }
-        v.drop()
+        f.drop()
         code_of(done)
     } }
 }

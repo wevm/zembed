@@ -1,4 +1,4 @@
-// Ports src/python/nat_lib.zig at 540b43a6.
+// Ports src/python/nat_lib.zig at 4e1e466a.
 //
 // Natives behind the library modules: the `math` functions on floats, the bit patterns of floats
 // that `struct`, `array` and `math.frexp` read and write, the host's files that `open` and `os`
@@ -6,9 +6,6 @@
 // floats the module's Python code converted and raise as CPython's `math` does. A file native
 // takes an absolute path and returns an errno as a small int on failure, which the prelude raises
 // as the matching OSError.
-//
-// Difference from Zig: a path that is not absolute raises ValueError. It stops Zig's ReleaseSafe
-// build on an assertion.
 namespace python.nat_lib
 
 // Floats
@@ -326,12 +323,17 @@ priv fn bits_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 // The collector
 
+/// The fuel of a collection that a script asks for. It does not follow the live bytes, which can
+/// differ with where earlier collections fell.
+const COLLECT_COST: u64 = 1 << 14
+
 /// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call. The
 /// loop runs the queued finalizers before the rerun, so while a collection kept objects that the
 /// full queue could not take, and their finalizers can run, another one starts.
 priv fn gc_collect(mut vm: python.Vm) -> python.Value fails { python.Error } {
     if vm.gc_requested && !(vm.final_deferred && vm.final_len == 0 && !vm.finalizing) {
         vm.gc_requested = false
+        vm.charge(COLLECT_COST)?
         return python.NONE
     }
     vm.gc_requested = true
@@ -371,7 +373,8 @@ priv fn agen_hooked(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 /// cell holds them as they are.
 priv fn weak_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"weak_new", 1, 1)?
-    let cell = vm.heap.alloc_values(.Weakcell, 0, 1, python.NONE)?
+    // A program can hold the cell, so it has a class to show.
+    let cell = vm.heap.alloc_values(.Weakcell, vm.class(.Object), 1, python.NONE)?
     vm.heap.set(cell, 0, a.at(vm, 0))
     python.ref(cell)
 }
@@ -384,11 +387,40 @@ priv fn weak_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     vm.heap.get(cell.as_ref(), 0)
 }
 
+/// The number of steps from `start` to before `stop`, for ints of any size.
+priv fn range_length(
+    mut vm: python.Vm, start: python.Value, stop: python.Value, step: python.Value,
+) -> python.Value fails { python.Error } {
+    let is_down = python.num.is_negative(vm, step)
+    let (low, high) = if is_down { (stop, start) } else { (start, stop) }
+    if python.ops.native_compare(mut vm, .Lt, low, high)? != .Some(python.TRUE) { return python.int(0) }
+    let span = whole(mut vm, .Sub, high, low)?
+    let last = whole(mut vm, .Sub, span, python.int(1))?
+    let stride = if is_down { whole(mut vm, .Sub, python.int(0), step)? } else { step }
+    let steps = whole(mut vm, .Floordiv, last, stride)?
+    whole(mut vm, .Add, steps, python.int(1))?
+}
+
+/// The int that an operation on two ints makes.
+priv fn whole(
+    mut vm: python.Vm, op: python.code.BinOp, x: python.Value, y: python.Value,
+) -> python.Value fails { python.Error } {
+    python.must(python.ops.native_binary(mut vm, op, x, y)?)
+}
+
 /// `range_raw(start, stop, step, length)`: a range of integers of any size, which the prelude
 /// computes for bounds outside 64 bits.
 priv fn range_raw(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"range_raw", 4, 4)?
-    for i in 0..4u64 { if !python.num.is_int(vm, a.at(vm, i)) { fail vm.type_error(b"an integer is required") } }
+    for i in 0..4u64 {
+        let v = a.at(vm, i)
+        if v.is_ref() && vm.heap.kind(v.as_ref()) != .Bigint { fail vm.type_error(b"range_raw() needs exact ints") }
+    }
+    if a.at(vm, 2) == python.int(0) { fail vm.raise_msg(.ValueError, b"range() arg 3 must not be zero") }
+    let n = range_length(mut vm, a.at(vm, 0), a.at(vm, 1), a.at(vm, 2))?
+    if python.ops.native_compare(mut vm, .Eq, n, a.at(vm, 3))? != .Some(python.TRUE) {
+        fail vm.raise_msg(.ValueError, b"range_raw() length does not fit its bounds")
+    }
     let r = vm.heap.alloc_values(.Range, vm.class(.Range), 4, python.NONE)?
     for i: u32 in 0..4 { vm.heap.set(r, i, a.at(vm, i.to_u64())) }
     python.ref(r)
@@ -464,8 +496,7 @@ priv fn file_read(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 priv fn file_write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"file_write", 3, 3)?
     let path = path_arg(mut vm, a.at(vm, 0))?
-    let source = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
-    let data = vm.heap.view(source).to_vec()
+    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 1))).to_vec()
     if !vm.host.serves.files { return EACCES }
     request(mut vm, python.Ask { op: .Write, path, data, a: if a.at(vm, 2) == python.TRUE { 1 } else { 0 } })?
 }
@@ -619,8 +650,7 @@ priv fn file_write_at(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     if start < 0 { fail vm.raise_msg(.ValueError, b"a write starts at a non-negative offset") }
     if !vm.host.serves.files { return EACCES }
     if !vm.host.serves.write_at { return python.FALSE }
-    let source = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
-    let data = vm.heap.view(source).to_vec()
+    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 2))).to_vec()
     request(mut vm, python.Ask { op: .WriteAt, path, data, a: start })?
 }
 

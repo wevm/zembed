@@ -482,14 +482,14 @@ enum Streamed { Done, Parked, Other }
 
 /// Copies a file of the volume from `offset` to a captured output in chunks.
 priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed needs { shell.Host } fails { shell.Error } {
+    if path.is_empty() { return .Other }
     let .Out(o) = sh.env.fd(1) else { return .Other }
     if !(sh.k.outs[o].kind is .Capture) { return .Other }
     let .Some(full) = sh.volume_file(path) else { return .Other }
     loop {
-        let data = sh.read_range(full, offset, CAT_CHUNK)?
-        offset += data.len()
-        sh.write(1, data)?
-        if sh.signal == 13 || data.len() < CAT_CHUNK { return .Done }
+        let n = sh.write_range(o, full, offset, CAT_CHUNK)?
+        offset += n
+        if sh.signal == 13 || n < CAT_CHUNK { return .Done }
         if sh.write_blocks() { return .Parked }
     }
 }

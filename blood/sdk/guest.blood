@@ -171,13 +171,13 @@ fn Core.guest_described(mut c: Core, who: Caller, shape: Shape, name: [u8], d: s
     if name == b"readlink" {
         let reply = c.file(who, files.Request { op: .Readlink, path, output: .Within(4096) })?
         // The host reads the raw target, and a guest reads it as Node decodes it.
-        let target = reply_bytes(c.tree, reply)
+        let target = reply_bytes(c.tree[0], reply)
         if shape.host { sdk.json.push_text(mut out, target) } else { sdk.json.push_string(mut out, node_text(target)) }
         return true
     }
     let op: files.Operation = if name == b"mkdtemp" { .Mkdtemp } else { .Stat }
     let reply = c.file(who, files.Request { op, path })?
-    sdk.json.push_text(mut out, c.tree.path(reply))
+    sdk.json.push_text(mut out, c.tree[0].path(reply))
     true
 }
 
@@ -300,9 +300,9 @@ fn Core.guest_text(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.js
         let count = u32_at(d, f[2], 4294967295)?
         let reply = c.file(who, files.Request { op: .Text, path, start, end: count, output: .Within(shape.size) })?
         let version = Version { machine: c.machine(), revision: reply.revision }
-        let data = reply_bytes(c.tree, reply)
+        let data = reply_bytes(c.tree[0], reply)
         out.push_bytes("{\"file\":{\"path\":")
-        sdk.json.push_text(mut out, c.tree.path(reply))
+        sdk.json.push_text(mut out, c.tree[0].path(reply))
         out.push_bytes(",\"version\":\"")
         version.push(mut out)
         out.push_bytes("\",\"startByte\":")
@@ -360,7 +360,7 @@ fn Core.read_whole(mut c: Core, who: Caller, shape: Shape, path: [u8], offset: u
     let size = std.num.min(shape.size + 1, most)
     let start = std.num.min(offset, files.MAX_FILE.to_u64()).to_u32()
     let reply = c.file(who, files.Request { op: .Read, path, start, end: size, output: .Runs })?
-    if c.tree.data_len(reply) > shape.size.to_u64() { fail .Limit }
+    if c.tree[0].data_len(reply) > shape.size.to_u64() { fail .Limit }
     reply
 }
 
@@ -381,9 +381,9 @@ fn Core.guest_read(mut c: Core, who: Caller, shape: Shape, d: sdk.json.Doc, mut 
         length = u32_at(d, g[1], 0)?
     }
     let reply = c.read_whole(who, shape, path, offset, length)?
-    if shape.binary { return c.tree.append_data(reply, mut out) }
+    if shape.binary { return c.tree[0].append_data(reply, mut out) }
     let data: Vec<u8> = []
-    c.tree.append_data(reply, mut data)
+    c.tree[0].append_data(reply, mut data)
     if encoding == 2 { return sdk.json.push_bytes(mut out, data) }
     sdk.json.push_string(mut out, node_text(data))
 }
@@ -425,7 +425,7 @@ enum Format { Glob, Names, Typed, Workspace }
 fn Core.push_list(mut c: Core, who: Caller, size: u32, path: [u8], format: Format, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let op: files.Operation = if format == .Glob { .Glob } else { .List }
     let reply = c.file(who, files.Request { op, path, output: .Within(size) })?
-    let names = reply_bytes(c.tree, reply)
+    let names = reply_bytes(c.tree[0], reply)
     out.push('[')
     let from: u64 = 0
     let first = true

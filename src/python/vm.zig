@@ -434,6 +434,8 @@ pub const Roots = struct {
     frame: u32 = 0,
     builtins: u32 = 0,
     modules: u32 = 0,
+    /// The `_native` module, which only library modules import.
+    native: Value = .none,
     interned: u32 = 0,
     /// The exception being raised while frames unwind, or None.
     exc: Value = .none,
@@ -472,6 +474,11 @@ pub const Roots = struct {
 /// Where the run ended.
 pub const Result = struct { status: u8, limited: ?Limit = null };
 pub const Limit = enum { fuel, memory };
+
+/// The bytes a native passes over for one unit of fuel, and the most that it passes over for
+/// its instruction alone.
+const pass_unit = 256;
+pub const free_pass = 4096;
 
 /// The host's file system, as a runtime volume answers it. Paths are absolute.
 pub const Files = struct {
@@ -752,6 +759,9 @@ pub const MethodSite = struct {
     method: Value = .empty,
 };
 
+/// The most containers a native comparison or hash enters at once.
+const max_nested = 1000;
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -830,6 +840,8 @@ pub const Vm = struct {
     /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
     /// refuses them, another class call accepts them, and a direct call checks the class.
     new_mode: enum { direct, lenient, strict } = .direct,
+    /// Containers that a native comparison or hash is inside of, which `enterNested` bounds.
+    nested: u32 = 0,
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [64]u32 = undefined,
     repr_depth: u32 = 0,
@@ -856,6 +868,8 @@ pub const Vm = struct {
     trace_event: []const u8 = "",
     /// `thread_switch` returned, so the loop swaps threads before the next instruction.
     switch_pending: bool = false,
+    /// The key that signs the code objects `marshal` writes, once drawn from the host.
+    code_key: ?[32]u8 = null,
     /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
     /// when the fuel falls to `preempt_at`. Zero turns preemption off.
     preempt_slice: u64 = 0,
@@ -898,6 +912,53 @@ pub const Vm = struct {
             return error.Limit;
         }
         vm.fuel -= amount;
+    }
+
+    /// Charges a native's pass over `len` bytes or values that allocates none of them. A short
+    /// pass costs nothing more than its instruction.
+    pub fn chargePass(vm: *Vm, len: usize) Err!void {
+        if (len < free_pass) return;
+        try vm.charge(len / pass_unit);
+    }
+
+    /// Charges a native's pass over `count` values, as `chargePass` charges bytes.
+    pub fn chargeItems(vm: *Vm, count: usize) Err!void {
+        return vm.chargePass(count * @sizeOf(Value));
+    }
+
+    /// Charges the values a native's loop passed before `i`, once for each 1,024 of them.
+    pub inline fn chargeStep(vm: *Vm, i: usize) Err!void {
+        if (i % 1024 == 1023) try vm.chargeItems(1024);
+    }
+
+    /// Charges the bytes an instruction allocated since `Heap.written` was `from`, which some
+    /// native had to write. A collection inside the instruction runs it again from its start.
+    fn chargeGrowth(vm: *Vm, from: u64) void {
+        vm.fuel -|= growthCost(vm.heap.written() -| from);
+    }
+
+    /// The fuel of an instruction for the bytes it allocated.
+    fn growthCost(bytes: u64) u64 {
+        return if (bytes < free_pass) 0 else bytes / pass_unit;
+    }
+
+    /// Enters a container that a native comparison or hash recurses into, and charges for it,
+    /// so shared items that a comparison visits again and again use up the fuel. The caller
+    /// defers `leaveNested`. The bound is CPython's default recursion limit, which fits the native
+    /// stack of every host with less than 256 KB.
+    pub fn enterNested(vm: *Vm) Err!void {
+        assert(vm.nested <= max_nested);
+        try vm.charge(1);
+        if (vm.nested == max_nested) {
+            return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded in comparison");
+        }
+        vm.nested += 1;
+    }
+
+    pub fn leaveNested(vm: *Vm) void {
+        assert(vm.nested > 0);
+        vm.nested -= 1;
+        assert(vm.nested < max_nested);
     }
 
     // Frame access. Offsets move at a collection, so these read the heap each time. Every
@@ -1042,13 +1103,11 @@ pub const Vm = struct {
         vm.heap.header(frame).flags &= ~heap_mod.parked;
         vm.roots.frame = frame;
         vm.roots.handled = load[1];
-        if (load[3] == .true) {
-            vm.depth = @intCast(load[2].asSmall());
-        } else {
-            vm.heap.field(frame, F.back).* = .none;
-            vm.setFrameInt(frame, F.mode, @backingInt(Mode.discard));
-            vm.depth = 1;
-        }
+        // The chain's own length, since a guest can write another depth into the record.
+        vm.depth = 1;
+        var back = vm.heap.field(frame, F.back).*;
+        while (back != .none) : (back = vm.heap.field(back.asRef(), F.back).*) vm.depth += 1;
+        assert(vm.depth <= max_depth);
         load[0] = .none;
         load[1] = .none;
     }
@@ -1317,7 +1376,7 @@ pub const Vm = struct {
             if (exit == slow_code and op == .build_slice and fuel > fast_floor + fused_slice_cost - 1) {
                 const charged = vm.quickSlice(&r, @truncate(w >> 32));
                 if (charged != 0) {
-                    fuel -= charged;
+                    fuel -|= charged;
                     continue;
                 }
             }
@@ -1332,9 +1391,11 @@ pub const Vm = struct {
             const frame = vm.roots.frame;
             r.save(vm);
             vm.fuel = fuel - 1;
+            const written = vm.heap.written();
             vm.exec(frame, r.codeOff(), op, @truncate(w >> 32), r.pc, r.pc + code.inst_size) catch |err| {
                 return refund(vm, err, fuel);
             };
+            vm.chargeGrowth(written);
             fuel = vm.fuel;
             vm.retry_after_gc = false;
             if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
@@ -1595,6 +1656,7 @@ pub const Vm = struct {
             .build_tuple => {
                 if (arg == 0) return null;
                 const size: u32 = @sizeOf(heap_mod.Header) + arg * 8;
+                if (size >= free_pass) return null;
                 const t = vm.heap.tryBump(.tuple, vm.class(.tuple), size) orelse return null;
                 copyValues(vm.cellValues(t), vals[r.s - arg .. r.s]);
                 r.s -= arg - 1;
@@ -1622,13 +1684,21 @@ pub const Vm = struct {
         return next;
     }
 
+    /// Whether a set or dict finds `k` with no Python and no charge for its length: a small int
+    /// or a str below the length from which `ops.hashOf` and `ops.eqNative` charge.
+    inline fn isQuickKey(vm: *const Vm, k: Value) bool {
+        if (k.isSmall()) return true;
+        if (!k.isRef() or vm.cellHeader(refOf(k)).kind != .str) return false;
+        return vm.heap.str(refOf(k)).len < free_pass;
+    }
+
     /// Whether an exact set, frozenset or dict holds `item`, a small int or an exact str, as
     /// `seq.nativeContains` probes it, or null for the slow path: another container or item,
     /// a set with keys that compare in Python, or a dict probe that met such a key. Neither
     /// item's hash runs Python, so a probe that fails changed nothing the slow path reads.
     fn quickContains(vm: *Vm, container: Value, item: Value) ?bool {
         if (!container.isRef()) return null;
-        if (!item.isSmall() and !(item.isRef() and vm.cellHeader(refOf(item)).kind == .str)) return null;
+        if (!vm.isQuickKey(item)) return null;
         const off = refOf(container);
         const cls = vm.cellHeader(off).cls;
         const is_set = cls == vm.class(.set) or cls == vm.class(.frozenset);
@@ -1650,7 +1720,7 @@ pub const Vm = struct {
     /// lookups track.
     fn quickDictSlot(vm: *Vm, d: Value, k: Value, store: bool) ?*Value {
         if (!d.isRef()) return null;
-        if (!k.isSmall() and !(k.isRef() and vm.cellHeader(refOf(k)).kind == .str)) return null;
+        if (!vm.isQuickKey(k)) return null;
         const off = refOf(d);
         const hd = vm.cellHeader(off);
         if (hd.cls != vm.class(.dict)) return null;
@@ -1752,26 +1822,32 @@ pub const Vm = struct {
 
     /// A `build_slice` whose next instruction reads a slice of an exact list or tuple, or
     /// assigns an exact list or tuple to a slice of an exact list, run as both instructions
-    /// with no slice object. Returns the fuel charged, or 0 to leave both to `exec`, which
-    /// also takes bounds other than small ints and None, a zero step, aliasing and growth.
-    fn quickSlice(vm: *Vm, r: *Regs, argc: u32) u8 {
+    /// with no slice object. Returns the fuel both charge, with the bytes that `exec` allocates
+    /// for them, or 0 to leave both to `exec`, which also takes bounds other than small ints
+    /// and None, a zero step, aliasing and growth.
+    fn quickSlice(vm: *Vm, r: *Regs, argc: u32) u64 {
         assert(argc == 2 or argc == 3);
         const after = r.pc + code.inst_size;
         if (after + code.inst_size > r.bytes.len) return 0;
         const next_op = r.bytes[after];
         const parts = r.vals[r.s - argc .. r.s];
         const bounds = quickBounds(parts) orelse return 0;
+        var allocated: u64 = 0;
         if (next_op == @backingInt(Op.binary_subscr)) {
+            const written = vm.heap.written();
             const out = vm.quickSliceGet(r.vals[r.s - argc - 1], bounds) orelse return 0;
+            allocated = vm.heap.written() - written;
             r.s -= argc;
             r.vals[r.s - 1] = out;
         } else if (next_op == @backingInt(Op.store_subscr)) {
             const target = r.vals[r.s - argc - 1];
-            if (!vm.quickSliceSet(target, r.vals[r.s - argc - 2], bounds)) return 0;
+            const count = vm.quickSliceSet(target, r.vals[r.s - argc - 2], bounds) orelse return 0;
+            // `seq.listSetSlice` copies the items to a tuple first.
+            if (count != 0) allocated = @sizeOf(heap_mod.Header) + @as(u64, count) * @sizeOf(Value);
             r.s -= argc + 2;
         } else return 0;
         r.pc = after + code.inst_size;
-        return fused_slice_cost;
+        return fused_slice_cost + growthCost(allocated);
     }
 
     /// The bounds of a slice whose start, stop and step are small ints or None.
@@ -1839,45 +1915,46 @@ pub const Vm = struct {
     }
 
     /// `l[slice] = v` for an exact list `l` and an exact list or tuple `v` that is not `l`,
-    /// as `seq.listSetSlice` assigns it, when the list's array holds the result. Returns
-    /// false and changes nothing otherwise, which leaves growth and errors to the slow path.
-    fn quickSliceSet(vm: *Vm, l: Value, v: Value, b: SliceBounds) bool {
-        if (!l.isRef() or !v.isRef() or l == v) return false;
+    /// as `seq.listSetSlice` assigns it, when the list's array holds the result. Returns the
+    /// count of items in `v`, or null and changes nothing otherwise, which leaves growth and
+    /// errors to the slow path.
+    fn quickSliceSet(vm: *Vm, l: Value, v: Value, b: SliceBounds) ?u32 {
+        if (!l.isRef() or !v.isRef() or l == v) return null;
         const lo = refOf(l);
-        if (vm.cellHeader(lo).cls != vm.class(.list)) return false;
+        if (vm.cellHeader(lo).cls != vm.class(.list)) return null;
         const vo = refOf(v);
         const vcls = vm.cellHeader(vo).cls;
-        if (vcls != vm.class(.list) and vcls != vm.class(.tuple)) return false;
+        if (vcls != vm.class(.list) and vcls != vm.class(.tuple)) return null;
         const src = if (vcls == vm.class(.list)) vm.listValues(vo) else vm.tupleValues(vo);
         const lv = vm.cellValues(lo);
         const n: u32 = @intCast(lv[coll.L.len].asSmall());
         const range = seq_mod.adjustIndices(b.start, b.stop, b.step, n);
         const m: u32 = @intCast(src.len);
-        if (m == 0 and n == 0) return true;
-        if (lv[coll.L.items] == .none) return false;
+        if (m == 0 and n == 0) return m;
+        if (lv[coll.L.items] == .none) return null;
         const arr = vm.cellValues(refOf(lv[coll.L.items]));
         // Two lists never share an array, so `src` and `arr` do not overlap.
         assert(src.len == 0 or src.ptr != arr.ptr);
         if (range.step != 1) {
-            if (m != range.len) return false;
+            if (m != range.len) return null;
             var at = range.start;
             for (src) |x| {
                 arr[@intCast(at)] = x;
                 at += range.step;
             }
-            return true;
+            return m;
         }
         const lo_at: u32 = @intCast(range.start);
         const hi_at: u32 = @intCast(@max(range.start, range.stop));
         const new_len = n - (hi_at - lo_at) + m;
-        if (new_len > arr.len) return false;
+        if (new_len > arr.len) return null;
         if (m > hi_at - lo_at) {
             std.mem.copyBackwards(Value, arr[lo_at + m .. new_len], arr[hi_at..n]);
         } else if (m < hi_at - lo_at) @memmove(arr[lo_at + m .. new_len], arr[hi_at..n]);
         @memcpy(arr[lo_at .. lo_at + m], src);
         if (new_len < n) @memset(arr[new_len..n], .none);
         lv[coll.L.len] = num_fast.makeSmall(new_len).?;
-        return true;
+        return m;
     }
 
     /// Enter a plain function called with at most its positional parameters, or a plain
@@ -1939,7 +2016,9 @@ pub const Vm = struct {
         const saved_top = vm.heap.top;
         const instance = object.newInstance(vm, cls) catch return 0;
         r.vals[base] = instance;
-        if (!vm.quickEnter(r, refOf(init), .{ .base = base, .next = next, .args = r.vals[base..r.s] })) {
+        const small = vm.cellValues(refOf(instance)).len <= quick_values;
+        const at: CallSite = .{ .base = base, .next = next, .args = r.vals[base..r.s] };
+        if (!small or !vm.quickEnter(r, refOf(init), at)) {
             vm.heap.top = saved_top;
             r.vals[base] = .ref(cls);
             return 0;
@@ -1995,6 +2074,7 @@ pub const Vm = struct {
         const c = refOf(code_value);
         const cv = vm.cellValues(c);
         const lay = vm.codeLayout(cv);
+        if (lay.frame_size > quick_values) return false;
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
             code.flags.coroutine | code.flags.async_generator;
         if (lay.flags & slow != 0 or lay.kwonly != 0 or nargs > lay.argcount) return false;
@@ -2085,6 +2165,15 @@ pub const Vm = struct {
 
     /// The most cell variables a quick call creates. A function with more takes `call`.
     const max_quick_cells = 8;
+    /// The most values in a frame or an instance that a quick call creates, so that a call
+    /// whose bytes cost fuel takes `exec`, which charges for them.
+    const quick_values = 192;
+
+    comptime {
+        const cell = @sizeOf(heap_mod.Header) + 8;
+        const most = @sizeOf(heap_mod.Header) + quick_values * 8;
+        assert(2 * most + max_quick_cells * cell < free_pass);
+    }
 
     /// The last `missing` defaults of a function, or null when it has fewer.
     inline fn quickDefaults(vm: *const Vm, defaults: Value, missing: u32) ?[]const Value {
@@ -2601,7 +2690,9 @@ pub const Vm = struct {
         const op: Op = @fromBackingInt(bytes[pc]);
         const arg: u32 = if (op.hasArg()) code.readArg(bytes, pc) else 0;
         const next = pc + op.size();
+        const written = vm.heap.written();
         try vm.exec(frame, c, op, arg, pc, next);
+        vm.chargeGrowth(written);
         vm.retry_after_gc = false;
     }
 
@@ -4400,7 +4491,7 @@ pub const Vm = struct {
         if (vm.heap.field(frame, F.gen).* != .none) return;
         // A frame below other cells waits for the next frame of its size.
         if (frame + hd.size != vm.heap.top) return vm.heap.keepFrame(frame);
-        vm.heap.top = frame;
+        vm.heap.dropFrame(frame);
     }
 
     fn pushResult(vm: *Vm, value: Value) void {

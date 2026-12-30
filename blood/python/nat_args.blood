@@ -1,0 +1,120 @@
+// Ports src/python/nat_args.zig at 8c6cee9e.
+//
+// The arguments each `_native` function takes. A `_native` function reads its arguments' layouts,
+// and a guest reaches one through a library module's globals (`gc._native`), so `natives.call`
+// checks every call against the function's row and raises TypeError. `natives_table.ARGS` holds the
+// rows, which blood/tools/pylib/natives.py reads from the Zig file. A function without a row checks
+// its own arguments.
+namespace python.nat_args
+
+/// What one argument must be. A kind names the heap cell a function reads, so an instance of a
+/// subclass with the same cell passes. The order is that of the Zig enum, which `ARGS` packs.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Kind {
+    Any
+    /// An int that needs no heap cell.
+    Small
+    Int
+    /// An int of 64 bits or fewer, such as a hash.
+    Word
+    Str
+    StrOrNone
+    SmallOrNone
+    Bytes
+    /// A str or bytes.
+    Text
+    List
+    ListOrNone
+    /// A list or a tuple.
+    Sequence
+    TupleOrNone
+    Dict
+    /// A set or a frozenset.
+    Set
+    /// A dict, a set or a frozenset.
+    Table
+    Bytearray
+    Class
+    Function
+    Code
+    Generator
+    Enumerate
+    TracebackOrNone
+}
+
+const KIND_ALL: [Kind; 23] = [
+    .Any, .Small, .Int, .Word, .Str, .StrOrNone, .SmallOrNone, .Bytes, .Text, .List, .ListOrNone, .Sequence,
+    .TupleOrNone, .Dict, .Set, .Table, .Bytearray, .Class, .Function, .Code, .Generator, .Enumerate,
+    .TracebackOrNone,
+]
+
+/// A row holds the count of arguments plus one in its four low bits, then five bits for each kind.
+const COUNT_MASK: u64 = 0xF
+const KIND_MASK: u64 = 0x1F
+
+/// Raises TypeError unless `a` fits the row of the native at `index`.
+pub fn check(mut vm: python.Vm, index: u32, a: python.call.Args) fails { python.Error } {
+    let row = python.natives_table.ARGS[index]
+    if row == 0 { return }
+    let want = (row & COUNT_MASK) - 1
+    if a.names.n == 0 && a.count() == want && first_misfit(vm, row, a).is_none() { return }
+    fail misfit(mut vm, index, want, a)
+}
+
+/// The first argument that its kind refuses.
+priv fn first_misfit(vm: python.Vm, row: u64, a: python.call.Args) -> Option<u64> {
+    let kinds = row >> 4
+    for i in 0..a.count() {
+        if !holds(vm, KIND_ALL[kinds & KIND_MASK], a.at(vm, i)) { return .Some(i) }
+        kinds >>= 5
+    }
+    .None
+}
+
+@cold
+priv fn misfit(mut vm: python.Vm, index: u32, want: u64, a: python.call.Args) -> python.Error {
+    let name = python.natives_table.NAMES[index]
+    if a.names.n != 0 { return vm.type_error(python.cat([name, b"() takes no keyword arguments"])) }
+    if a.count() != want {
+        return vm.type_error(python.cat([
+            name, b"() takes ", python.dec(want), b" arguments (", python.dec(a.count()), b" given)",
+        ]))
+    }
+    let i = python.must(first_misfit(vm, python.natives_table.ARGS[index], a))
+    vm.type_error(python.cat([
+        name, b"() argument ", python.dec(i + 1), b" must not be ", vm.type_name(a.at(vm, i)),
+    ]))
+}
+
+priv fn holds(vm: python.Vm, kind: Kind, v: python.Value) -> bool {
+    match kind {
+        .Any => true,
+        .Small => v.is_small(),
+        .SmallOrNone => v == python.NONE || v.is_small(),
+        .Int => python.num.is_int(vm, v),
+        .Word => python.num.is_int(vm, v) && python.num.to_i64(vm, v).is_some(),
+        .Str => python.text.is_str(vm, v),
+        .StrOrNone => v == python.NONE || python.text.is_str(vm, v),
+        .Bytes => python.seq.is_bytes(vm, v),
+        .Text => python.text.is_str(vm, v) || python.seq.is_bytes(vm, v),
+        .List => python.object.is_kind(vm, v, .List),
+        .ListOrNone => v == python.NONE || python.object.is_kind(vm, v, .List),
+        .Sequence => python.object.is_kind(vm, v, .List) || python.object.is_kind(vm, v, .Tuple),
+        .TupleOrNone => v == python.NONE || python.object.is_kind(vm, v, .Tuple),
+        .Dict => python.object.is_kind(vm, v, .Dict),
+        .Set => is_set(vm, v),
+        .Table => python.object.is_kind(vm, v, .Dict) || is_set(vm, v),
+        .Bytearray => python.object.is_kind(vm, v, .Bytearray),
+        .Class => python.object.is_class(vm, v),
+        .Function => python.object.is_kind(vm, v, .Function),
+        .Code => python.object.is_kind(vm, v, .Code),
+        .Generator => python.object.is_kind(vm, v, .Generator),
+        .Enumerate => python.object.is_instance(vm, v, vm.class(.Enumerate)),
+        .TracebackOrNone => v == python.NONE || python.object.class_of(vm, v) == vm.class(.Traceback),
+    }
+}
+
+priv fn is_set(vm: python.Vm, v: python.Value) -> bool {
+    python.object.is_kind(vm, v, .Set) || python.object.is_kind(vm, v, .Frozenset)
+}

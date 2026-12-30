@@ -433,7 +433,7 @@ priv fn zip(input: [u8], mut w: shell.Sink) fails { shell.StreamError } {
         at += n
     }
     out.push_bytes([1, 0, 0, 0xff, 0xff])
-    out.push_u32_le(std.hash.crc32(input))
+    out.push_u32_le(files.crc32(input))
     out.push_u32_le(input.len().to_u32())
     w.put(out)?
 }

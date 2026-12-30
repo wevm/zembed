@@ -3,6 +3,8 @@
 namespace shell.cmd.seq
 
 const MAX_OUT: u64 = 64 << 20
+/// The bytes that make a write.
+const BLOCK: u64 = 4096
 const MAX_PLACES: u32 = 18
 /// The longest operand, and the places of the largest coefficient.
 const MAX_WORD: u32 = 40
@@ -196,6 +198,50 @@ priv fn digits(text: [u8], mut i: u64) -> u64 {
 
 struct Plan { first: Decimal, step: Decimal, last: Decimal, equal: bool, separator: Vec<u8>, format: Option<Format> }
 
+/// Ten numbers that differ in their last digit, each after a separator.
+struct Tens { lines: Vec<u8> = [] }
+
+/// Appends the numbers after `up`, which ends in a 9, ten at a time: at most `room` of them, and
+/// less than a block. Returns how many, and leaves the last one in `up`.
+priv fn Tens.fill(mut t: Tens, mut out: Vec<u8>, mut up: Vec<u8>, separator: [u8], room: u64) -> u64 {
+    let added: u64 = 0
+    while room - added >= 10 && out.len() + 10 * (separator.len() + up.len() + 1) < BLOCK {
+        if added == 0 { t.build(up, separator) }
+        t.carry(mut up, separator)
+        out.push_bytes(t.lines)
+        added += 10
+    }
+    added
+}
+
+priv fn Tens.build(mut t: Tens, up: [u8], separator: [u8]) {
+    t.lines.clear()
+    for digit in b"0123456789" {
+        t.lines.push_bytes(separator)
+        t.lines.push_bytes(up[..up.len() - 1])
+        t.lines.push(digit)
+    }
+}
+
+/// Adds ten to `up` and to every line.
+priv fn Tens.carry(mut t: Tens, mut up: Vec<u8>, separator: [u8]) {
+    let last = up.len() - 1
+    let stride = separator.len() + up.len()
+    let k = last
+    while k > 0 {
+        k -= 1
+        let carries = up[k] == '9'
+        let digit = if carries { '0' } else { up[k] + 1 }
+        up[k] = digit
+        for line in 0u64..10 { t.lines[line * stride + separator.len() + k] = digit }
+        if !carries { return }
+    }
+    up[last] = '0'
+    up.push('9')
+    up[0] = '1'
+    t.build(up, separator)
+}
+
 /// Writes the numbers in blocks, and parks on a full pipe with the number to go on from.
 priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { shell.Host } fails { shell.Error } {
     let from = match sh.unpark() { .Some(r) => r.offset, .None => 0 }
@@ -215,12 +261,16 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { sh
     let scale = power_of_ten(places)
     let bounded = !sh.writes_stage(1)
     let simple = plan.format is .None && places == 0 && width == 0 && step == shell.wide(1) && !first.negative()
+    // A number wider than the memory of the run ends it, before any of it is written.
+    if plan.format is .Some(f) && std.num.max(f.width, shell.float_precision(f.conv, f.precision ?? 0, f.alt)) > sh.memory / 4 { fail .OutOfMemory }
     let up: Vec<u8> = []
     let n = first.plus(step.times(from))
     if simple { n.push(mut up, 1) }
     let out: Vec<u8> = Vec.with_capacity(4200)
     let written: u64 = 0
-    for i in from..count {
+    let tens = Tens {}
+    let i = from
+    while i < count {
         if i > 0 { if plan.separator.len() == 1 { out.push(plan.separator[0]) } else { out.push_bytes(plan.separator) } }
         if simple {
             if i > from { count_up(mut up) }
@@ -228,18 +278,20 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { sh
             let last = up.len() - 1
             out.push_bytes(up[..last])
             out.push(up[last])
+            if up[last] == '9' { i += tens.fill(mut out, mut up, plan.separator, count - 1 - i) }
         } else {
             if plan.format is .Some(f) { push_formatted(mut out, f, n.to_f64() / scale.to_f64()) } else { push_plain(mut out, n, scale, places, width) }
             n = n.plus(step)
         }
         let more = i + 1 < count
-        if out.len() < 4096 && more { continue }
+        i += 1
+        if out.len() < BLOCK && more { continue }
         written += out.len()
         sh.write(1, out)?
         out.clear()
         if sh.signal == 13 { return 141 }
         if more && sh.write_blocks() {
-            sh.parking = .Some(shell.Resume { tool: .Seq, argv: argv.to_vec(), offset: i + 1 })
+            sh.parking = .Some(shell.Resume { tool: .Seq, argv: argv.to_vec(), offset: i })
             return 0
         }
         if bounded && written > MAX_OUT {

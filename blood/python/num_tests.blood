@@ -151,7 +151,7 @@ fn texts(mut t: std.Tape, drop: u64) -> bool fails { python.Error } {
     if digits.len() > 40 { digits.truncate(digits.len() - drop) }
     let .Some(back) = parse_int(mut vm, digits, 10)? else { return false }
     let hex = python.text.Buf.init(vm)
-    write_base(mut vm, mut hex, a, 16)
+    write_base(mut vm, mut hex, a, 16)?
     // `write_base` writes the magnitude.
     let sign = if is_negative(vm, a) { b"-"[..] } else { python.NOTHING[..] }
     let .Some(again) = parse_int(mut vm, python.cat([sign, hex.items()]), 16)? else { return false }
@@ -196,7 +196,7 @@ fn shows_float(mut t: std.Tape, wrong: bool) -> bool fails { python.Error } {
     let shown = float_repr(mut vm, x)?
     let text = vm.str_bytes(shown).to_vec()
     if wrong && text.len() > 12 { text = python.cat([text[..3], text[4..]]) }
-    let .Some(back) = parse_float(vm, text) else { return false }
+    let .Some(back) = parse_float(mut vm, text)? else { return false }
     // An integer reaches a float and back through its limbs.
     let whole_part = if x.is_infinite() { python.int(0) } else { from_float(mut vm, x)? }
     let again = to_float(mut vm, whole_part)?

@@ -123,7 +123,8 @@
     // `.git`, and 10 KB for the commit list's JSON. One endpoint for every commit, and heap sort
     // for trees, saved 3,175 bytes.
     // One rule for a `/` in skipped code, as above, took it from 1,508,562 to 1,509,071.
-    .core_wasm_bytes = 1_509_500,
+    // The checks of a GitHub commit, page and tree took it from 1,509,071 to 1,509,794.
+    .core_wasm_bytes = 1_510_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -193,7 +194,13 @@
     // 3,139,987.
     // Named pipes that open again after a restore took it from 3,140,797 to 3,141,092.
     // The options of `mkfifo` took it from 3,141,092 to 3,142,339.
-    .core_sh_wasm_bytes = 3_142_500,
+    // The bounds on what a script passes to `awk`, `jq`, `date`, `diff` and `seq`, with 256-bit
+    // numbers in `seq`, took it from 3,142,339 to 3,153,814.
+    // Those checks, and git's answers in a bare repository or without parents, took it from
+    // 3,153,814 to 3,155,069.
+    // The checks of the third batch, with a hash map for the sets of `tr`, took it from 3,155,069
+    // to 3,157,052.
+    .core_sh_wasm_bytes = 3_157_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -319,5 +326,11 @@
     // One rule for a `/` in skipped code, as above, took it from 6,248,723 to 6,249,229.
     // Named pipes that open again, as in the shell module, took it from 6,249,253 to 6,249,545.
     // The options of `mkfifo` took it from 6,249,545 to 6,250,708.
-    .core_py_wasm_bytes = 6_251_000,
+    // An LZMA decoder bounded by its dictionary took it from 6,250,708 to 6,247,922. The checked
+    // arguments of `_native` functions and the shell's bounds, as above, took it to 6,268,010.
+    // The changes above, the arguments of a property's methods and the linear `int(text, 16)`
+    // took it from 6,268,010 to 6,270,034.
+    // The changes above, the fuel that natives charge for what they pass over and the checks of a
+    // tree from `ast` took it from 6,270,034 to 6,276,573.
+    .core_py_wasm_bytes = 6_277_000,
 }

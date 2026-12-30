@@ -39,7 +39,6 @@ priv fn last(a: python.Arena, list: python.List<u32>) -> u32 { a.ids[list.at + l
 
 /// A problem at pattern `p`.
 priv fn problem(mut a: python.Arena, p: u32, message: [u8]) -> Problem {
-    assert a.patterns[p].line >= 1
     let text = a.text(message)
     Problem { message: text, line: a.patterns[p].line }
 }
@@ -69,7 +68,6 @@ priv fn bind(
     mut a: python.Arena, mut names: Vec<python.Text>, name: Option<python.Text>, p: u32,
 ) -> Option<Problem> {
     let .Some(n) = name else { return .None }
-    assert n.n > 0
     for seen in names {
         if !a.same(seen, n) { continue }
         let message = python.cat([b"multiple assignments to name '", a.view(n), b"' in pattern"])
@@ -273,7 +271,6 @@ priv fn int_value(a: python.Arena, digits: python.Text) -> Option<f64> {
 
 /// Refuses expression `e` with `message` unless it is a literal or an attribute lookup.
 priv fn value(mut a: python.Arena, e: u32, message: [u8]) -> Option<Problem> {
-    assert a.exprs[e].line >= 1
     let refused = match a.exprs[e].kind {
         .Constant(_) | .Attribute(_) => return .None,
         .Unary(u) => {

@@ -19,12 +19,18 @@ pub struct Caller {
     ticket: Option<Retry> = .None
     /// The operation id each change carries to a backend.
     operation: Vec<u8> = []
+    /// The host calls through a view, so the calls of an action's view count against its run.
+    metered: bool = false
 }
 
 /// The caller of view `id`.
 pub fn Runtime.caller(rt: Runtime, id: u64) -> Caller {
     Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock } }
 }
+
+/// The host as the caller of view `id`, whose file calls share the calls of the run that waits on
+/// the action, as nested actions do.
+pub fn Runtime.host_caller(rt: Runtime, id: u64) -> Caller { Caller { metered: true, ..rt.caller(id) } }
 
 /// The machine that stamps this runtime's versions.
 pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
@@ -40,6 +46,10 @@ pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
 pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply needs { Host, files.Host } fails { Error } {
     if who.closed || c.ended(who.view) { fail .Closed }
     if !c.policies[slot_of(who.view)].files { fail .Denied }
+    if who.metered { if c.policies[slot_of(who.view)].meter is .Some(meter) {
+        if c.policies[slot_of(who.view)].depth >= MAX_DEPTH || c.meters[meter.to_u64()].calls == MAX_PENDING { fail .Limit }
+        c.meters[meter.to_u64()].calls += 1
+    } }
     // A read stamps nothing, so it skips the host's clock. A store still receives a time for every
     // request.
     let reads = match r.op {
@@ -54,7 +64,7 @@ pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply need
         .Some(t) => .Some(files.Ticket { stream: t.stream, sequence: t.sequence }),
         .None => .None,
     }
-    let done = if c.stored.is_empty() { try c.tree.apply(access, request) } else { try c.stored[0].apply(mut c.tree, access, request, ticket) }
+    let done = if c.stored.is_empty() { try c.tree[0].apply(access, request) } else { try c.stored[0].apply(mut c.tree[0], access, request, ticket) }
     match done {
         .Ok(reply) => reply,
         .Err(e) => { fail file_error(e) },
@@ -90,7 +100,7 @@ pub fn Core.change(mut c: Core, who: Caller, r: files.Request, seen: Option<Obse
     }
     let reply = c.file(who, request)?
     if reply.status != .Ok { return Commit { status: reply.status } }
-    Commit { status: .Ok, path: c.tree.path(reply).to_vec(), version: Version { machine, revision: reply.revision } }
+    Commit { status: .Ok, path: c.tree[0].path(reply).to_vec(), version: Version { machine, revision: reply.revision } }
 }
 
 /// Node's `Stats` fields. Times are milliseconds since the Unix epoch.
@@ -134,8 +144,8 @@ pub fn Core.stat(mut c: Core, who: Caller, path: [u8], follow: bool) -> Stat nee
 /// and loads its preloaded files. A mount whose host answers later fails with `Pending`, and a
 /// retry once the answers land continues where it stopped.
 pub fn Core.prepare(mut c: Core) needs { files.Host } fails { Error } {
-    for i in 0..c.tree.overlays.len() {
-        let done = try files.Host.prepare(c.tree.overlays[i].lower)
+    for i in 0..c.tree[0].overlays.len() {
+        let done = try files.Host.prepare(c.tree[0].overlays[i].lower)
         c.attempted(i, done is .Err(.Pending))
         if done is .Err(e) { fail file_error(e) }
     }
@@ -149,7 +159,7 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
     for i in 0..c.overlay_paths.len() { if c.overlay_paths[i] == mount { found = .Some(i) } }
     if found is .None { fail .NotFound }
     let access = c.policies[slot_of(who.view)].access.view()
-    match try c.tree.apply(access, files.Request { op, path: mount, whole: true }) {
+    match try c.tree[0].apply(access, files.Request { op, path: mount, whole: true }) {
         .Ok(_) => {},
         .Err(e) => { fail file_error(e) },
     }
@@ -159,7 +169,7 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
 /// Runs the host's file action `name` with JSON `input`, and appends the reply. A binary action
 /// takes its bytes in `data`, or replies with the file's bytes.
 pub fn Runtime.file_action(rt: Runtime, view: u64, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
-    let who = rt.caller(view)
+    let who = rt.host_caller(view)
     let shape = Shape { host: true, binary, size: files.MAX_FILE }
     let done = rt.core.with_mutex { mut c => try c.guest_call(who, shape, name, input, data, mut out) }
     if done is .Err(e) { fail e }

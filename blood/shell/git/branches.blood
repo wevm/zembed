@@ -127,7 +127,7 @@ priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> 
             if sh.is_dir(r.path(under(dir, path))) { stack.push(path) } else { out.push(path) }
         }
     }
-    out.sort()
+    shell.sort_bytes(mut out)
     out
 }
 
@@ -198,7 +198,7 @@ priv fn Move.read(mut m: Move, args: [Vec<u8>], create_flags: [[u8]]) {
 fn run_checkout(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let m = Move {}
     m.read(args, ["-b", "-B"])
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let source = m.target.clone()
     let is_path = if m.target is .Some(name) && !m.dash { r.is_path_only(mut sh, name)? } else { false }
     if !m.dash && m.paths.is_empty() && !(is_path && m.create is .None) { return r.move_to(mut sh, m)? }
@@ -216,7 +216,7 @@ priv fn Repo.is_path_only(r: Repo, mut sh: shell.Shell, name: [u8]) -> bool need
 fn run_switch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let m = Move {}
     m.read(args, ["-c", "-C", "--create"])
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     if m.create is .None {
         let .Some(name) = m.target else { return fatal(mut sh, ["missing branch or commit argument"]) }
         if !m.detach && r.ref_of(mut sh, name) is .None { return fatal(mut sh, ["invalid reference: ", name]) }
@@ -276,7 +276,7 @@ fn run_restore(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u
         }
     }
     if paths.is_empty() { return fatal(mut sh, ["you must specify path(s) to restore"]) }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     if source is .None && staged { source = .Some(b"HEAD".to_vec()) }
     r.restore_paths(mut sh, paths, source, worktree || !staged, staged)?
 }

@@ -155,7 +155,7 @@ fn Cell.record(mut c: Cell, move replay: Vec<Answered>) {
         b.records = true
     }
     c.records = true
-    c.raw[0].set_clock(.Some(TAPE_SOURCE))
+    if !c.raw.is_empty() { c.raw[0].set_clock(.Some(TAPE_SOURCE)) }
 }
 
 /// Checks a cell's options, and returns what its setup reads and its limits.
@@ -267,6 +267,10 @@ fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
             c.replay_leaf(move answer)?
             continue
         }
+        if answer.sync && answer.call.tool == b"script.start" {
+            c.replay_script(answer.call.input)?
+            continue
+        }
         // A synchronous answer or a clock run at the cursor while the run waits is a call or a
         // read the run never made.
         if answer.sync || !answer.clock.is_empty() { fail .Diverged }
@@ -283,7 +287,7 @@ fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
     // As after a thaw, the stop reports the pending list and the values the cell holds, not the
     // replayed effects. A store after the last answer is among the held values.
     c.current.events = []
-    if c.current.status == .Waiting {
+    if c.current.status == .Waiting && !c.raw.is_empty() {
         let held = provide { Engine(c.rt, c.bridge) } { try c.waiting_report() }
         match move held {
             .Ok(report) => { for entry in report.stores { c.current.events.push(.Store(entry.clone())) } },
@@ -291,6 +295,19 @@ fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
         }
     }
     c.bridge.with_mutex { mut b => { b.tape.replay = [] } }
+}
+
+/// Enters the call that the recorded script answered.
+fn Cell.replay_script(mut c: Cell, input: [u8]) needs { Host, files.Host } fails { Error } {
+    if c.raw.is_empty() || c.current.status != .Waiting { fail .Diverged }
+    let d = sdk.json.parse(input)
+    if d.is_empty() || d.broken || d.kind(0) != .Object { fail .Diverged }
+    let id = d.get(0, "id")
+    if id == NONE { fail .Diverged }
+    let number = d.u32_of(id) catch { _ => { fail .Diverged } }
+    let index = c.find(number) ?? { fail .Diverged }
+    let language = script_language(c.calls[index].tool) ?? { fail .Diverged }
+    c.enter_script(index, language)?
 }
 
 /// Reserves the number a nested run's leaf took between its siblings' answers. A nested run that

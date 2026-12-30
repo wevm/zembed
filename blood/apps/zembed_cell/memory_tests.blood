@@ -52,8 +52,8 @@ priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
 }
 
 /// Runs that use little, reach deep frames and handlers, fail there, grow the heap past the first
-/// commit, and collect with much and with nothing alive.
-priv const SOURCES: [str; 13] = [
+/// commit, collect with much and with nothing alive, and write JSON longer than the heap's room.
+priv const SOURCES: [str; 14] = [
     "return 1 + 1",
     "const f = n => n ? 1 + f(n - 1) : 0\nreturn f(3000)",
     "const f = () => f() + 1\ntry { f() } catch (e) { return e.message }",
@@ -67,6 +67,7 @@ priv const SOURCES: [str; 13] = [
     "const s = 'ab'.repeat(200000), t = s.toUpperCase(), u = (s + t).split('A')\nreturn [u.length, (t + s).length, u.join('--').length]",
     "const m = new Map()\nlet n = 0\nfor (let i = 0; i < 90000; i++) { m.set(i, { i, s: 'k' + i }); if (i >= 50) m.delete(i - 50) }\nfor (const v of m.values()) n += v.i\nreturn [m.size, n]",
     "const f = (n, a) => { for (let i = 0; i < 30000; i++) a.push({ n, i }); return a }\nlet n = 0\nfor (const k of [1, 2, 3]) n += f(k, []).length\nreturn n",
+    "const rows = [], seen = []\nconst text = v => { try { const s = JSON.stringify(v); return [s.length, s.slice(-9)] } catch (e) { return e.name } }\nfor (let k = 0; k < 3; k++) {\n  for (let i = 0; i < 1000 << k; i++) rows.push({ i, s: 'row ' + i, f: i / 3 })\n  seen.push(text(rows), text([rows, '\\u4e00']), text([rows, new Date(k)]), text([rows, { toJSON: () => k }]))\n}\nrows.push(rows)\nseen.push(text(rows))\nreturn seen",
 ]
 
 /// Appends what a host sees of `c`, and with `heap` every byte the cell holds.
@@ -129,14 +130,14 @@ priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.S
 }
 
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
-    let order: Vec<u64> = [t.pick(13), t.pick(13), t.pick(13), t.pick(13)]
+    let order: Vec<u64> = [t.pick(14), t.pick(14), t.pick(14), t.pick(14)]
     let ran: Result<(), cell.Error> = .Ok(())
     provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try services_change_nothing(image_of(stored), order) } }
     ran?
 }
 
 priv fn wrong_services_show(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
-    let order: [u64; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0]
+    let order: [u64; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0]
     let plain = life_in(.Plain, image, order)?
     assert life_in(.Paged, image, order)? == plain
     assert life_in(.Junk, image, order)? == plain
@@ -199,6 +200,72 @@ test "a growing heap holds no more than its cell needs" {
     let ran: Result<(), cell.Error> = .Ok(())
     provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try grows_as_needed(image_of(stored)) } }
     ran?
+}
+
+/// What a cell on the memory of a closed one computes, down to its heap. The closed cell ran source
+/// `first`, and other bytes follow its realm. With `whole` unset one byte of the frozen cells is wrong.
+priv fn seen_after(image: cell.Image, first: u64, next: u64, whole: bool) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let trees = cell.budget.Trees.new()
+    let used = cell.Cell.open(cell.Limits { memory_bytes: 1 << 24 }, image)?
+    let _ = used.start(image, cell.EMPTY_CONTEXT, SOURCES[first])
+    used.close(mut trees)
+    let realm = used.vm.pinned
+    let memory = (move used).memory()
+    if !memory.bytes.is_empty() {
+        for i in realm.to_u64()..memory.bytes.len() { memory.bytes[i] = 0xEE }
+        if !whole { memory.bytes[memory.frozen.to_u64() - 24] ^= 1 }
+    }
+    ran_on(image, move memory, next)?
+}
+
+priv fn ran_on(image: cell.Image, move memory: cell.Memory, at: u64) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let seen: Vec<u8> = []
+    let c = cell.Cell.open_on(cell.Limits { memory_bytes: 1 << 24 }, image, move memory)?
+    push_state(c, true, mut seen)
+    let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[at])
+    push_state(c, true, mut seen)
+    seen
+}
+
+priv fn memory_serves_again(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(.Grows) } {
+        for at in 0..SOURCES.len() {
+            let next = (at * 5 + 1) % SOURCES.len()
+            assert seen_after(image, at, next, true)? == ran_on(image, cell.Memory {}, next)?
+        }
+        assert seen_after(image, 0, 0, false)? != ran_on(image, cell.Memory {}, 0)?
+    }
+}
+
+test "a cell runs alike on the memory of a closed one" {
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try memory_serves_again(image_of(stored)) } }
+    ran?
+}
+
+/// Returns how many of the maps, of 1,000 to 64,000 strings, end without an index. Such a map compares
+/// each key it looks for with all the others.
+priv fn maps_without_index(image: cell.Image) -> u32 needs { pages.Sys } fails { cell.Error } {
+    let missing: u32 = 0
+    provide { Memory(.Grows) } {
+        for size in 0u64..7 {
+            let made = cell.Cell.open(cell.Limits { memory_bytes: 64 << 20 }, image)?
+            let count = 1000u64 << size
+            let source = "const keys = Array.from({ length: $count }, (_, i) => 'k' + i)\nglobalThis.m = new Map()\nfor (const k of keys) m.set(k, 1)\nreturn m.size"
+            assert made.start(image, cell.EMPTY_CONTEXT, source) == .Done
+            let global = js.Value.object(made.vm.realm.global)
+            let map = made.vm.get_named(global, "m") catch { _ => js.UNDEFINED }
+            assert made.vm.is_class(map, .Map) && made.vm.obj(map).c.to_u64() == count
+            if made.vm.obj(map).d == 0 { missing += 1 }
+        }
+    }
+    missing
+}
+
+test "a map on a growing heap keeps its index" {
+    let missing: Result<u32, cell.Error> = .Ok(0)
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => missing = try maps_without_index(image_of(stored)) } }
+    assert missing? == 0
 }
 
 test "the compressed realm unpacks to the stored one" {

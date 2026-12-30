@@ -28,6 +28,11 @@ void free(void *ptr);
 #if defined(_WIN32)
 #include <windows.h>
 #include <bcrypt.h>
+// What the core and Blood's runtime call beyond the libraries every program links.
+#pragma comment(lib, "bcrypt")
+#pragma comment(lib, "synchronization")
+#pragma comment(lib, "legacy_stdio_definitions")
+#pragma comment(lib, "ws2_32")
 #elif defined(__wasm__)
 #define ENV(name) __attribute__((import_module("env"), import_name(#name))) name
 double ENV(zembed_wall_ms)(void);
@@ -56,7 +61,17 @@ extern const char *zembed_last_trap_msg(void);
 
 static void stop(void) {
   const char *text = zembed_last_trap_msg();
-  fprintf(stderr, "zembed: %s\n", text == NULL ? "trap" : text);
+  if (text == NULL) text = "trap";
+#if defined(_WIN32)
+  // The standard streams of a C library differ between its static and its shared build.
+  HANDLE to = GetStdHandle(STD_ERROR_HANDLE);
+  DWORD wrote = 0;
+  WriteFile(to, "zembed: ", 8, &wrote, NULL);
+  WriteFile(to, text, (DWORD)strlen(text), &wrote, NULL);
+  WriteFile(to, "\n", 1, &wrote, NULL);
+#else
+  fprintf(stderr, "zembed: %s\n", text);
+#endif
   abort();
 }
 
@@ -147,6 +162,25 @@ int64_t zbs_awake(void) {
 #else
   clock_gettime(CLOCK_MONOTONIC, &t);
 #endif
+  return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
+}
+
+// The processor time of the process or this thread. A WebAssembly module has no such clock.
+int64_t zbs_cpu(uint32_t thread) {
+#if defined(__wasm__)
+  (void)thread;
+  return zbs_awake();
+#elif defined(_WIN32)
+  FILETIME created, exited, kernel, user;
+  BOOL read = thread ? GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)
+                     : GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+  if (!read) return 0;
+  uint64_t ticks = ((uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime);
+  return (int64_t)ticks * 100;
+#else
+  struct timespec t;
+  clock_gettime(thread ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID, &t);
   return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
@@ -830,27 +864,31 @@ int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
   return action;
 }
 
-// What the core does not serve yet refuses, so every host links.
+// Scripts.
 
-// A build without interpreters grants neither language.
 int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out) {
-  (void)source;
   REFUSE_HELD(view->host);
   *out = NULL;
-  return ZEMBED_STATUS_DENIED;
+  uint64_t raw = 0;
+  int32_t code = zb_sh(view->raw, STR(source), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
 }
 
 int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, zembed_str options, zembed_buf *out) {
-  (void)source, (void)options, (void)out;
   REFUSE_HELD(view->host);
-  return ZEMBED_STATUS_DENIED;
+  int32_t code = zb_sh_inspect(view->raw, STR(source), STR(options), address_of(out));
+  CHECK();
+  return code;
 }
 
 int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out) {
-  (void)source, (void)options;
   REFUSE_HELD(view->host);
   *out = NULL;
-  return ZEMBED_STATUS_DENIED;
+  uint64_t raw = 0;
+  int32_t code = zb_py(view->raw, STR(source), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
 }
 
 // Images.

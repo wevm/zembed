@@ -62,14 +62,14 @@ pub fn push_fixed(mut out: Vec<u8>, v: f64, decimals: u64) {
 }
 
 /// Reads a float as Zig's `parseFloat` does: decimal or hexadecimal, `inf`, `infinity` or `nan`,
-/// with single `_` between digits.
+/// with single `_` between digits. A NaN has no sign, as there.
 pub fn parse_float(s: [u8]) -> Option<f64> {
     if s.is_empty() { return .None }
     let negative = s[0] == '-'
     let rest: [u8] = if negative || s[0] == '+' { s[1..] } else { s }
     if rest.is_empty() { return .None }
     let v = float_magnitude(rest)?
-    .Some(if negative { -v } else { v })
+    .Some(if negative && !v.is_nan() { -v } else { v })
 }
 
 priv fn float_magnitude(s: [u8]) -> Option<f64> {
@@ -177,6 +177,12 @@ priv fn hex_float(s: [u8]) -> Option<f64> {
 /// The power of ten of the first digit of `v`, which is not 0.
 priv fn float_exponent(v: f64) -> i64 { v.abs().log10().floor().to_i64() }
 
+/// The digits a float writes at most. `%g` drops the zeros at the end, so it writes none past the
+/// last digit, and the shortest digits of a double end within 324 decimals.
+pub fn float_precision(conv: u8, prec: u64, alt: bool) -> u64 {
+    if to_lower(conv) == 'g' && !alt { std.num.min(prec, 648) } else { prec }
+}
+
 /// Formats a float as `%f`, `%e` and `%g` of C do.
 pub fn format_float(v: f64, conv: u8, prec: u64, alt: bool) -> Vec<u8> {
     let upper = is_upper(conv)
@@ -194,7 +200,7 @@ pub fn format_float(v: f64, conv: u8, prec: u64, alt: bool) -> Vec<u8> {
         return body
     }
     if kind == 'e' || kind == 'a' { return exp_form(v, prec, upper) }
-    let p = std.num.max(prec, 1)
+    let p = float_precision(kind, std.num.max(prec, 1), alt)
     let exp: i64 = if v == 0.0 { 0 } else { float_exponent(v) }
     if exp < -4 || exp >= p.to_i64() {
         body = exp_form(v, p - 1, upper)
@@ -214,15 +220,16 @@ priv fn trim_zeros(body: [u8]) -> Vec<u8> {
 
 /// `D.DDDe+XX`.
 priv fn exp_form(v: f64, prec: u64, upper: bool) -> Vec<u8> {
-    let exp: i64 = if v == 0.0 { 0 } else { float_exponent(v) }
-    let mant = if v == 0.0 { 0.0 } else { v / std.f64.pow(10.0, exp.to_f64()) }
     let out: Vec<u8> = []
-    push_fixed(mut out, mant, prec)
-    if starts(trim_left(out, "-"), "10") {
-        exp += 1
-        out.clear()
-        push_fixed(mut out, mant / 10.0, prec)
+    if v.to_bits() >> 63 != 0 { out.push('-') }
+    let d = shortest_digits(v.abs())
+    if v == 0.0 { d.point = 1 }
+    d.round(prec.to_i64() + 1 - d.point)
+    for i in 0..prec + 1 {
+        if i == 1 { out.push('.') }
+        out.push(if i < d.text.len() { d.text[i] } else { '0' })
     }
+    let exp = d.point - 1
     out.push(if upper { 'E' } else { 'e' })
     out.push(if exp < 0 { '-' } else { '+' })
     push_padded(mut out, exp.abs(), 2, '0')

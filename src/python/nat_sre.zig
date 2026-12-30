@@ -77,7 +77,7 @@ fn unpack(vm: *Vm, v: Value) Err!Packed {
     const data = vm.heap.data(v.asRef());
     if (data.len < 4 or data.len % 4 != 0) return vm.typeError("expected a packed pattern", .{});
     const groups = std.mem.readInt(u32, data[0..4], .little);
-    assert(groups < max_groups);
+    if (groups >= max_groups) return vm.typeError("expected a packed pattern", .{});
     return .{ .groups = groups, .code = .{ .words = std.mem.bytesAsSlice(u32, data[4..]) } };
 }
 

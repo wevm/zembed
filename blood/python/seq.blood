@@ -97,11 +97,9 @@ pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Va
     let is_array = kind_of(vm, a) == .Some(.Bytearray)
     let out = if is_array { new_bytearray(mut vm, vm.class(.Bytearray), b"")? } else { new_bytes_len(mut vm, total)? }
     if is_array { bytearray_reserve(mut vm, out.as_ref(), total)? }
-    let d = if is_array {
-        if total == 0 { python.NO_BYTES } else { vm.heap.data(vm.heap.get(out.as_ref(), 1).as_ref()) }
-    } else {
-        vm.heap.data(out.as_ref())
-    }
+    // Nothing repeated `count` times is nothing, and an empty bytearray has no data cell.
+    if total == 0 { return out }
+    let d = vm.heap.data(if is_array { vm.heap.get(out.as_ref(), 1).as_ref() } else { out.as_ref() })
     let src = bytes_of(vm, a)
     let i: u64 = 0
     while i < n {
@@ -410,6 +408,8 @@ pub fn native_get_item(
                 let n = python.text.len(vm, o)
                 let at = normalize(mut vm, i, n.to_u64(), b"string")?
                 let start = python.text.byte_offset(vm, o, at.to_u32())
+                // Text past ASCII has no index, so the walk to the character counts.
+                if start != at { vm.charge_pass(start)? }
                 let bytes = python.text.slice(vm, o)
                 return .Some(python.text.new_str_from_heap(
                     mut vm, o, start, start + python.text.cp_len(vm.heap.byte(bytes, start.to_u32())),
@@ -495,26 +495,43 @@ priv fn slice_str(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fa
         ) }
         return python.text.new_str_from_heap(mut vm, o, a, b)?
     }
-    let b = python.text.Buf {}
-    let ascii = bytes.n == n
-    for j: u64 in 0..r.len {
-        let ci: u64 = (r.start + j.to_i64() * r.step).to_u64()
-        let bytes_now = python.text.slice(vm, o)
-        let at = if ascii { ci } else { python.text.offset_in(vm.heap.view(bytes_now), ci.to_u32()) }
-        b.add(vm.heap.view(bytes_now.sub(at.to_u32(), (at + python.text.cp_len(vm.heap.byte(
-            bytes_now, at.to_u32(),
-        ))).to_u32())))
+    let picked = if bytes.n == n {
+        pick_bytes(vm.heap.view(bytes), r)
+    } else {
+        vm.charge_pass(bytes.n.to_u64())?
+        pick_chars(vm.heap.view(bytes), r)
     }
-    b.to_str(mut vm)?
+    python.text.new_str(mut vm, picked)?
+}
+
+/// The bytes of `text` that `r` names, in its order.
+priv fn pick_bytes(text: [u8], r: Range) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(r.len)
+    for i: u64 in 0..r.len { out.push(text[(r.start + i.to_i64() * r.step).to_u64()]) }
+    out
+}
+
+/// The characters of `text` that `r` names, in its order, from one walk over the text.
+fn pick_chars(text: [u8], r: Range) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if r.len == 0 { return out }
+    let at = python.text.offset_in(text, r.start.to_u32())
+    for i in 0..r.len {
+        out.push_bytes(text[at..at + python.text.cp_len(text[at])])
+        if i + 1 == r.len { break }
+        for _ in 0..python.abs(r.step) {
+            at = if r.step > 0 { at + python.text.cp_len(text[at]) } else { python.text.before(text, at) }
+        }
+    }
+    out
 }
 
 priv fn slice_bytes(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fails { python.Error } {
     let n = bytes_of(vm, o).n
     let r = slice_indices(mut vm, s, n.to_u64())?
-    let b = python.text.Buf {}
-    for j: u64 in 0..r.len { b.byte(vm.heap.byte(bytes_of(vm, o), (r.start + j.to_i64() * r.step).to_u32())) }
-    if kind_of(vm, o) == .Some(.Bytearray) { return new_bytearray(mut vm, vm.class(.Bytearray), b.items())? }
-    new_bytes(mut vm, b.items())?
+    let picked = pick_bytes(vm.heap.view(bytes_of(vm, o)), r)
+    if kind_of(vm, o) == .Some(.Bytearray) { return new_bytearray(mut vm, vm.class(.Bytearray), picked)? }
+    new_bytes(mut vm, picked)?
 }
 
 priv fn range_get_item(
@@ -859,6 +876,7 @@ pub fn native_contains(
             loop {
                 let items = python.must(python.coll.fast_items(vm, container)?)
                 if i >= items.n { return .Some(false) }
+                vm.charge_step(i.to_u64())?
                 let v = vm.heap.at(items, i)
                 if v == item { return .Some(true) }
                 let .Some(equal) = python.ops.eq_native(mut vm, v, item)? else { return .None }
@@ -872,7 +890,8 @@ pub fn native_contains(
                 fail vm.type_error(python.cat([b"'in <string>' requires string as left operand, not ", name]))
             }
             let (text, part) = (python.text.slice(vm, container), python.text.slice(vm, item))
-            .Some(python.search.find(vm.heap.view(text), vm.heap.view(part), 0).is_some())
+            let at = python.search.find(vm.heap.view(text), vm.heap.view(part), 0)
+            .Some(found_in(mut vm, text, at)?)
         },
         .Bytes | .Bytearray => bytes_contain(mut vm, bytes_of(vm, container), item)?,
         .Dict => {
@@ -891,16 +910,24 @@ pub fn native_contains(
     }
 }
 
+/// Whether a search of `data` ended at a match, charged for the bytes it passed over.
+priv fn found_in(mut vm: python.Vm, data: python.Span, at: Option<u64>) -> bool fails { python.Error } {
+    vm.charge_pass(at ?? data.n.to_u64())?
+    at.is_some()
+}
+
 priv fn bytes_contain(mut vm: python.Vm, data: python.Span, item: python.Value) -> Option<bool> fails { python.Error } {
     let big = python.num.is_int(vm, item) && !item.is_small() && !item.is_bool() && python.num.to_i64(vm, item).is_none()
     if big { fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)") }
     if index_arg(mut vm, item)? is .Some(b) {
         if b < 0 || b > 255 { fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)") }
-        return .Some(std.bytes.find_byte_opt(vm.heap.view(data), b.to_u8()).is_some())
+        let at = std.bytes.find_byte_opt(vm.heap.view(data), b.to_u8())
+        return .Some(found_in(mut vm, data, at)?)
     }
     match kind_of(vm, item) {
         .Some(.Bytes) | .Some(.Bytearray) => {
-            return .Some(python.search.find(vm.heap.view(data), vm.heap.view(bytes_of(vm, item)), 0).is_some())
+            let at = python.search.find(vm.heap.view(data), vm.heap.view(bytes_of(vm, item)), 0)
+            return .Some(found_in(mut vm, data, at)?)
         },
         // An instance may export a buffer, which `bytes.__contains__` reads in Python.
         .Some(.Instance) => return .None,
@@ -1038,9 +1065,16 @@ pub fn set_symmetric_in_place(mut vm: python.Vm, s: u32, other: u32) fails { pyt
     }
 }
 
+/// Whether `v` is bytes or a bytearray, or an instance of a subclass.
+pub fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
+    let inner = if kind_of(vm, v) == .Some(.Boxed) { vm.heap.get(v.as_ref(), 0) } else { v }
+    python.object.is_kind(vm, inner, .Bytes) || python.object.is_kind(vm, inner, .Bytearray)
+}
+
 /// The bytes of a bytes or bytearray value.
 pub fn bytes_of(vm: python.Vm, v: python.Value) -> python.Span {
     let v = if kind_of(vm, v) == .Some(.Boxed) { vm.heap.get(v.as_ref(), 0) } else { v }
+    if !v.is_ref() { return python.NO_BYTES }
     let off = v.as_ref()
     match vm.heap.kind(off) {
         .Bytes => vm.heap.data(off),

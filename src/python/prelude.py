@@ -6187,7 +6187,7 @@ def _sys_setup():
     sys.displayhook = sys.__displayhook__ = displayhook
 
     def excepthook(exc_type, value, tb):
-        _print_exception(value) if "_print_exception" in globals() else sys.stderr.write("%s\n" % (value,))
+        sys.stderr.write("%s\n" % (value,))
     sys.excepthook = sys.__excepthook__ = excepthook
 
     def unraisablehook(unraisable):
@@ -6664,13 +6664,17 @@ def _template_parts(t):
 Template.__module__ = Interpolation.__module__ = "string.templatelib"
 
 
+# What `_ast` keeps between imports of itself: its node classes and its `compile`.
+_ast_state = {"classes": None, "compile": None}
+
+
 def _ast_compile(source, filename, mode, flags, optimize, feature_version):
     # `compile` of a tree, or of a source with `PyCF_ONLY_AST`. Importing `_ast` registers
-    # `_ast_impl`, so a later call imports nothing.
-    impl = globals().get("_ast_impl")
+    # its `compile`, so a later call imports nothing.
+    impl = _ast_state["compile"]
     if impl is None:
         import _ast
-        impl = globals()["_ast_impl"]
+        impl = _ast_state["compile"]
     return impl(source, filename, mode, flags, optimize, feature_version)
 
 
@@ -6991,7 +6995,7 @@ class memoryview:
         elif _lookup(type(object), "__buffer__", _MISSING) is not _MISSING:
             # A class with `__buffer__` exports a memoryview, and releasing this view passes
             # that export to its `__release_buffer__`, as CPython's buffer protocol does.
-            v = _lookup(type(object), "__buffer__")(object, 284)
+            v = _lookup(type(object), "__buffer__", None)(object, 284)
             if not isinstance(v, memoryview):
                 raise TypeError("__buffer__ returned non-memoryview object")
             for name in ("_root", "_fmt", "_format", "_itemsize", "_start", "_n", "_step",
@@ -8493,3 +8497,9 @@ _B.license = _Printer("license", "See https://www.python.org/psf/license/")
 _B.help = _Helper()
 _B.__loader__ = BuiltinImporter
 del Quitter
+
+# The prelude's names that library modules read. Its dict stays out of a guest's reach, since
+# natives call its helpers by name.
+_native.ast_state = _ast_state
+_native.builtin_doc = _BuiltinDoc
+_native.index = _index

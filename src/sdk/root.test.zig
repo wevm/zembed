@@ -1130,13 +1130,15 @@ test "py: a nested interpreter spends its parent's fuel and memory" {
     const view = try box.scope(.{ .limits = .{ .fuel = 5_000_000, .memory_bytes = 32 << 20 } });
     // Each start pays for the realm image it copies, so the loop ends on the parent's fuel.
     try expectError(error.Limit, view.py.exec(
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\for i in range(1000):
         \\    _native.run_python([sys.executable, '-c', 'pass'], '/work', [], b'', False, [])
     , .{}));
     // The child's heap is the part of its parent's above the parent's live cells.
     try expectPython(view.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\keep = bytes(16 << 20)
         \\child = 'x = bytes(20 << 20)'
         \\r = _native.run_python([sys.executable, '-c', child], '/work', [], b'', False, [])
@@ -2531,16 +2533,137 @@ test "py: putenv leaves posix.environ and format takes self as a field" {
     , 0, "False\ncart-sku\n", "");
 }
 
-test "py: marshal signs code after its hash module becomes unimportable" {
+test "py: eval of a generator's code makes the generator" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
-    // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
+    // The output is CPython 3.13's.
+    try expectPython(box.py,
+        \\def orders(): yield 'A-1'
+        \\async def ship(): return 'sent'
+        \\made = eval(orders.__code__), eval(ship.__code__)
+        \\print([(type(m).__name__, m.__name__) for m in made], next(made[0]))
+        \\try:
+        \\    made[1].send(None)
+        \\except StopIteration as e:
+        \\    print(e.value, exec(orders.__code__))
+    , 0, "[('generator', 'orders'), ('coroutine', 'ship')] A-1\nsent None\n", "");
+}
+
+test "py: a guest cannot import _native, and its functions refuse wrong arguments" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A library module's globals still hold `_native`, so each function gets each value in
+    // each number of arguments. The last line prints only if none of them stopped the host.
+    try expectPython(box.py,
+        \\import gc, importlib, sys
+        \\for load in (lambda: __import__('_native'), lambda: importlib.import_module('_native')):
+        \\    try:
+        \\        load()
+        \\    except ModuleNotFoundError as e:
+        \\        print(e)
+        \\print('_native' in sys.modules, '_type_call' in sorted.__globals__)
+        \\class Price(int): pass
+        \\values = [None, 7, -1, 1 << 70, 2.5, 'sku', b'sku', bytearray(3), [], [1, 'a'], (), (1, 2),
+        \\          {}, {1}, Price, Price(5), len, (lambda: 1), (lambda: 1).__code__, iter([1]),
+        \\          (n for n in 'a'), sys._getframe(), KeyError(1), enumerate('a'), range(3)]
+        \\native = gc._native
+        \\calls = 0
+        \\for name, f in list(vars(native).items()):
+        \\    if not callable(f) or name.startswith(('__', 'thread_', 'trace_')):
+        \\        continue
+        \\    for count in range(7):
+        \\        for value in values:
+        \\            calls += 1
+        \\            try:
+        \\                f(*[value] * count)
+        \\            except Exception:
+        \\                pass
+        \\print(calls > 30_000)
+    , 0, "No module named '_native'\nNo module named '_native'\nFalse False\nTrue\n", "");
+}
+
+test "py: code that a guest forges for marshal is refused" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bytecode of `lambda: 42` with one more byte, under the tag of the original. CPython
+    // has no tag, and reads this library's code no more than this library reads CPython's.
+    try expectPython(box.py,
+        \\import gc, marshal
+        \\parts = gc._native.code_parts((lambda: 42).__code__)
+        \\print(eval(gc._native.code_make(parts)))
+        \\try:
+        \\    gc._native.code_make((parts[0] + b'\0',) + parts[1:])
+        \\except ValueError as e:
+        \\    print(e)
+        \\print(hasattr(marshal, '_KEY'))
+    , 0, "42\nbad marshal data (code from another process)\nFalse\n", "");
+}
+
+test "py: marshal writes a module of many functions" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bound on nested code counts depth, so functions beside one another never reach it.
+    try expectPython(box.py,
+        \\import marshal
+        \\source = ''.join(f'def f{i}():\n    return lambda: {i}\n' for i in range(300))
+        \\code = marshal.loads(marshal.dumps(compile(source, 'price.py', 'exec')))
+        \\scope = {}
+        \\exec(code, scope)
+        \\print(sum(scope[f'f{i}']()() for i in range(300)))
+    , 0, "44850\n", "");
+}
+
+test "py: a damaged struct or csv state raises instead of stopping the host" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import csv, struct
+        \\s = struct.Struct('<iq')
+        \\said = set()
+        \\for codes in (b'', b'\1' + b'i' * 25, b'\7' + s._codes[1:], s._codes[:-1]):
+        \\    s._codes = codes
+        \\    for use in (lambda: s.pack(1, 2), lambda: s.unpack(bytes(12))):
+        \\        try:
+        \\            use()
+        \\        except ValueError as e:
+        \\            said.add(str(e))
+        \\print(said)
+        \\rows = csv.reader(['sku,price', '"a,1'])
+        \\for i in range(len(rows._st)):
+        \\    held = rows._st[i]
+        \\    rows._st[i] = 'damaged'
+        \\    try:
+        \\        next(rows)
+        \\    except (TypeError, StopIteration):
+        \\        pass
+        \\    rows._st[i] = held
+        \\print('done')
+    , 0, "{'bad struct codes'}\ndone\n", "");
+}
+
+test "py: marshal signs code without its hash module" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The machine signs the code, as CPython's C marshal needs no import. CPython
     // 3.15 printed this.
     try expectPython(box.py,
         \\import marshal, sys
         \\sys.modules['_sha2'] = None
         \\print(eval(marshal.loads(marshal.dumps(compile('6 * 7', 'price', 'eval')))))
     , 0, "42\n", "");
+}
+
+test "py: importlib hashes a source while the hash module cannot be imported" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython's `source_hash` is C and imports nothing, so a hash-based `.pyc` is written and
+    // checked while a program blocks imports. The hash is the first 8 bytes of SHA-256 over the
+    // key's 8 little-endian bytes and the source, which CPython's `hashlib` computed.
+    try expectPython(box.py,
+        \\import _imp, sys
+        \\sys.modules['_sha2'] = None
+        \\print(_imp.source_hash(0x1234, b'price = 6 * 7\n').hex())
+    , 0, "6d8f51f5bfca2d49\n", "");
 }
 
 test "py: posix resolves a relative path against a directory descriptor" {
@@ -4589,7 +4712,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(8, sdk.spec_version);
+    try expectEqual(11, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
@@ -6372,7 +6495,8 @@ test "py: a nested interpreter's flags follow its options and environment" {
     defer box.deinit();
     // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
     try expectPython(box.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\fields = 'dev_mode ignore_environment isolated safe_path'.split()
         \\show = f'import sys; print(*(getattr(sys.flags, n) for n in {fields!r}))'
         \\for opts in ([], ['-E'], ['-I', '-X', 'dev']):
@@ -8080,4 +8204,1320 @@ test "py: ctypes holds the simple C types and their sizes, without foreign calls
         \\this type has no size
         \\
     , "");
+}
+
+test "py: _lzma decodes a stream longer than its dictionary" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma wrote the first stream from 10,240 bytes with a dictionary of 4,096. The second
+    // reaches 5,008 bytes back, and its header here names the smaller dictionary, which
+    // CPython refuses too.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\data = binascii.a2b_base64(b'EgAQAAD//////////wAAAEJERYGVD0JzxCnS/fGLqIOesKowdQse85NmtBf5'
+        \\                           b'ALSeeJ6YvEdDgvkoz+N2IsJahvubeRNHZnehpp7YWrxKuqd788tPJbNa84Ne'
+        \\                           b'Sim2nCa3S/vFHfEU9EzQjToXP/JbhBSxXfzC3Rr///vv4AA=')
+        \\want = bytes(range(64)) * 160
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(data) == want, d.eof)
+        \\f = [{'id': _lzma.FILTER_LZMA1, 'dict_size': 4096, 'lc': 0, 'lp': 2, 'pb': 0}]
+        \\print(_lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(data[13:]) == want)
+        \\far = binascii.a2b_base64(b'XQAAAQD//////////wAzGEqmJ001+k/rtVvsnGYrunnn0tOGz5bMXs439xOR'
+        \\                          b'+SUHWGo6l8B2o///8SVXwA==')
+        \\print(_lzma.LZMADecompressor().decompress(far) == b'far away' + bytes(5000) + b'far away')
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(far[:1] + b'\0\x10\0\0' + far[5:])
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+    , 0, "True True\nTrue\nTrue\nCorrupt input data\n", "");
+}
+
+test "sh: awk keeps the last record for END after a rule rebuilds it" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this. Each `$0` is long enough to live outside the first scratch block.
+    try expectScript(box.sh,
+        \\seq 1 3 | awk '{ $0 = $0 sprintf("%03000d", $1); $2 = "end" } END { print length($0), substr($1, 1, 3), $2 }'
+        \\printf 'a b\nc d\n' | awk '{ $2 = $2 "x" } END { s = "12345678" "9"; print $0; print $2, NF, s }'
+        \\printf 'a1b\n' | awk -v FS=1 '{ $0 = $0 "1c" } END { print $3; print gensub(/[a-c]/, "<&>", "g") }'
+    , 0, "3005 300 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
+}
+
+test "sh: awk takes a huge gensub count and compares a NaN" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this: a NaN differs from every number and sorts after them.
+    try expectScript(box.sh,
+        \\awk 'BEGIN {
+        \\  print gensub(/a/, "b", 1e300, "aaa"), gensub(/a/, "b", 4294967297, "aaa"), gensub(/a/, "b", 2, "aaa")
+        \\  n = log(-1)
+        \\  print (n < 1), (n > 1), (n == 1), (n != 1), (n == n), (n <= 1), (n >= 1), (1 < n), (1 > n)
+        \\  a[1] = n; a[2] = 5; a[3] = "x"; a[4] = -1
+        \\  k = asort(a)
+        \\  print k, a[1], a[2], a[4], mktime("9223372036854775807 1 1 0 0 0")
+        \\}' 2>&1
+        \\echo x | awk '{ print $(log(-1)) }' 2>&1
+        \\echo x | awk '{ print $(-1e300) }' 2>&1
+    , 2, "aaa aaa aba\n0 0 0 1 0 0 0 0 0\n4 -1 5 x -1\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n", "");
+}
+
+test "sh: jq checks a slice named by an object path" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for p in 'delpaths([[{"a":1}]])' 'delpaths([[{}]])' 'delpaths([[{"start":"x","end":1}]])' 'setpath([{"end":1}];[3])' 'getpath([{"a":1}])' 'setpath([20000000000];3)' 'delpaths([[{"end":1,"start":0}]])' 'setpath([{"start":0,"end":1,"z":2}];[3])'; do
+        \\  jq -nc "[1,2] | try $p catch ."
+        \\done
+    , 0, "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array index too large\"\n[2]\n[3,2]\n", "");
+}
+
+test "py: _lzma encodes LZMA1 without literal context" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma reads the stream back, and writes the same bytes for three literals.
+    try expectPython(box.py,
+        \\import _lzma
+        \\for lc in 0, 1, 4:
+        \\    f = [{'id': _lzma.FILTER_LZMA1, 'lc': lc, 'lp': 0, 'pb': 0}]
+        \\    c = _lzma.LZMACompressor(_lzma.FORMAT_RAW, filters=f)
+        \\    packed = c.compress(b'abc') + c.flush()
+        \\    print(packed.hex(), _lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(packed))
+    , 0, "003099abd6190d36fff3210000 b'abc'\n003099abd6190d36fff3210000 b'abc'\n" ++
+        "0030994dd89588a4fff66f4000 b'abc'\n", "");
+}
+
+test "sh: date carries months past 1,200 and refuses times out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed the `-d` lines, and `-v` sets a month as BSD date does.
+    try expectScript(box.sh,
+        \\export TZ=UTC
+        \\date -d '2024-01-31 1300 months' +%F
+        \\date -d '2024-01-31 200 years ago' +%F
+        \\date -d '2024-01-31 999999999 years' +%Y
+        \\date -d '2024-01-31 99999999999 years' +%F 2>&1
+        \\date -d '2024-01-31 9223372036854775807 months ago' +%F 2>&1
+        \\date -d '@9223372036854775807' +%F 2>&1
+        \\date -r 0 -v 2024m +%F
+        \\date -r 0 -v +9223372036854775807y +%F 2>&1
+    , 1, "2132-05-31\n1824-01-31\n1000002023\n" ++
+        "date: invalid date ‘2024-01-31 99999999999 years’\n" ++
+        "date: invalid date ‘2024-01-31 9223372036854775807 months ago’\n" ++
+        "date: invalid date ‘@9223372036854775807’\n" ++
+        "2138-08-01\ndate: +9223372036854775807y: illegal time adjustment\n", "");
+}
+
+test "sh: diff refuses a width of 0" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU diffutils 3.10 printed this.
+    try expectScript(box.sh,
+        \\printf 'a\nb\n' > one; printf 'a\nc\n' > two
+        \\diff -y -W 0 one two 2>&1
+        \\diff -y -W 1 one two
+    , 1, "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n" ++
+        " \n|\n", "");
+}
+
+test "sh: seq counts past 128 bits" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed this.
+    try expectScript(box.sh,
+        \\seq 170141183460469231731687303715884105728 170141183460469231731687303715884105728
+        \\seq 170141183460469231731687303715884105727 170141183460469231731687303715884105729
+        \\seq 170141183460469231731687303715884105728 | head -n 2
+    , 0, "170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105727\n170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105729\n1\n2\n", "");
+}
+
+test "sh: jq refuses a date out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for q in '1e300|gmtime' 'nan|gmtime' '1e300|todate' '1e12|gmtime|.[0]' \
+        \\  '[1e300,0,1,0,0,0]|mktime' '[2024,1e10,1,0,0,0]|mktime' '[1e300,0,1,0,0,0]|strftime("%Y")'; do
+        \\  jq -nc "try ($q) catch ."
+        \\done
+    , 0, "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++ "33658\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"strftime/1 requires parsed datetime inputs\"\n", "");
+}
+
+test "py: assignments to a function or an exception check their type" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The calls ran with the bad value before.
+    try expectPython(box.py,
+        \\def f(a=1, *, b=2): return a + b
+        \\def outer():
+        \\    x = 1
+        \\    def inner(): return x
+        \\    return inner
+        \\e = ValueError()
+        \\def attempt(o, name, value):
+        \\    try:
+        \\        setattr(o, name, value)
+        \\    except (TypeError, ValueError) as x:
+        \\        print(type(x).__name__, x)
+        \\for name in ("__defaults__", "__kwdefaults__", "__code__", "__name__", "__qualname__", "__dict__"):
+        \\    attempt(f, name, 5)
+        \\attempt(f, "__code__", outer().__code__)
+        \\for name in "__traceback__", "__context__", "__suppress_context__":
+        \\    attempt(e, name, 5)
+        \\try:
+        \\    e.with_traceback(5)
+        \\except TypeError as x:
+        \\    print(x)
+        \\try:
+        \\    type(f)(outer().__code__, {}, "g", None, (5,))
+        \\except TypeError as x:
+        \\    print(x)
+        \\f.__defaults__, f.__kwdefaults__ = (5,), None
+        \\print(f(b=1), f(b=2))
+        \\f.__defaults__ = None
+        \\f.__code__ = (lambda: 7).__code__
+        \\print(f())
+        \\def g(a): return a
+        \\f.__defaults__ = g.__defaults__ = 1, 2
+        \\print(f(), g(), g(5))
+        \\try:
+        \\    f(1)
+        \\except TypeError as x:
+        \\    print(x)
+    , 0,
+        \\TypeError __defaults__ must be set to a tuple object
+        \\TypeError __kwdefaults__ must be set to a dict object
+        \\TypeError __code__ must be set to a code object
+        \\TypeError __name__ must be set to a string object
+        \\TypeError __qualname__ must be set to a string object
+        \\TypeError __dict__ must be set to a dictionary, not a 'int'
+        \\ValueError f() requires a code object with 0 free vars, not 1
+        \\TypeError __traceback__ must be a traceback or None
+        \\TypeError exception context must be None or derive from BaseException
+        \\TypeError attribute value type must be bool
+        \\__traceback__ must be a traceback or None
+        \\arg 5 (closure) expected cell, found int
+        \\6 7
+        \\7
+        \\7 2 5
+        \\f() takes from -2 to 0 positional arguments but 1 was given
+        \\
+    , "");
+}
+
+test "py: sys._getframe refuses a depth that is no integer" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this, but for the wording of a depth past a C int.
+    try expectPython(box.py,
+        \\import sys
+        \\for args in ("a",), (1.5,), (None,), (1, 2), (10**30,), (50,):
+        \\    try:
+        \\        sys._getframe(*args)
+        \\    except (TypeError, ValueError, IndexError) as e:
+        \\        print(e)
+        \\print(sys._getframe(-1) is sys._getframe(), sys._getframe(True and 0).f_code.co_name)
+    , 0,
+        \\'str' object cannot be interpreted as an integer
+        \\'float' object cannot be interpreted as an integer
+        \\'NoneType' object cannot be interpreted as an integer
+        \\_getframe expected at most 1 argument, got 2
+        \\cannot fit 'int' into an index-sized integer
+        \\call stack is not deep enough
+        \\True <module>
+        \\
+    , "");
+}
+
+test "py: a comparison or hash of deep nesting raises RecursionError" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython raises RecursionError for the lists that hold themselves, and has no fixed bound
+    // for the others. Every one of these overflowed the native stack before.
+    try expectPython(box.py,
+        \\import types
+        \\def deep(wrap):
+        \\    x = ()
+        \\    for _ in range(60000):
+        \\        x = wrap(x)
+        \\    return x
+        \\def attempt(name, f):
+        \\    try:
+        \\        print(name, f())
+        \\    except RecursionError as e:
+        \\        print(name, e)
+        \\a, b = [], []
+        \\a.append(a)
+        \\b.append(b)
+        \\attempt("==", lambda: a == b)
+        \\attempt("<", lambda: a < b)
+        \\attempt("in", lambda: a in [b])
+        \\s, t = deep(lambda x: (x,)), deep(lambda x: (x,))
+        \\attempt("tuple", lambda: s == t)
+        \\attempt("order", lambda: s < t)
+        \\attempt("hash", lambda: hash(s))
+        \\attempt("dict", lambda: deep(lambda x: {1: x}) == deep(lambda x: {1: x}))
+        \\attempt("slice", lambda: hash(deep(lambda x: slice(x))))
+        \\attempt("method", lambda: hash(deep(lambda x: types.MethodType(x or len, 1))))
+        \\s = t = ()
+        \\for _ in range(900):
+        \\    s, t = (s,), (t,)
+        \\print(s == t, hash(s) == hash(t), s < t)
+    , 0,
+        \\== maximum recursion depth exceeded in comparison
+        \\< maximum recursion depth exceeded in comparison
+        \\in maximum recursion depth exceeded in comparison
+        \\tuple maximum recursion depth exceeded in comparison
+        \\order maximum recursion depth exceeded in comparison
+        \\hash maximum recursion depth exceeded in comparison
+        \\dict maximum recursion depth exceeded in comparison
+        \\slice maximum recursion depth exceeded in comparison
+        \\method maximum recursion depth exceeded in comparison
+        \\True True False
+        \\
+    , "");
+}
+
+test "py: a set keeps each member when it grows" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The hashes share their low bits, so each insert fills a run and jumps past it.
+    try expectPython(box.py,
+        \\s = {n << 20 for n in range(24)}
+        \\print(len(s), all(n << 20 in s for n in range(24)), len(s | {n << 20 for n in range(24)}))
+        \\for shift in range(4, 40):
+        \\    for size in 5, 24, 100, 700:
+        \\        s = set(n << shift for n in range(size))
+        \\        assert all(n << shift in s for n in range(size)), (shift, size)
+        \\        s.difference_update([n << shift for n in range(size)])
+        \\        assert not s, (shift, size)
+    , 0,
+        \\24 True 24
+        \\
+    , "");
+}
+
+test "py: async without for in a comprehension is a syntax error" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\for source in "[x async y]", "{x async y}", "(x async y)", "f(x async y)", "{x: 1 async y}", "[x for y in z async w]":
+        \\    try:
+        \\        compile(source, "", "eval")
+        \\    except SyntaxError as e:
+        \\        print(e.msg, e.offset)
+    , 0,
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 11
+        \\invalid syntax 13
+        \\invalid syntax 21
+        \\
+    , "");
+}
+
+test "py: a tuple without items may end at the heap's last byte" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 64 << 20 } });
+    // Each sum is a header without items. The live bytes keep the heap at its full size, and
+    // the pads move the cells, so in one of the rounds a header ends where the heap does.
+    try expectPython(view.py,
+        \\class T(tuple):
+        \\    pass
+        \\u = T()
+        \\keep = [b"x" * 1000000 for _ in range(45)]
+        \\for r in range(3):
+        \\    pad = b"y" * (8 * r)
+        \\    for n in range(1000000):
+        \\        s = u + u
+        \\print(s)
+    , 0, "()\n", "");
+}
+
+test "py: a subclass of int or str is not bytes" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The first call stopped the host before.
+    try expectPython(box.py,
+        \\import struct
+        \\class I(int): pass
+        \\class S(str): pass
+        \\class B(bytes): pass
+        \\for fmt, v in ("3s", I(5)), ("3s", S("a")), ("c", S("a")), ("p", I(3)), ("3s", B(b"ab")):
+        \\    try:
+        \\        print(struct.pack(fmt, v))
+        \\    except struct.error as e:
+        \\        print(e)
+    , 0,
+        \\argument for 's' must be a bytes object
+        \\argument for 's' must be a bytes object
+        \\char format requires a bytes object of length 1
+        \\argument for 'p' must be a bytes object
+        \\b'ab\x00'
+        \\
+    , "");
+}
+
+test "py: the methods of a property check their argument count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\p = property(lambda self: 1, lambda self, v: None, lambda self: None)
+        \\for name in "__set__", "__delete__", "getter", "setter", "deleter":
+        \\    for args in (), (1,), (1, 2), (1, 2, 3):
+        \\        try:
+        \\            print(name, len(args), type(getattr(p, name)(*args)).__name__)
+        \\        except TypeError as e:
+        \\            print(name, len(args), e)
+    , 0,
+        \\__set__ 0  expected 2 arguments, got 0
+        \\__set__ 1  expected 2 arguments, got 1
+        \\__set__ 2 NoneType
+        \\__set__ 3  expected 2 arguments, got 3
+        \\__delete__ 0 expected 1 argument, got 0
+        \\__delete__ 1 NoneType
+        \\__delete__ 2 expected 1 argument, got 2
+        \\__delete__ 3 expected 1 argument, got 3
+        \\getter 0 property.getter() takes exactly one argument (0 given)
+        \\getter 1 property
+        \\getter 2 property.getter() takes exactly one argument (2 given)
+        \\getter 3 property.getter() takes exactly one argument (3 given)
+        \\setter 0 property.setter() takes exactly one argument (0 given)
+        \\setter 1 property
+        \\setter 2 property.setter() takes exactly one argument (2 given)
+        \\setter 3 property.setter() takes exactly one argument (3 given)
+        \\deleter 0 property.deleter() takes exactly one argument (0 given)
+        \\deleter 1 property
+        \\deleter 2 property.deleter() takes exactly one argument (2 given)
+        \\deleter 3 property.deleter() takes exactly one argument (3 given)
+        \\
+    , "");
+}
+
+test "py: a weak cell has a class to show" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython has no such cell, so this is the machine's own answer.
+    try expectPython(box.py,
+        \\import weakref
+        \\class A:
+        \\    pass
+        \\a = A()
+        \\cell = weakref.ref(a)._wr_cell
+        \\print(type(cell), isinstance(cell, object))
+    , 0, "<class 'object'> True\n", "");
+}
+
+test "sh: a tool that the command hash finds waits on a full pipe" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The first call hashes the tool, and the next finds it by its hash.
+    try expectScript(box.sh,
+        \\seq 1; seq 50000 | wc -l
+        \\/usr/bin/seq 50000 | wc -l
+        \\seq 50000 | tail -n 1
+    , 0,
+        \\1
+        \\50000
+        \\50000
+        \\50000
+        \\
+    , "");
+}
+
+test "sh: rg shows a line with two multiline matches once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep 14.1.0 printed this.
+    try expectScript(box.sh,
+        \\printf 'foo boo\nbar oo\n' > f
+        \\rg -U 'o+' f; rg -nU 'oo\nbar|oo' f
+    , 0,
+        \\foo boo
+        \\bar oo
+        \\1:foo boo
+        \\2:bar oo
+        \\
+    , "");
+}
+
+test "sh: git reports a commit or a stash without parents" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; cd r
+        \\git commit --amend; echo "amend $?"
+        \\echo a > a; git add a; git commit -qm one
+        \\mkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash
+        \\printf '%040d %s a <a@b> 1 +0000\tx\n' 0 $(git rev-parse HEAD) > .git/logs/refs/stash
+        \\for c in show pop apply; do git stash $c; echo "stash $c $?"; done
+        \\git rev-parse --short=50 HEAD | wc -c
+        \\} 2>&1
+    , 0,
+        \\fatal: You have nothing to amend.
+        \\amend 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash show 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash pop 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash apply 128
+        \\41
+        \\
+    , "");
+}
+
+test "sh: git refuses each work tree command in a bare repository" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; git init -q -b main --bare b; cd r
+        \\echo a > a; git add a; git commit -qm one
+        \\git remote add o ../b; git push -q o main 2> /dev/null; cd ../b
+        \\for c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \
+        \\    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \
+        \\    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do
+        \\  said=$(git $c 2>&1); echo "$? $said"
+        \\done | sort | uniq -c
+        \\git ls-files; echo "ls $?"; git log --format=%s
+        \\} 2>&1
+    , 0,
+        \\     19 128 fatal: this operation must be run in a work tree
+        \\ls 0
+        \\one
+        \\
+    , "");
+}
+
+test "sh: jq orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7 printed this. A NaN is also below another NaN on its right, so none equals itself.
+    try expectScript(box.sh,
+        \\jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'
+        \\jq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'
+        \\jq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'
+        \\jq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'
+    , 0,
+        \\[null,null,1,2]
+        \\null
+        \\1
+        \\3
+        \\[true,false,false,false,true,false,true,true]
+        \\2
+        \\[null,1]
+        \\[[null,1],[null,0]]
+        \\[2,3,5,6]
+        \\
+    , "");
+}
+
+test "py: a power of 0, 1 or -1 takes no time for its exponent" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each unit of the exponent would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(1 ** n, 0 ** n, (-1) ** n, (-1) ** (n + 1), 0 ** 0, True ** n)
+        \\print((1).__pow__(n), pow(-1, n + 1), pow(-1, n + 1, 7), pow(0, n, 7), n.__rpow__(1))
+        \\print(2 ** 62, (-2) ** 63, 3 ** 40)
+    , 0,
+        \\1 0 1 -1 1 1
+        \\1 -1 6 0 1
+        \\4611686018427387904 -9223372036854775808 12157665459056928801
+        \\
+    , "");
+}
+
+test "py: an empty bytes repeated takes no time for its count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each repetition would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(b"" * n, bytearray() * n, "" * n, () * n, [] * n, b"ab" * 0, bytearray(b"ab") * 2)
+    , 0, "b'' bytearray(b'')  () [] b'' bytearray(b'abab')\n", "");
+}
+
+test "py: int reads long digits in linear time or charges for them" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 24 } });
+    // CPython 3.13 printed this. A digit of base 32 or 8 crosses limbs.
+    try expectPython(view.py,
+        \\s = "f1_e0" + "9a" * 1000000
+        \\print(hex(int(s, 16)) == "0x" + s.replace("_", ""))
+        \\print(int("vutsr0123456789", 32), int("-0o7654321076543210765432107", 0), int("1" * 70, 2))
+        \\print(int("z" * 1000, 36) == 36 ** 1000 - 1)
+    , 0,
+        \\True
+        \\37739618817081529801993 -37007935826994711114823 1180591620717411303423
+        \\True
+        \\
+    , "");
+    try expectError(error.Limit, view.py.exec("int('1' * 2000000, 36)", .{}));
+}
+
+test "sh: a last pipeline command that ends early gives back the shell's input" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this.
+    try expectScript(box.sh,
+        \\shopt -s lastpipe
+        \\exec <<END
+        \\one
+        \\two
+        \\three
+        \\END
+        \\echo a | while read l; do [[ ${l:0:1e} == x ]]; done 2>/dev/null
+        \\read x; echo "$? [$x]"
+        \\for i in 1 2; do echo b | { read y; break; }; done
+        \\read x; echo "$? [$x] $i $y"
+        \\f() { echo c | { read y; return 3; }; }
+        \\f; echo $?
+        \\read x; echo "$? [$x] $y"
+        \\echo d | cat
+    , 0,
+        \\0 [one]
+        \\0 [two] 1 b
+        \\3
+        \\0 [three] c
+        \\d
+        \\
+    , "");
+}
+
+test "sh: a function with arguments that nests too deep ends with its limit" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The bound falls between the frame of a call and the frame of its body for one of the two.
+    try expectError(error.Limit, box.sh.exec("f() { f a b; }; f a"));
+    try expectError(error.Limit, box.sh.exec("f() { f a b; }; x=1 f a"));
+    try expectScript(box.sh, "f() { echo $# $2; }; f a b", 0, "2 b\n", "");
+}
+
+test "tools: a call inside awk, sed or fd fails in exec instead of waiting" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{
+            sdk.fs(.{}),                                                                                             sdk.sh(),
+            sdk.python(),                                                                                            sdk.network(.{ .context = &site, .send = Site.send }),
+            sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+        },
+    });
+    defer box.deinit();
+    // These tools keep no frames, so a shell inside one cannot wait for the host.
+    const held =
+        \\awk 'BEGIN { system("market.price 1; echo $?") }'
+        \\awk 'BEGIN { "market.price 2" | getline x; print "[" x "]" }'
+        \\awk 'BEGIN { print 3 | "xargs market.price" }'
+        \\awk 'BEGIN { system("curl -s https://api.example.org/price; echo $?") }'
+        \\echo | sed 'e market.price 4'
+        \\awk 'BEGIN { system("python3 -c \"print(6 * 7)\nfor n in range(200000): pass\"") }'
+        \\market.price 5
+    ;
+    var ran = try box.sh.exec(held);
+    defer ran.deinit();
+    try expectEqualStrings("1\n[]\n7\n\n42\n5\n", ran.stdout);
+    // `curl -s` says nothing, and `sed` leaves out what its command printed to stderr.
+    try expectEqualStrings(
+        \\market.price: cannot wait inside another command
+        \\market.price: cannot wait inside another command
+        \\market.price: cannot wait inside another command
+        \\
+    , ran.stderr);
+    try expectEqualStrings("5 ", peer.log.items);
+    try expectEqual(0, site.sent.items.len);
+    // `xargs`, `find` and `timeout` run their commands in the shell's own frames, which wait.
+    try expectScript(box.sh, "echo 6 | xargs market.price; timeout 9 market.price 7; env market.price 8", 0, "6\n7\n8\n", "");
+}
+
+test "tools: python3 inside awk ends a call after its first slice" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
+        sdk.fs(.{}),
+        sdk.sh(),
+        sdk.python(),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+    } });
+    defer box.deinit();
+    // The loop outlasts one slice, so the call falls in a later one.
+    try expectScript(box.sh,
+        \\echo 'for n in range(300000): pass
+        \\try: tools.market.price(1)
+        \\except Exception as e: print(e)
+        \\print("after")' > call.py
+        \\awk 'BEGIN { system("python3 call.py") }'
+        \\echo end
+    , 0, "cannot wait inside another command\nafter\nend\n", "");
+    try expectEqualStrings("", peer.log.items);
+}
+
+test "sh: touch refuses a time its files cannot hold" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // 2^63 nanoseconds end at 2262-04-11T23:47:16Z.
+    try expectScript(box.sh,
+        \\touch -d @9223372036 last && stat -c %Y last
+        \\touch -d @-9223372036 first && stat -c %Y first
+        \\touch -d 2262-04-11T23:47:16Z iso && stat -c %Y iso
+        \\for t in @9223372037 @68719476736 @-9223372037 9999-01-01 2262-04-11T23:47:17Z '9999999999 days ago' '99999999999999 weeks'
+        \\do touch -d "$t" q 2>&1; done
+        \\touch -t 999901010000 q 2>&1
+        \\ls
+    , 0,
+        \\9223372036
+        \\-9223372036
+        \\9223372036
+        \\touch: invalid date format ‘@9223372037’
+        \\touch: invalid date format ‘@68719476736’
+        \\touch: invalid date format ‘@-9223372037’
+        \\touch: invalid date format ‘9999-01-01’
+        \\touch: invalid date format ‘2262-04-11T23:47:17Z’
+        \\touch: invalid date format ‘9999999999 days ago’
+        \\touch: invalid date format ‘99999999999999 weeks’
+        \\touch: invalid date format ‘999901010000’
+        \\first
+        \\iso
+        \\last
+        \\
+    , "");
+}
+
+test "sh: inspect reports a command with an empty name" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
+    defer box.deinit();
+    for ([_][]const u8{
+        "if ''; then echo a; fi",     "\"\" x > out",     "while ! ''; do break; done",
+        "f() { '' a; }; f; cd /; ''", "'' | '' & x=1 ''", "echo x > a; cp a b; '' b",
+    }) |source| {
+        for ([_]bool{ false, true }) |exec| {
+            var inspection = try box.sh.inspect(source, .{ .exec = exec });
+            defer inspection.deinit();
+            const empty = for (inspection.report.commands) |c| {
+                if (c.name) |name| if (name.len == 0) break c;
+            } else return error.Missing;
+            try expectEqual(.unknown, empty.kind);
+        }
+    }
+    try expectScript(box.sh, "if ''; then echo a; else echo $?; fi", 0, "127\n", "sh: line 1: : command not found\n");
+}
+
+test "sh: an empty name is no command, variable or hashed tool" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\hash ''; echo $?
+        \\test -v ''; echo $?; [[ -v '' ]]; echo $?; [[ -v '[1]' ]]; echo $?
+        \\set -o posix; '' a; echo $?; f() { ''; }; f; echo $?
+    , 0,
+        \\sh: line 2: hash: : not found
+        \\1
+        \\1
+        \\1
+        \\1
+        \\sh: line 4: : command not found
+        \\127
+        \\sh: line 4: : command not found
+        \\127
+        \\
+    , "");
+}
+
+test "sh: declare and hash take an empty name and an empty path" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1; > z
+        \\declare -p ''; typeset -p '' x
+        \\hash -t ''; echo $?; hash -p /bin/ls ''; hash | tr '\t' '|'; hash -l; hash -t ''
+        \\'' z; type ''; type -a ''; type -t ''; command -v ''; command -V ''; \
+        \\  hash -d ''; hash -d ''; echo $?
+        \\type -a ''; '' z; echo $?
+        \\hash -p '' ls ''; hash -t ls; hash -l; ls z; echo $?; ''; echo $?; type ls
+        \\hash -r; hash -p '' ls; command -v ls; type -aP ''; echo $?
+        \\hash -p nofile ls; ls z; echo $?; hash -p /bin/bash ''; '' -c 'echo in'; dirs -v +0
+    , 0,
+        \\sh: line 2: declare: : not found
+        \\sh: line 2: typeset: : not found
+        \\sh: line 2: typeset: x: not found
+        \\sh: line 3: hash: : not found
+        \\1
+        \\hits|command
+        \\   0|/bin/ls
+        \\builtin hash -p /bin/ls 
+        \\/bin/ls
+        \\z
+        \\ is hashed (/bin/ls)
+        \\sh: line 4: type: : not found
+        \\file
+        \\/bin/ls
+        \\ is hashed (/bin/ls)
+        \\sh: line 5: hash: : not found
+        \\1
+        \\sh: line 6: type: : not found
+        \\sh: line 6: : command not found
+        \\127
+        \\
+        \\builtin hash -p  ls
+        \\builtin hash -p  
+        \\sh: line 7: : No such file or directory
+        \\127
+        \\sh: line 7: : No such file or directory
+        \\127
+        \\ls is hashed ()
+        \\
+        \\1
+        \\sh: line 9: nofile: No such file or directory
+        \\127
+        \\in
+        \\ 0  /work
+        \\
+    , "");
+}
+
+test "sh: cat reports an empty operand" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    const missing = "cat: '': No such file or directory\n";
+    try expectScript(box.sh, "echo a > f; cat '' f; echo $?", 0, "a\n1\n", missing);
+}
+
+test "sh: wait, pushd, shift and caller take numbers outside their range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\wait 0; echo $?
+        \\cd /work; pushd +0; pushd +-0; echo $?
+        \\pushd --9223372036854775807; echo $?
+        \\set -- a b; shift 4294967296; echo $? $#
+        \\shopt -s shift_verbose; shift 9223372036854775807; echo $?
+        \\caller 4294967295; echo $?
+    , 0,
+        \\sh: line 2: wait: pid 0 is not a child of this shell
+        \\127
+        \\/work
+        \\/work
+        \\0
+        \\sh: line 4: pushd: directory stack empty
+        \\1
+        \\1 2
+        \\sh: line 6: shift: 9223372036854775807: shift count out of range
+        \\1
+        \\1
+        \\
+    , "");
+}
+
+test "sh: a substring takes the longest length" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    try expectScript(box.sh, "x=hello; echo ${x:1:9223372036854775807} ${x: -2:9223372036854775807}", 0, "ello lo\n", "");
+}
+
+test "sh: sed takes a range of any length" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU sed 4.9 printed this.
+    try expectScript(box.sh,
+        \\seq 5 | sed -n '4,+18446744073709551615p'
+        \\seq 5 | sed -n '3,~18446744073709551615p' | wc -l
+        \\seq 5 | sed -n '2,~4p' | tr '\n' ' '
+    , 0, "4\n5\n3\n2 3 4 ", "");
+}
+
+test "sh: diff takes a context longer than its files" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    try expectScript(box.sh,
+        \\seq 9 > a; seq 9 | sed '1d;9d' > b
+        \\diff -U 4294967295 a b | tail -n +3 | tr '\n' ' '
+        \\diff -C 4294967295 a b | tail -n +3 | head -n 3 | tr '\n' ' '
+    , 0, "@@ -1,9 +1,7 @@ -1  2  3  4  5  6  7  8 -9 *************** *** 1,9 **** - 1 ", "");
+}
+
+test "sh: sort -g orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU sort 9.7 printed this.
+    try expectScript(box.sh,
+        \\printf '%s\n' nan -nan 1 -0 x inf -inf 0 | sort -g | tr '\n' ' '
+        \\printf '%s\n' nan -nan 1 -0 x inf -inf 0 | sort -gr | tr '\n' ' '
+    , 0, "x -nan nan -inf -0 0 1 inf inf 1 0 -0 -inf nan -nan x ", "");
+}
+
+test "sh: a redirection refuses a descriptor past the table" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 under `ulimit -n 256` printed this.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\300>&1 echo a; echo $?
+        \\{ echo b; } 1000000>&1; echo $?
+        \\echo x > f; cat 300<f; echo $?
+        \\255>&1 echo c; 300>&- echo d
+    , 0,
+        \\sh: line 2: 1: Bad file descriptor
+        \\1
+        \\sh: line 3: 1: Bad file descriptor
+        \\1
+        \\sh: line 4: 300: Bad file descriptor
+        \\1
+        \\c
+        \\d
+        \\
+    , "");
+}
+
+test "sh: an array's index wraps past the largest one" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this.
+    try expectScript(box.sh,
+        \\a=([9223372036854775807]=x y); echo ${#a[@]} ${a[-1]} ${a[9223372036854775807]}
+        \\b[9223372036854775807]=1; b+=(2); echo ${#b[@]}
+        \\b[-1]=3; echo ${b[9223372036854775807]}; unset 'b[-1]'; echo ${#b[@]}
+        \\c=(1 2 3); c[-1]=9; echo ${c[@]} ${c[-3]}; c+=(4 [-1]=5); echo ${c[@]}
+    , 0, "2 x x\n2\n3\n1\n1 2 9 1\n1 2 9 5\n", "");
+}
+
+test "sh: tr bounds the characters of a set and looks each up once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU tr printed these, on ASCII sets.
+    try expectScript(box.sh, "echo abcd | tr a-d '[x*3]y'; echo abcd | tr a-c 'xyz[-*]'", 0, "xxxy\nxyzd\n", "");
+    try expectError(error.Limit, box.sh.exec("echo abc | tr a-c '[x*65536]y'"));
+    // A set of 65,280 characters maps a text of 200,000 without a scan of the set for each.
+    try expectScript(box.sh, "printf %0200000d 7 | sed 's/0/\u{d7a3}/g' | tr '\u{100}-\u{ffff}' x | cut -c199998-", 0, "xx7\n", "");
+}
+
+test "sh: rg passes over its input once with -B and -U" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep printed these. Work for each line or match on all before it would take minutes.
+    try expectScript(box.sh,
+        \\seq 400000 > f; rg -B 200000 zz f; rg -B 300000 '^400000$' f | cksum
+        \\seq 20 > s; rg -n -B 2 '^(5|6|12|20)$' s | tr '\n' ' '; echo
+        \\rg -U '1\n' f | cksum; rg -Un '9\n1|7' s | tr '\n' ' '; echo
+        \\tr '\n' ' ' < f > g; rg -Uo '9 ' g | wc -l
+    , 0,
+        \\1121926857 2100007
+        \\3-3 4-4 5:5 6:6 -- 10-10 11-11 12:12 -- 18-18 19-19 20:20 
+        \\2978388568 268889
+        \\7:7 9:9 10:10 17:17 
+        \\40000
+        \\
+    , "");
+}
+
+test "py: byteswap refuses bytes that are no whole number of items" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import array, gc
+        \\swap = gc._native.array_swap
+        \\for size in (1, 7, 9):
+        \\    try: swap(bytearray(size), "d")
+        \\    except ValueError as e: print(e)
+        \\b = bytearray(range(8)); swap(b, "d"); swap(bytearray(), "d"); print(b.hex())
+        \\a = array.array("H", [1, 256]); a.byteswap(); print(a.tolist())
+    , 0, "bytes length not a multiple of item size\n" ++ "bytes length not a multiple of item size\n" ++
+        "bytes length not a multiple of item size\n" ++ "0706050403020100\n[256, 1]\n", "");
+}
+
+test "py: a slice with a step passes over text once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. A walk from the start for each character would take hours.
+    try expectPython(box.py,
+        \\s = "aé€😀" * 250000
+        \\print(s[::-1][:5], len(s[::-1]), s[::-1][::-1] == s, s[::3][:5], len(s[1::3]))
+        \\print("aé€😀x"[::-2], "aé€😀x"[-2:0:-1], "aé€😀x"[3:0:-2], "aé€😀x"[1::4], "é"[::-1], "éa"[5::-3])
+        \\print("aé€"[::2 ** 62], "aé€"[::-2 ** 63], "abcdef"[::-2], b"abc"[::-1], bytes(range(250, 256)).hex())
+    , 0,
+        \\😀€éa😀 1000000 True a😀€éa 333333
+        \\x€a 😀€é 😀é é é a
+        \\a € fdb b'cba' fafbfcfdfeff
+        \\
+    , "");
+}
+
+test "py: normalize orders a long run of marks in linear time" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. A sort in quadratic time would take minutes.
+    try expectPython(box.py,
+        \\from unicodedata import normalize
+        \\from hashlib import sha256
+        \\marks = "\u0301\u0316\u0345\u031b\u0327" * 100000
+        \\for form in ("NFC", "NFD"): print(sha256(normalize(form, "e" + marks).encode()).hexdigest()[:8])
+        \\print(ascii(normalize("NFD", "\u0301\u0316" * 20))[:30], len(normalize("NFC", "e\u0301 " * 5000)))
+    , 0,
+        \\d9817153
+        \\0fae788f
+        \\'\u0316\u0316\u0316\u0316\u031 10000
+        \\
+    , "");
+}
+
+test "py: a float with a million decimals takes no time for its zeros" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. Digits of 10^1000000 for each call would take minutes.
+    try expectPython(box.py,
+        \\from hashlib import sha256
+        \\for i in range(20): a, b = "%.1000000f" % 1.5, format(5e-324, ".999999e")
+        \\print(len(a), a[:4], set(a[3:]), len(b), b[:8], b[-8:])
+        \\print(*(sha256(("%.*f" % (p, x)).encode()).hexdigest()[:8] for x in (5e-324, 1/3, 1.7e308) for p in (1073, 1074, 1075, 1300)))
+        \\print(sha256(("%.1300g" % (1/3)).encode()).hexdigest()[:8], round(1.5, 99999))
+    , 0,
+        \\1000002 1.50 {'0'} 1000006 4.940656 000e-324
+        \\09fa2ca2 f45aeb15 c1502b63 dfa88a6d 496764e0 3913227b bc6e5adf f3022049 3b1dd2ab 9e8299f0 e1216a71 0ebc8c70
+        \\70a8ad7c 1.5
+        \\
+    , "");
+}
+
+test "py: a call on a huge int charges for its size" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop passes over 1 GB of an int or its digits, which the fuel must bound.
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 18 } });
+    for ([_][]const u8{
+        "-n",                "abs(m)", "+True + ~n", "hash(n)", "n.bit_count()", "n == k",   "n < k",      "n.to_bytes(1000001)",
+        "int.from_bytes(b)", "hex(n)", "oct(n)",     "bin(n)",  "f'{n:x}'",      "'%x' % n", "int(s, 16)", "n.conjugate() | n",
+    }) |call| {
+        var buf: [256]u8 = undefined;
+        const source = try std.fmt.bufPrint(&buf,
+            \\n = 1 << 8000000; k = n + 0 + (1 << 3); m = -n; b = bytes(1000000); s = "f" * 2000000
+            \\for i in range(1000): {s}
+        , .{call});
+        expectError(error.Limit, view.py.exec(source, .{})) catch |err| {
+            std.debug.print("{s} charged too little\n", .{call});
+            return err;
+        };
+    }
+}
+
+test "py: a native charges for the text, bytes and items it passes over" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop but the first passes over most of a gigabyte or more, which the fuel must bound.
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 20 } });
+    for ([_][]const u8{
+        "pass",
+        "s + 'b'",
+        "s.upper()",
+        "s.find('b')",
+        "s.rfind('b')",
+        "s.count('b')",
+        "'b' in s",
+        "s.isalpha()",
+        "s.isascii()",
+        "s.islower()",
+        "s.replace('b', 'c')",
+        "s.split('b')",
+        "s.partition('b')",
+        "s.strip('a')",
+        "s == q",
+        "s < q",
+        "s.startswith(q)",
+        "int(s, 9)",
+        "float(' ' + s)",
+        "b.find(1)",
+        "b.count(1)",
+        "1 in b",
+        "b == bytes(c)",
+        "b.startswith(b)",
+        "b.replace(b'1', b'')",
+        "-1 in l",
+        "l.count(-1)",
+        "l == k",
+        "t == u",
+        "hash(t)",
+        "l.insert(0, l.pop())",
+        "f'{1:500000}'",
+        "'%.99999f' % 1",
+        "l.append(l.pop(0))",
+        "l + l",
+        "d == e",
+        "x <= y",
+        "s[::-1]",
+        "('\u{e9}' * 99999)[::2]",
+        "gc.collect()",
+        "compile('a=1\\n' * 5000, '', 'exec')",
+    }) |call| {
+        var buf: [512]u8 = undefined;
+        const source = try std.fmt.bufPrint(&buf,
+            \\import gc
+            \\s = "a" * 250000; q = "a" * 249999 + "a"; b = c = bytes(250000)
+            \\l = list(range(20000)); k = l[:]; t = tuple(l); u = tuple(l)
+            \\d = dict.fromkeys(l); e = dict(d); x = set(l); y = set(l)
+            \\for i in range(5000):
+            \\    try: {s}
+            \\    except ValueError: pass
+        , .{call});
+        if (std.mem.eql(u8, call, "pass")) {
+            try expectPython(view.py, source, 0, "", "");
+            continue;
+        }
+        expectError(error.Limit, view.py.exec(source, .{})) catch |err| {
+            std.debug.print("{s} charged too little\n", .{call});
+            return err;
+        };
+    }
+    // A short text and a scan from match to match cost what they did.
+    try expectPython(box.py,
+        \\s = "word " * 200000; i = n = 0
+        \\while (i := s.find(" ", i) + 1): n += 1
+        \\print(n, sum(w in "a b c" for w in "abcd" * 1000))
+    , 0, "200000 3000\n", "");
+}
+
+/// Whether `source` ends within `fuel` units on a heap of `memory` bytes.
+fn endsWithin(box: Runtime, fuel: u64, memory: u32, source: []const u8) !bool {
+    const view = try box.scope(.{ .limits = .{ .fuel = fuel, .memory_bytes = memory } });
+    var result = view.py.exec(source, .{}) catch |err| {
+        try expectEqual(error.Limit, err);
+        return false;
+    };
+    defer result.deinit();
+    try expectEqualStrings("", result.stderr);
+    return true;
+}
+
+/// The least fuel that `source` ends within, the same on a large heap and on the smallest.
+fn pythonFuel(box: Runtime, source: []const u8) !u64 {
+    var enough: u64 = 1 << 18;
+    var short: u64 = 0;
+    try expect(try endsWithin(box, enough, 64 << 20, source));
+    while (enough - short > 1) {
+        const middle = short + (enough - short) / 2;
+        if (try endsWithin(box, middle, 64 << 20, source)) enough = middle else short = middle;
+    }
+    try expect(try endsWithin(box, enough, 4 << 20, source));
+    try expect(!try endsWithin(box, short, 4 << 20, source));
+    return enough;
+}
+
+test "py: an instruction charges the same bytes on every path and heap" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop writes `bytes` or more. The small heap collects more often, and an instruction
+    // that a collection ran again took another path.
+    const Case = struct { bytes: u64, setup: []const u8 = "", step: []const u8 };
+    for ([_]Case{
+        .{ .bytes = 24_000, .step = "l[a:]" },
+        .{ .bytes = 12_000, .step = "l[::2]" },
+        .{ .bytes = 24_000, .step = "t[a:]" },
+        .{ .bytes = 24_000, .step = "l[a:] = k" },
+        .{ .bytes = 12_000, .step = "l[::2] = l[a:1501]" },
+        .{ .bytes = 24_000, .step = "l[a:a] = k; del l[a:3000]" },
+        .{ .bytes = 8_000, .setup = "exec('def f():\\n return\\n ' + ';'.join('v%d=0' % i for i in range(1000)))", .step = "f()" },
+        .{ .bytes = 4_096, .setup = "class R: __slots__ = ['r%d' % i for i in range(256)]\nclass S(R):\n    __slots__ = ['s%d' % i for i in range(256)]\n    def __init__(self): pass", .step = "S()" },
+        .{ .bytes = 4_000, .setup = "def f(*x): return x\nu = (1,) * 500", .step = "f(*u)" },
+        .{ .bytes = 100_000, .setup = "s = 'a' * 100000; d = {s: 1}; j = s[1:] + 'a'", .step = "d[j]" },
+        .{ .bytes = 100_000, .setup = "s = 'a' * 100000; d = {s}; j = s[1:] + 'a'", .step = "j in d" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.step});
+        var buf: [512]u8 = undefined;
+        var used: [2]u64 = undefined;
+        for (&used, [_]u32{ 100, 0 }) |*fuel, count| {
+            const source = try std.fmt.bufPrint(&buf,
+                \\l = list(range(3000)); t = tuple(l); k = l[1:]; a = 1
+                \\{s}
+                \\for i in range({d}):
+                \\    {s}
+            , .{ case.setup, count, case.step });
+            fuel.* = try pythonFuel(box, source);
+        }
+        try expect(used[0] - used[1] >= 100 * case.bytes / 256);
+    }
+}
+
+test "py: compile takes a tree with any position it may hold" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\import ast
+        \\def shown(tree, mode="exec", **at):
+        \\    for node in ast.walk(tree):
+        \\        for name in node._attributes: setattr(node, name, at.get(name, 0))
+        \\    names = {"a": 1}
+        \\    try: exec(compile(tree, "f", mode), names)
+        \\    except Exception as e: return "%s: %s" % (type(e).__name__, e)
+        \\    return names.get("b")
+        \\pattern = "match a:\n    case 2 | -3: pass\n    case [x, *y] | {'k': x, **y}: pass\n    case c: b = c"
+        \\source = ["b = a", "b = [x for x in (a,)]", pattern, "def f[*T](*a: *T): return 5\nb = f()", "type b[T] = T; b = 6"]
+        \\for text in source:
+        \\    print(shown(ast.parse(text)), shown(ast.parse(text), end_lineno=1, end_col_offset=1), shown(ast.parse(text), lineno=-1, end_lineno=-1))
+        \\one = dict(lineno=0, col_offset=0, end_lineno=1, end_col_offset=1)
+        \\print(eval(compile(ast.Expression(ast.Constant((1, 2j), **one)), "f", "eval")))
+        \\empty = ast.JoinedStr([ast.JoinedStr([], **one)], **one)
+        \\print(repr(eval(compile(ast.Expression(empty), "f", "eval"))))
+        \\print([eval(compile(ast.fix_missing_locations(ast.Expression(node([]))), "f", "eval")) for node in (ast.Set, ast.List, ast.Tuple)])
+        \\print(shown(ast.parse("match a:\n    case x: pass\n    case y: pass")), shown(ast.parse("b = a"), lineno=2))
+    , 0,
+        \\1 1 1
+        \\[1] [1] [1]
+        \\1 1 1
+        \\5 5 5
+        \\6 6 6
+        \\(1, 2j)
+        \\''
+        \\[set(), [], ()]
+        \\SyntaxError: name capture 'x' makes remaining patterns unreachable (f, line 0) ValueError: AST node line range (2, 0) is not valid
+        \\
+    , "");
+}
+
+test "py: compile refuses a tree without the lists it needs" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The library checks a tree first, and a script can replace that check.
+    try expectPython(box.py,
+        \\import _ast, ast
+        \\for name in list(vars(_ast)):
+        \\    if name.startswith("_validate"): setattr(_ast, name, lambda *a: None)
+        \\def empty(text, node, field, value=()):
+        \\    tree = ast.parse(text)
+        \\    for n in ast.walk(tree):
+        \\        if type(n).__name__ == node: setattr(n, field, list(value))
+        \\    try: compile(tree, "f", "exec")
+        \\    except SystemError as e: return
+        \\    print(text, "compiled")
+        \\for case in [("a and b", "BoolOp", "values"), ("a < b", "Compare", "ops"), ("{1: 2}", "Dict", "keys"), ("[x for x in a]", "ListComp", "generators"),
+        \\    ("def f(): pass", "FunctionDef", "body"), ("class A: pass", "ClassDef", "body"), ("try: pass\nexcept: pass", "Try", "handlers"),
+        \\    ("match a:\n    case 1 | 2: pass", "MatchOr", "patterns"), ("match a:\n    case {1: b}: pass", "MatchMapping", "keys"),
+        \\    ("match a:\n    case A(b=c): pass", "MatchClass", "kwd_attrs"), ("a = 1", "Assign", "targets"), ("del a", "Delete", "targets"),
+        \\    ("with a: pass", "With", "items"), ("import a", "Import", "names"), ("def f(*, a): pass", "arguments", "kw_defaults")]: empty(*case)
+        \\print("refused")
+    , 0, "refused\n", "");
+}
+
+test "create: refuses a locale file whose offsets lie outside it" {
+    const de = localeFile("de");
+    const damaged = try gpa.dupe(u8, de);
+    defer gpa.free(damaged);
+    const len: u32 = @intCast(de.len);
+    // The string ends, the string pool and the directory, each past the end or in the header.
+    const Field = struct { at: u32, value: u32 };
+    for ([_]Field{
+        .{ .at = 76, .value = len + 1 },              .{ .at = 80, .value = len + 1 },
+        .{ .at = 80, .value = std.math.maxInt(u32) }, .{ .at = 80, .value = len },
+        .{ .at = 88, .value = len + 1 },              .{ .at = 88, .value = 0 },
+    }) |field| {
+        @memcpy(damaged, de);
+        std.mem.writeInt(u32, damaged[field.at..][0..4], field.value, .little);
+        const locales: []const Runtime.Locale = &.{.{ .tag = "de", .bytes = damaged }};
+        try expectError(error.InvalidLocale, Runtime.create(gpa, io, .{ .tools = &.{localeTool(locales)} }));
+    }
+}
+
+test "sh: wait, xargs, fd, bind and diff take an empty word" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37, GNU findutils 4.10 and the matcher of ripgrep printed this.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\sleep 0 & wait -p '' $!; echo $?; wait -p 'a b'; echo $?; wait; echo $?
+        \\echo a | xargs -I '' echo b; echo $?; echo a | xargs -I '' echo ''; echo a | xargs -I ''
+        \\mkdir d; > d/f; fd -E ''; echo $?; fd -E x; bind -p '' 2> /dev/null
+        \\diff '' ''; echo $?; diff -N '' ''; echo $?; diff -N '' nofile; echo $?
+    , 0,
+        \\sh: line 2: wait: `': not a valid identifier
+        \\1
+        \\sh: line 2: wait: `a b': not a valid identifier
+        \\1
+        \\0
+        \\xargs: command too long
+        \\1
+        \\a
+        \\
+        \\0
+        \\d/
+        \\d/f
+        \\#  (not bound)
+        \\diff: : No such file or directory
+        \\2
+        \\diff: : No such file or directory
+        \\2
+        \\diff: : No such file or directory
+        \\2
+        \\
+    , "");
+}
+
+test "sh: mv and cut refuse the options they lack" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 refuses each, and its cut names the letter.
+    try expectScript(box.sh,
+        \\exec 2>&1; > a; > b
+        \\mv -l a b; echo $?; cut -O x a; echo $?; cut -C -b 1 a; echo $?; ls
+    , 0,
+        \\mv: invalid option -- 'l'
+        \\Try 'mv --help' for more information.
+        \\1
+        \\cut: invalid option
+        \\Try 'cut --help' for more information.
+        \\1
+        \\cut: invalid option
+        \\Try 'cut --help' for more information.
+        \\1
+        \\a
+        \\b
+        \\
+    , "");
+}
+
+test "sh: printf, awk and seq print each digit of a float" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37, gawk 5.2.1 and GNU coreutils 9.7 printed this, but for the line with a
+    // precision of 4,000,000,000, which bash refuses.
+    try expectScript(box.sh,
+        \\printf %.350f 1 | wc -c; printf %.400f 0.5 | tail -c 5; echo; printf %.100f 1e300 | wc -c
+        \\printf %.350e 1.5 | tail -c 6; echo; printf '%#.400g' 1.5 | wc -c; printf '%.400g\n' 1.5
+        \\awk 'BEGIN { printf "%.400f", 0.5 }' | wc -c; seq -f %.400f 1 | wc -c; \
+        \\  seq -f %.350e 1 | wc -c
+        \\printf '%.1e %.4000000000g\n' 1.5e-323 1
+        \\printf '%.16e %.1e %.0e\n' 1.7976931348623157e308 9.99e-308 0
+    , 0, "352\n00000\n402\n00e+00\n401\n1.5\n402\n403\n357\n1.5e-323 1\n" ++
+        "1.7976931348623157e+308 1.0e-307 0e+00\n", "");
 }

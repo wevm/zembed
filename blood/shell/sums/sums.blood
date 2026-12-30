@@ -39,11 +39,11 @@ pub fn push_label(mut out: Vec<u8>, algo: u64) { out.push_bytes(ALGORITHMS[algo]
 pub fn digest(algo: u64, data: [u8]) -> Vec<u8> {
     match algo {
         0 => std.crypto.md5(data).to_vec()
-        1 => std.crypto.sha1(data).to_vec()
+        1 => files.sha1.digest(data, "").to_vec()
         2 => sha224(data)
         3 => std.crypto.sha256(data).to_vec()
-        4 => std.crypto.sha384(data).to_vec()
-        5 => std.crypto.sha512(data).to_vec()
+        4 if files.SPEED => std.crypto.sha384(data).to_vec()
+        5 if files.SPEED => std.crypto.sha512(data).to_vec()
         6 => std.crypto.blake2b_512(data).to_vec()
         _ => sha512_cut(data, ALGORITHMS[algo].size)
     }

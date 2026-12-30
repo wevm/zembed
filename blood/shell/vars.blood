@@ -44,6 +44,10 @@ priv fn unset_var() -> Var { Var { attrs: Attrs { unset: true } } }
 @derive(Copy)
 pub struct Slot { at: u64, found: bool }
 
+/// The index after the last element, from which a negative subscript counts. It wraps past the
+/// largest index, as bash's `intmax_t` does.
+pub fn after(items: [Element]) -> i64 { if items.is_empty() { 0 } else { items[items.len() - 1].key.wrapping_add(1) } }
+
 /// The slot of `key`: a binary search, with the end checked first since scripts mostly append.
 pub fn element_slot(items: [Element], key: i64) -> Slot {
     let n = items.len()
@@ -193,10 +197,19 @@ pub fn Vars.depth(s: Vars) -> u32 { s.temps.len().to_u32() - 1 }
 @inline
 pub fn Vars.find(s: Vars, name: [u8]) -> Option<u64> { s.map.find(name) }
 
+/// `find` for a name that stood at `near` before, where it mostly still stands.
+@inline
+pub fn Vars.find_near(s: Vars, name: [u8], near: u64) -> Option<u64> {
+    if near < s.map.entries.len() && s.map.entries[near].key[..] == name { .Some(near) } else { s.map.find(name) }
+}
+
 /// The variable at `i`. Blood 0.0.26 copies a field of a returned view where a call takes it, as in
 /// `pair_index(vars.at(i).pairs, key)`: go through `vars.map.entries[i].value` or a `let` there.
 @inline
 pub fn Vars.at(s: Vars, i: u64) -> view Var { s.map.entries[i].value }
+
+/// `after` for variable `i`. It reads the table's place, since a field of `at(i)` copies as an argument.
+pub fn Vars.after(s: Vars, i: u64) -> i64 { after(s.map.entries[i].value.items) }
 
 @inline
 pub fn Vars.name(s: Vars, i: u64) -> [u8] { s.map.entries[i].key }

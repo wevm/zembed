@@ -48,6 +48,7 @@ priv fn ast_parse(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     if std.bytes.find_byte(vm.heap.view(source), 0, source.n.to_u64(), 0) < source.n.to_u64() {
         fail vm.raise_msg(.SyntaxError, b"source code string cannot contain null bytes")
     }
+    python.imports.charge_source(mut vm, source.n.to_u64())?
     let arena = python.Arena.new()
     let failure = python.compiler.Failure {}
     let text = arena.text(vm.heap.view(source))

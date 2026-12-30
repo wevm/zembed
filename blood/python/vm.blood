@@ -43,6 +43,10 @@
 namespace python
 
 pub const MAX_DEPTH: u32 = 1000
+
+/// The most containers a native comparison or hash enters at once.
+const MAX_NESTED: u32 = 1000
+
 /// Where the run ended.
 @derive(Copy)
 pub struct Result {
@@ -151,7 +155,7 @@ pub struct Vm {
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [u32; 64] = [0; 64]
     repr_depth: u32 = 0
-    /// How deep the running comparison or hash is inside its value.
+    /// Containers that a native comparison or hash is inside of, which `enter_nested` bounds.
     nested: u32 = 0
     retry_after_gc: bool = false
     /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
@@ -176,6 +180,8 @@ pub struct Vm {
     trace_event: Vec<u8> = []
     /// `thread_switch` returned, so the loop swaps threads before the next instruction.
     switch_pending: bool = false
+    /// The key that signs the code objects `marshal` writes, once drawn from the host.
+    code_key: Option<[u8; 32]> = .None
     /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
     /// when the fuel falls to `preempt_at`. Zero turns preemption off.
     preempt_slice: u64 = 0
@@ -210,6 +216,59 @@ pub fn Vm.charge(mut vm: Vm, amount: u64) fails { Error } {
         fail .Limit
     }
     vm.fuel -= amount
+}
+
+/// The bytes a native passes over for one unit of fuel.
+pub const PASS_UNIT: u64 = 256
+/// The bytes from which a native's pass costs more than its instruction.
+pub const LONG_PASS: u64 = 4096
+
+/// Charges a native's pass over `len` bytes that allocates none of them.
+@inline
+pub fn Vm.charge_pass(mut vm: Vm, len: u64) fails { Error } {
+    if len >= LONG_PASS { vm.charge(len / PASS_UNIT)? }
+}
+
+/// Charges a native's pass over `count` values.
+@inline
+pub fn Vm.charge_items(mut vm: Vm, count: u64) fails { Error } {
+    vm.charge_pass(count * 8)?
+}
+
+/// Charges a loop at its value `i`, once for each 1,024 values.
+@inline
+pub fn Vm.charge_step(mut vm: Vm, i: u64) fails { Error } {
+    if i % 1024 == 1023 { vm.charge_items(1024)? }
+}
+
+/// Charges the bytes an instruction wrote to the heap since `Heap.written` was `from`. Fuel that
+/// does not cover them ends the run at the next instruction.
+@inline
+pub fn Vm.charge_growth(mut vm: Vm, from: u64) {
+    vm.fuel = vm.fuel.saturating_sub(growth_cost(vm.heap.written().saturating_sub(from)))
+}
+
+/// The fuel of an instruction for the bytes it allocated.
+@inline
+pub fn growth_cost(bytes: u64) -> u64 {
+    if bytes < LONG_PASS { 0 } else { bytes / PASS_UNIT }
+}
+
+/// Enters a container that a native comparison or hash recurses into, and charges for it, so shared
+/// items that a comparison visits again and again use up the fuel. The bound is CPython's default
+/// recursion limit. A caller that enters leaves on every path, also on an error.
+pub fn Vm.enter_nested(mut vm: Vm) fails { Error } {
+    assert vm.nested <= MAX_NESTED
+    vm.charge(1)?
+    if vm.nested == MAX_NESTED {
+        fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded in comparison")
+    }
+    vm.nested += 1
+}
+
+pub fn Vm.leave_nested(mut vm: Vm) {
+    assert vm.nested > 0
+    vm.nested -= 1
 }
 
 @inline
@@ -295,13 +354,14 @@ priv fn Vm.switch_threads(mut vm: Vm) {
     vm.heap.set_flags(frame, vm.heap.flags(frame) & ~PARKED)
     vm.roots.frame = frame
     vm.roots.handled = vm.heap.at(load, 1)
-    if vm.heap.at(load, 3) == TRUE {
-        vm.depth = vm.heap.at(load, 2).as_small().to_u32()
-    } else {
-        vm.heap.set(frame, F_BACK, NONE)
-        vm.set_frame_int(frame, F_MODE, Mode.Discard.tag().to_u32())
-        vm.depth = 1
+    // The chain's own length, since a guest can write another depth into the record.
+    vm.depth = 1
+    let back = vm.heap.get(frame, F_BACK)
+    while back != NONE {
+        vm.depth += 1
+        back = vm.heap.get(back.as_ref(), F_BACK)
     }
+    assert vm.depth <= MAX_DEPTH
     vm.heap.put(load, 0, NONE)
     vm.heap.put(load, 1, NONE)
 }
@@ -420,7 +480,9 @@ pub fn Vm.step(mut vm: Vm) fails { Error } {
     let op: python.code.Op = python.code.op_at(vm.heap.byte(bytes, pc).to_u32())
     let arg: u32 = if op.has_arg() { python.code.read_arg(vm.heap.view(bytes), pc) } else { 0 }
     let next = pc + op.size()
+    let written = vm.heap.written()
     vm.exec(frame, c, op, arg, pc, next)?
+    vm.charge_growth(written)
     vm.retry_after_gc = false
 }
 
@@ -662,6 +724,8 @@ pub struct Roots {
     frame: u32 = 0
     builtins: u32 = 0
     modules: u32 = 0
+    /// The `_native` module, which only library modules import.
+    native: Value = NONE
     interned: u32 = 0
     /// The exception being raised while frames unwind, or None.
     exc: Value = NONE

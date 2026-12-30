@@ -1,0 +1,274 @@
+// Ports `before` and `after` of `Pass` in src/sdk/script.zig at 6818f0cd: the file calls of a
+// journaled script.
+//
+// The digest of a call covers its paths, its bytes and the working directory. The clock of the
+// call stays out, since a repeat reads another one. A reply is JSON, as the runtime writes every
+// observation, and a checkpoint of either library holds the same bytes.
+namespace sdk
+
+const OPERATIONS: [str; 28] = [
+    "scope", "seed", "read", "text", "append", "create", "replace", "edit", "all", "put", "overwrite", "upsert", "stat", "list",
+    "mkdir", "rename", "remove", "copy", "truncate", "glob", "mkdtemp", "chmod", "utimes", "symlink", "readlink", "lstat", "link",
+    "chown",
+]
+
+const FILE_STATUSES: [str; 4] = ["ok", "conflict", "no_match", "ambiguous"]
+const STATUS_VALUES: [files.Status; 4] = [.Ok, .Conflict, .NoMatch, .Ambiguous]
+
+/// The failures a call of the volume can record, by the names the journal holds.
+const FILE_ERRORS: [(str, files.Error); 17] = [
+    ("OutOfMemory", .OutOfMemory), ("Limit", .Limit), ("InvalidText", .InvalidText), ("InvalidRange", .InvalidRange), ("Storage", .Storage),
+    ("Denied", .Denied), ("InvalidPath", .InvalidPath), ("NotFound", .NotFound), ("Unsupported", .Unsupported), ("NotDirectory", .NotDirectory),
+    ("IsDirectory", .IsDirectory), ("NotEmpty", .NotEmpty), ("Exists", .Exists), ("Loop", .Loop), ("CrossDevice", .CrossDevice), ("Busy", .Busy),
+    ("Pending", .Pending),
+]
+
+/// The quoted digest that names a file call.
+fn call_digest(access: files.Access, r: files.Request) -> Vec<u8> {
+    let text: Vec<u8> = Vec.with_capacity(r.a.len() + r.b.len() + 256)
+    text.push_bytes("[{\"cwd\":")
+    sdk.json.push_text(mut text, access.cwd)
+    text.push_bytes(",\"read\":")
+    sdk.json.push_text(mut text, access.read)
+    text.push_bytes(",\"write\":")
+    sdk.json.push_text(mut text, access.write)
+    text.push_bytes(",\"anchor\":")
+    sdk.json.push_text(mut text, access.anchor)
+    text.push_bytes("},\"")
+    text.push_bytes(OPERATIONS[r.op.tag()])
+    text.push('"')
+    for part in [r.path, r.a, r.b] {
+        text.push(',')
+        sdk.json.push_text(mut text, part)
+    }
+    for n in [r.revision, r.start, r.end] {
+        text.push(',')
+        sdk.json.push_u64(mut text, n.to_u64())
+    }
+    text.push(',')
+    sdk.json.push_bool(mut text, r.whole)
+    for time in [r.atime, r.mtime] {
+        text.push(',')
+        sdk.json.push_i64(mut text, time)
+    }
+    text.push(']')
+    let out: Vec<u8> = ['"']
+    for b in files.digest(text) { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.push('"')
+    out
+}
+
+fn push_reply(reply: files.Reply, path: [u8], data: [u8], mut out: Vec<u8>) {
+    out.push_bytes("{\"status\":\"")
+    out.push_bytes(FILE_STATUSES[reply.status.code()])
+    out.push_bytes("\",\"data\":")
+    sdk.json.push_string(mut out, data)
+    out.push_bytes(",\"path\":")
+    sdk.json.push_text(mut out, path)
+    for field in [(",\"revision\":", reply.revision), (",\"start\":", reply.start), (",\"count\":", reply.count)] {
+        out.push_bytes(field.0)
+        sdk.json.push_u64(mut out, field.1.to_u64())
+    }
+    out.push_bytes(",\"whole\":")
+    sdk.json.push_bool(mut out, reply.whole)
+    let m = reply.meta
+    out.push_bytes(",\"meta\":{\"mode\":")
+    sdk.json.push_u64(mut out, m.mode.to_u64())
+    for field in [(",\"uid\":", m.uid), (",\"gid\":", m.gid), (",\"nlink\":", m.nlink)] {
+        out.push_bytes(field.0)
+        sdk.json.push_u64(mut out, field.1.to_u64())
+    }
+    for field in [(",\"atime\":", m.atime), (",\"mtime\":", m.mtime), (",\"ctime\":", m.ctime), (",\"birthtime\":", m.birthtime)] {
+        out.push_bytes(field.0)
+        sdk.json.push_i64(mut out, field.1)
+    }
+    out.push('}')
+    if reply.blob is .Some(name) {
+        out.push_bytes(",\"blob\":")
+        sdk.json.push_text(mut out, name)
+    }
+    out.push('}')
+}
+
+/// A reply as an observation. Bytes that are no text, such as a Git object, stand in base64 beside
+/// the reply, since JSON spells them as a list of numbers in three times the space.
+fn reply_text(reply: files.Reply, path: [u8], data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + data.len() / 3 + path.len() + 320)
+    if std.bytes.is_valid_utf8(data) {
+        push_reply(reply, path, data, mut out)
+        return out
+    }
+    out.push_bytes("[\"")
+    sdk.json.push_base64(mut out, data)
+    out.push_bytes("\",")
+    push_reply(reply, path, "", mut out)
+    out.push(']')
+    out
+}
+
+/// Reads either form. A checkpoint of an older release spells bytes as numbers.
+fn observed(text: [u8]) -> files.Replay fails { sdk.json.Refusal } {
+    let d = sdk.json.parse(text)
+    d.finish()?
+    if d.is_empty() { fail .Broken }
+    if d.kind(0) != .Array { return d.replay(0)? }
+    if d.count(0) != 2 { fail .Mismatch }
+    let first = d.first(0)
+    let out = d.replay(d.next(0, first))?
+    out.data = sdk.json.decode_base64(d.bytes(first)?) ?? { fail .Mismatch }
+    out
+}
+
+const REPLY_FIELDS: [str; 9] = ["status", "data", "path", "revision", "start", "count", "whole", "meta", "blob"]
+const META_FIELDS: [str; 8] = ["mode", "uid", "gid", "nlink", "atime", "mtime", "ctime", "birthtime"]
+
+fn sdk.json.Doc.replay(d: sdk.json.Doc, n: u32) -> files.Replay fails { sdk.json.Refusal } {
+    let f = d.fields(n, REPLY_FIELDS, false)?
+    let reply = files.Reply { data: .Replayed, path: .Replayed }
+    if f[3] != NONE { reply.revision = d.u32_of(f[3])? }
+    if f[4] != NONE { reply.start = d.u32_of(f[4])? }
+    if f[5] != NONE { reply.count = d.u32_of(f[5])? }
+    if f[0] != NONE { reply.status = STATUS_VALUES[d.choice(f[0], FILE_STATUSES)?.to_u64()] }
+    if f[6] != NONE { reply.whole = d.boolean(f[6])? }
+    if f[7] != NONE { reply.meta = d.meta(f[7])? }
+    if f[8] != NONE && !d.is_null(f[8]) {
+        let name = d.bytes(f[8])?
+        if name.len() != 20 { fail .Mismatch }
+        let blob: [u8; 20] = [0; 20]
+        for i in 0..20 { blob[i] = name[i] }
+        reply.blob = .Some(blob)
+    }
+    files.Replay { reply, data: if f[1] == NONE { [] } else { d.bytes(f[1])? }, path: if f[2] == NONE { [] } else { d.bytes(f[2])? } }
+}
+
+fn sdk.json.Doc.meta(d: sdk.json.Doc, n: u32) -> files.Meta fails { sdk.json.Refusal } {
+    let f = d.fields(n, META_FIELDS, false)?
+    let out = files.Meta {}
+    if f[0] != NONE { out.mode = d.u32_of(f[0])? }
+    if f[1] != NONE { out.uid = d.u32_of(f[1])? }
+    if f[2] != NONE { out.gid = d.u32_of(f[2])? }
+    if f[3] != NONE { out.nlink = d.u32_of(f[3])? }
+    if f[4] != NONE { out.atime = d.signed(f[4])? }
+    if f[5] != NONE { out.mtime = d.signed(f[5])? }
+    if f[6] != NONE { out.ctime = d.signed(f[6])? }
+    if f[7] != NONE { out.birthtime = d.signed(f[7])? }
+    out
+}
+
+fn sdk.json.Doc.signed(d: sdk.json.Doc, n: u32) -> i64 fails { sdk.json.Refusal } {
+    if d.kind(n) != .Integer { fail .Mismatch }
+    d.integer(n)
+}
+
+/// Answers a file call from the script's observations, or lets it run.
+fn Asking.before(a: Asking, access: files.Access, r: files.Request) -> Option<files.Replay> fails { files.Error } {
+    if a.stopped() { fail .Busy }
+    let digest = call_digest(access, r)
+    let asked = a.pass.with_mutex { mut p =>
+        p.file = digest.clone()
+        try p.request(a.bridge, .File, "script.fs", digest)
+    }
+    let answer = match asked {
+        .Ok(found) => found,
+        .Err(e) => { fail a.refuse(e) },
+    }
+    let .Some(reply) = answer else { return .None }
+    if reply.failed {
+        for known in FILE_ERRORS { if reply.value == quoted(known.0) { fail known.1 } }
+        fail a.refuse(.Diverged)
+    }
+    match try observed(reply.value) {
+        .Ok(replay) => .Some(replay),
+        .Err(_) => { fail a.refuse(.Diverged) },
+    }
+}
+
+fn quoted_error(e: files.Error) -> Vec<u8> {
+    for known in FILE_ERRORS { if known.1 == e { return quoted(known.0) } }
+    assert false
+    []
+}
+
+fn quoted(name: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = ['"']
+    out.push_bytes(name)
+    out.push('"')
+    out
+}
+
+/// Ends the pass for `e`. The script reads a busy file until the shell stops.
+fn Asking.refuse(a: Asking, e: Error) -> files.Error {
+    a.pass.with_mutex { mut p => p.stop(.Some(e)) }
+    .Busy
+}
+
+/// Records what a file call returned.
+fn Asking.after(a: Asking, volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } {
+    let kept: ScriptReply = match result {
+        // A redirected read replies with the spans of its pages.
+        .Ok(reply) if reply.data is .Runs => {
+            let spans: Vec<u8> = []
+            volume.append_data(reply, mut spans)
+            ScriptReply { value: reply_text(reply, volume.path(reply), spans) }
+        },
+        .Ok(reply) => ScriptReply { value: reply_text(reply, volume.path(reply), volume.data(reply)) },
+        // An offline mount cannot become a recorded missing file or a successful fallback.
+        .Err(.Storage) => { return a.pass.with_mutex { mut p => p.stop(.Some(.Storage)) } },
+        .Err(.OutOfMemory) => { return a.pass.with_mutex { mut p => p.stop(.Some(.OutOfMemory)) } },
+        // An unloaded file of a lazy mount waits on a load, as a read in JavaScript does. The pass
+        // stops before the observation, and the next pass repeats the operation.
+        .Err(.Pending) => { return a.await_load() },
+        .Err(e) => ScriptReply { value: quoted_error(e), failed: true },
+    }
+    let done = a.pass.with_mutex { mut p => try p.record(a.bridge, kept) }
+    if done is .Err(e) { fail a.refuse(e) }
+}
+
+fn Asking.await_load(a: Asking) {
+    a.pass.with_mutex { mut p =>
+        let input = p.file.clone()
+        match try p.request(a.bridge, .Load, "fs.load", input) {
+            .Ok(early) => p.stop(if early.is_none() { .None } else { .Some(.Diverged) }),
+            .Err(e) => p.stop(.Some(e)),
+        }
+    }
+}
+
+fn ScriptPass.record(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, reply: ScriptReply) fails { Error } {
+    let input = p.file.clone()
+    p.seen.add(effect_key(.File, "script.fs", input), ScriptReply { value: reply.value.clone(), failed: reply.failed })?
+    tape.with_mutex { mut b =>
+        if b.records {
+            let value: Vec<u8> = b"{\"value\":".to_vec()
+            sdk.json.push_text(mut value, reply.value)
+            value.push_bytes(if reply.failed { ",\"failed\":true}" } else { ",\"failed\":false}" })
+            b.tape.keep(Answered { call: Call { id: 0, tool: b"script.fs".to_vec(), input: input.clone() }, value: move value, sync: true })
+        }
+    }
+}
+
+/// Surrounds each file call of a journaled script, whose volume is `traced`. The other calls reach the
+/// runtime's backends.
+layer Journaled(a: view Asking): files.Host needs { files.Host } {
+    fn mounts() -> bool { files.Host.mounts() }
+    fn before(access: files.Access, request: files.Request) -> Option<files.Replay> fails { files.Error } { a.before(access, request)? }
+    fn after(volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } { a.after(volume, result)? }
+
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { files.Error } { files.Host.read(id, path, mut out)? }
+    fn list(id: u32, path: [u8], mut entries: files.Entries) fails { files.Error } { files.Host.list(id, path, mut entries)? }
+    fn stat(id: u32, path: [u8]) -> files.Stat fails { files.Error } { files.Host.stat(id, path)? }
+    fn write(id: u32, path: [u8], data: [u8]) fails { files.Error } { files.Host.write(id, path, data)? }
+    fn mkdir(id: u32, path: [u8]) fails { files.Error } { files.Host.mkdir(id, path)? }
+    fn remove(id: u32, path: [u8]) fails { files.Error } { files.Host.remove(id, path)? }
+    fn rename(id: u32, path: [u8], target: [u8]) fails { files.Error } { files.Host.rename(id, path, target)? }
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { files.Error } { files.Host.symlink(id, target, path)? }
+    fn chmod(id: u32, path: [u8], mode: u32) fails { files.Error } { files.Host.chmod(id, path, mode)? }
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { files.Error } { files.Host.utimes(id, path, atime, mtime)? }
+    fn version(id: u32, mut out: Vec<u8>) fails { files.Error } { files.Host.version(id, mut out)? }
+    fn prepare(id: u32) fails { files.Error } { files.Host.prepare(id)? }
+    fn clock(id: u32, now: i64) { files.Host.clock(id, now) }
+    fn operation(id: u32, operation: [u8]) { files.Host.operation(id, operation) }
+    fn attempt(id: u32, pending: bool) { files.Host.attempt(id, pending) }
+    fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } { files.Host.commit(id, mut upper, request)? }
+    fn replace(id: u32, mut upper: files.Volume, note: [u8; 32]) fails { files.Error } { files.Host.replace(id, mut upper, note)? }
+}

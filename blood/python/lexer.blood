@@ -292,26 +292,17 @@ priv fn Lexer.is_prefix(a: python.Arena, word: python.Text) -> bool {
 // Scan a string literal from its prefix at `start` to its closing quotes.
 priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fails { python.Error } {
     let prefix = l.src.sub(start, l.pos)
-    let raw = false
-    let kind: u8 = 0
+    let quote = a.byte(l.src, l.pos)
+    let s = Quoting { quote, triple: l.peek_byte(a, 1) == quote && l.peek_byte(a, 2) == quote, raw: false, kind: 0 }
     for i in 0..prefix.n {
-        let c = a.byte(prefix, i)
-        match python.ascii_lower(c) {
-            'r' => {
-                raw = true
-            },
-            'f' | 't' => {
-                kind = python.ascii_lower(c)
-            },
-            _ => {},
-        }
+        let c = python.ascii_lower(a.byte(prefix, i))
+        if c == 'r' { s.raw = true }
+        if c == 'f' || c == 't' { s.kind = c }
     }
-    let q = a.byte(l.src, l.pos)
-    let triple = l.peek_byte(a, 1) == q && l.peek_byte(a, 2) == q
     let line = l.line
     let col = l.col_of(start)
-    l.pos += if triple { 3 } else { 1 }
-    l.string_body(mut a, q, triple, raw, kind)?
+    l.pos += if s.triple { 3 } else { 1 }
+    l.string_body(mut a, s)?
     // A string that spans lines starts where its prefix does, as CPython's token does.
     let t = l.token(.String, start)
     t.line = line
@@ -333,117 +324,131 @@ priv fn Lexer.next_line(mut l: Lexer, a: python.Arena) {
     l.line_start = l.pos
 }
 
-/// Passes a string nested in a replacement field of a string of the given `kind`, which opened
-/// with `q`, three times when `triple`.
-priv fn Lexer.field_string(
-    mut l: Lexer, mut a: python.Arena, q: u8, triple: bool, kind: u8,
-) fails { python.Error } {
-    let c = a.byte(l.src, l.pos)
-    let inner_triple = l.peek_byte(a, 1) == c && l.peek_byte(a, 2) == c
-    l.pos += if inner_triple { 3 } else { 1 }
-    match try l.string_body(mut a, c, inner_triple, false, 0) {
-        .Ok(_) => {},
-        .Err(e) => {
-            // An unterminated string that opens with the outer quotes means the field lacks
-            // its `}`, as CPython's tokenizer reports.
-            if c == q && inner_triple == triple && std.bytes.starts_with(a.view(l.message), b"unterminated") {
-                l.message = a.text(if kind == 't' { b"t-string: expecting '}'" } else { b"f-string: expecting '}'" })
-            }
-            fail e
+/// The string that the lexer scans: its quote, whether three close it, whether its prefix has an `r`,
+/// and the `f` or `t` of a formatted string, or 0.
+@derive(Copy)
+priv struct Quoting {
+    quote: u8
+    triple: bool
+    raw: bool
+    kind: u8
+}
+
+/// The replacement fields open in a formatted string.
+@derive(Copy)
+priv struct Fields {
+    depth: u32
+    /// Brackets open in the outermost field's expression, and whether its spec began.
+    brackets: u32
+    spec: bool
+}
+
+/// Passes one byte of a formatted string, which is no doubled brace.
+priv fn Fields.pass(mut f: Fields, c: u8) {
+    if c == '{' {
+        f.depth += 1
+        return
+    }
+    if f.depth == 0 { return }
+    match c {
+        '}' => {
+            f.depth -= 1
+            if f.depth == 0 { f = Fields { depth: 0, brackets: 0, spec: false } }
         },
+        '(' | '[' => f.brackets += 1,
+        ')' | ']' => f.brackets = f.brackets.saturating_sub(1),
+        ':' => if f.depth == 1 && f.brackets == 0 { f.spec = true },
+        _ => {},
     }
 }
 
-/// Scans a string body to its closing quotes. `kind` is the `f` or `t` of a formatted
-/// string, or 0.
-priv fn Lexer.string_body(
-    mut l: Lexer, mut a: python.Arena, q: u8, triple: bool, raw: bool, kind: u8,
-) fails { python.Error } {
-    let fmt = kind != 0
-    let braces: u32 = 0
-    // Brackets open in the outermost field's expression, and whether its spec began.
-    let brackets: u32 = 0
-    let spec = false
-    loop {
-        if l.pos >= l.src.n {
-            fail l.fail_(
-                mut a,
-                if triple { b"unterminated triple-quoted string literal"[..] } else { b"unterminated string literal"[..] },
-            )
-        }
+/// Passes a string nested in a replacement field of the string `outer`.
+priv fn Lexer.field_string(mut l: Lexer, mut a: python.Arena, outer: Quoting) fails { python.Error } {
+    let quote = a.byte(l.src, l.pos)
+    let triple = l.peek_byte(a, 1) == quote && l.peek_byte(a, 2) == quote
+    l.pos += if triple { 3 } else { 1 }
+    let .Err(e) = try l.string_body(mut a, Quoting { quote, triple, raw: false, kind: 0 }) else { return }
+    // An unterminated string that opens with the outer quotes means the field lacks its `}`, as
+    // CPython's tokenizer reports.
+    let closes = quote == outer.quote && triple == outer.triple
+    if closes && std.bytes.starts_with(a.view(l.message), b"unterminated") {
+        l.message = a.text(if outer.kind == 't' { b"t-string: expecting '}'" } else { b"f-string: expecting '}'" })
+    }
+    fail e
+}
+
+/// Passes what only the expression of a replacement field of `s` holds, when `c` starts it.
+priv fn Lexer.field_token(
+    mut l: Lexer, mut a: python.Arena, s: Quoting, c: u8, spec: bool,
+) -> bool fails { python.Error } {
+    if c == '"' || c == '\'' {
+        l.field_string(mut a, s)?
+        return true
+    }
+    if spec { return false }
+    if c == '#' {
+        // A comment runs to the end of the line (PEP 701). A single-quoted field continues on the
+        // next line, so a comment that reaches the end of the source leaves its brace open.
+        while l.pos < l.src.n && !l.at_newline(a) { l.pos += 1 }
+        if !s.triple && l.pos >= l.src.n { fail l.fail_(mut a, b"'{' was never closed") }
+        return true
+    }
+    let next = l.peek_byte(a, 1)
+    if c == '\\' && next != '\n' && next != '\r' {
+        // A backslash continues a line or fails, as in code.
+        fail l.fail_(mut a, b"unexpected character after line continuation character")
+    }
+    false
+}
+
+/// Passes the quotes that close `s` when the lexer is at them.
+priv fn Lexer.closing_quotes(mut l: Lexer, a: python.Arena, s: Quoting) -> bool {
+    if a.byte(l.src, l.pos) != s.quote { return false }
+    if s.triple && (l.peek_byte(a, 1) != s.quote || l.peek_byte(a, 2) != s.quote) { return false }
+    l.pos += if s.triple { 3 } else { 1 }
+    true
+}
+
+/// Passes a backslash of a formatted string with a brace after it, outside its fields.
+priv fn Lexer.backslash_brace(mut l: Lexer, a: python.Arena, raw: bool) -> bool {
+    let next = l.peek_byte(a, 1)
+    if !raw && next == 'N' && l.peek_byte(a, 2) == '{' {
+        // `\N{NAME}` names a character, so its brace opens no field.
+        while l.pos < l.src.n && a.byte(l.src, l.pos) != '}' && a.byte(l.src, l.pos) != '\n' { l.pos += 1 }
+        return true
+    }
+    // A backslash escapes no brace, which still opens a field.
+    if next != '{' && next != '}' { return false }
+    l.pos += 1
+    true
+}
+
+/// Scans a string body to its closing quotes.
+priv fn Lexer.string_body(mut l: Lexer, mut a: python.Arena, s: Quoting) fails { python.Error } {
+    let fields = Fields { depth: 0, brackets: 0, spec: false }
+    while l.pos < l.src.n {
         let c = a.byte(l.src, l.pos)
-        if braces > 0 && !spec && c == '#' {
-            // A comment in a field's expression runs to the end of the line (PEP 701).
-            // A single-quoted field continues on the next line, so a comment that reaches
-            // the end of the source leaves its brace open.
-            while l.pos < l.src.n && !l.at_newline(a) { l.pos += 1 }
-            if !triple && l.pos >= l.src.n { fail l.fail_(mut a, b"'{' was never closed") }
-            continue
+        if fields.depth > 0 {
+            if l.field_token(mut a, s, c, fields.spec)? { continue }
+        } else {
+            if l.closing_quotes(a, s) { return }
+            if c == '\\' && s.kind != 0 && l.backslash_brace(a, s.raw) { continue }
         }
-        if braces > 0 && (c == '"' || c == '\'') {
-            l.field_string(mut a, q, triple, kind)?
-            continue
-        }
-        if braces > 0 && !spec && c == '\\' && l.peek_byte(a, 1) != '\n' && l.peek_byte(a, 1) != '\r' {
-            // A backslash in a field's expression continues a line or fails, as in code.
-            fail l.fail_(mut a, b"unexpected character after line continuation character")
-        }
-        if c == q && braces == 0 {
-            if !triple {
-                l.pos += 1
-                return
-            }
-            if l.peek_byte(a, 1) == q && l.peek_byte(a, 2) == q {
-                l.pos += 3
-                return
-            }
-        }
-        if fmt && !raw && braces == 0 && c == '\\' && l.peek_byte(a, 1) == 'N' && l.peek_byte(a, 2) == '{' {
-            // `\N{NAME}` names a character, so its brace opens no field.
-            while l.pos < l.src.n && a.byte(l.src, l.pos) != '}' && a.byte(l.src, l.pos) != '\n' {
-                l.pos += 1
-            }
-            continue
-        }
-        let brace = l.peek_byte(a, 1) == '{' || l.peek_byte(a, 1) == '}'
-        if c == '\\' && fmt && braces == 0 && brace {
-            // A backslash escapes no brace of an f-string, which still opens a field.
-            l.pos += 1
-            continue
-        }
-        if c == '\\' && (!raw || l.pos + 1 < l.src.n) {
+        if c == '\\' && (!s.raw || l.pos + 1 < l.src.n) {
             l.pos += 1
             if l.pos < l.src.n && l.at_newline(a) { l.next_line(a) } else { l.pos += 1 }
-            continue
-        }
-        if c == '\n' || c == '\r' {
-            if !triple && braces == 0 { fail l.fail_(mut a, b"unterminated string literal") }
+        } else if c == '\n' || c == '\r' {
+            if !s.triple && fields.depth == 0 { break }
             l.next_line(a)
-            continue
+        } else if c == '{' && s.kind != 0 && fields.depth == 0 && l.peek_byte(a, 1) == '{' {
+            l.pos += 2
+        } else {
+            if s.kind != 0 { fields.pass(c) }
+            l.pos += 1
         }
-        if fmt {
-            if c == '{' {
-                if braces == 0 && l.peek_byte(a, 1) == '{' {
-                    l.pos += 2
-                    continue
-                }
-                braces += 1
-            } else if c == '}' && braces > 0 {
-                braces -= 1
-                if braces == 0 {
-                    brackets = 0
-                    spec = false
-                }
-            } else if braces > 0 && (c == '(' || c == '[') {
-                brackets += 1
-            } else if braces > 0 && (c == ')' || c == ']') {
-                brackets = brackets.saturating_sub(1)
-            } else if braces == 1 && brackets == 0 && c == ':' {
-                spec = true
-            }
-        }
-        l.pos += 1
     }
+    let what = if s.triple { b"unterminated triple-quoted string literal"[..] } else { b"unterminated string literal"[..] }
+    fail l.fail_(mut a, what)
 }
 
 priv fn Lexer.number(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Error } {

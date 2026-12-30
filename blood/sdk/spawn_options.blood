@@ -117,6 +117,28 @@ pub fn parse_spawn(source: [u8]) -> SpawnOptions fails { Error } {
     SpawnOptions { cell: move out }
 }
 
+/// The options of `zembed_runtime_sh_inspect` and `zembed_runtime_py`, which read alike.
+pub struct ScriptOptions { argv: Vec<Vec<u8>> = [], exec: bool = false, host_commands: Vec<Vec<u8>> = [], stdin: Vec<u8> = [] }
+
+/// Reads `{"argv":[string],"exec":bool,"hostCommands":[string],"stdin":string}`. Each field is
+/// optional, and others change nothing.
+pub fn parse_script(source: [u8]) -> ScriptOptions fails { Error } {
+    if source.is_empty() { return ScriptOptions {} }
+    let d = sdk.json.parse(source)
+    d.script_options() catch { _ => { fail .InvalidJson } }
+}
+
+fn sdk.json.Doc.script_options(d: sdk.json.Doc) -> ScriptOptions fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["argv", "exec", "hostCommands", "stdin"], true)?
+    let out = ScriptOptions {}
+    if f[0] != NONE { out.argv = d.names(f[0])? }
+    if f[1] != NONE { out.exec = d.boolean(f[1])? }
+    if f[2] != NONE { out.host_commands = d.names(f[2])? }
+    if f[3] != NONE { out.stdin = d.bytes(f[3])? }
+    d.finish()?
+    out
+}
+
 /// The text of a member that is not `null`, as the host wrote it.
 fn raw_member(source: [u8], key: [u8]) -> Option<[u8]> from { source } {
     let found = sdk.json.member(source, key)?

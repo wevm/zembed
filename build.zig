@@ -535,9 +535,33 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) });
     abi_host.root_module.linkLibrary(core_lib);
-    b.step("test-abi", "Drive the core's C ABI as a host whose answers land early").dependOn(
-        &b.addRunArtifact(abi_host).step,
-    );
+    const test_abi = b.step("test-abi", "Drive the core's C ABI as an SDK in another language does");
+    test_abi.dependOn(&b.addRunArtifact(abi_host).step);
+    // The core as a shared object under a host program that is smaller than its realm image's
+    // offset, so a realm mapped from the program's file would fault.
+    const shared_core = b.addLibrary(.{
+        .name = "zembedshared",
+        .linkage = .dynamic,
+        .use_llvm = true,
+        .use_lld = true,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sdk/shared_core.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    shared_core.root_module.linkLibrary(core_lib);
+    const shared_host = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/shared.zig"),
+        .target = target,
+        .optimize = .small,
+        .strip = true,
+        .link_libc = true,
+    }) });
+    shared_host.root_module.linkLibrary(shared_core);
+    const run_shared = b.addRunArtifact(shared_host);
+    if (target.result.os.tag == .linux) test_abi.dependOn(&run_shared.step);
 
     // The C API bridge end to end through the native core's C ABI: a core library with the
     // test extension of tests/python/capi/ext, against the cases CPython 3.15 recorded. The
@@ -1011,11 +1035,11 @@ pub fn build(b: *std.Build) void {
         corpora.dependOn(&shell_corpus.step);
     }
 
-    // Python's fuzz targets (tests/python/fuzz.zig), the compiler and the machine, on the same
-    // plan as the shell's: test-corpora runs both corpora, and -Dpython-fuzz=NAME builds one
-    // target for zig build fuzz-python --fuzz=N.
+    // Python's fuzz targets (tests/python/fuzz.zig), the compiler, the machine and the LZMA decoder,
+    // on the same plan as the shell's: test-corpora runs every corpus, and -Dpython-fuzz=NAME
+    // builds one target for zig build fuzz-python --fuzz=N.
     {
-        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile or run");
+        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile, run or lzma");
         const python_fuzz = b.addTest(.{
             .name = "python-fuzz",
             .root_module = b.createModule(.{
@@ -1808,11 +1832,15 @@ fn cellWasm(
     cell_wasm.entry = .disabled;
     cell_wasm.rdynamic = true;
     cell_wasm.wasi_exec_model = .reactor;
-    // Hoist repeated constants into locals before the final function ordering.
+    // Flat code lays out its blocks again, which saves 5,800 bytes. Hoist repeated constants
+    // into locals before the final function ordering.
     const run = b.addSystemCommand(&.{
-        wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
-        "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--const-hoisting",        "--reorder-functions",
+        wasm_opt,                            "--flatten",                "--rereloop",
+        "-Oz",                               "--converge",               "--strip-debug",
+        "--strip-producers",                 "--enable-bulk-memory-opt", "--enable-call-indirect-overlong",
+        "--enable-extended-const",           "--enable-multivalue",      "--enable-mutable-globals",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",        "--const-hoisting",
+        "--reorder-functions",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");
@@ -2154,14 +2182,20 @@ fn coreWasm(
     // KiB unused and hoist repeated constants before the final function ordering.
     // A function with one caller inlines only below 400 nodes, so a Wasm engine optimizes
     // the hot paths of a dispatch loop without compiling every cold path inside it.
-    const run = b.addSystemCommand(&.{
-        wasm_opt,                            "-Oz",                 "-ocimfs",                         "400",
-        "--converge",                        "--strip-debug",       "--strip-producers",               "--enable-simd",
-        "--enable-bulk-memory",              "--enable-sign-ext",   "--enable-mutable-globals",        "--enable-extended-const",
-        "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-call-indirect-overlong", "--const-hoisting",
-        "--reorder-functions",               "--reorder-locals",    "--low-memory-unused",
+    // Flat code lays out its blocks again, which saves 3,700 bytes. Binaryen cannot flatten
+    // the exception handlers of the C extensions.
+    const exceptions = with_python and extensions != null;
+    const run = b.addSystemCommand(&.{wasm_opt});
+    if (!exceptions) run.addArgs(&.{ "--flatten", "--rereloop" });
+    run.addArgs(&.{
+        "-Oz",                      "-ocimfs",                         "400",
+        "--converge",               "--strip-debug",                   "--strip-producers",
+        "--enable-simd",            "--enable-bulk-memory",            "--enable-sign-ext",
+        "--enable-mutable-globals", "--enable-extended-const",         "--enable-nontrapping-float-to-int",
+        "--enable-multivalue",      "--enable-call-indirect-overlong", "--const-hoisting",
+        "--reorder-functions",      "--reorder-locals",                "--low-memory-unused",
     });
-    if (with_python and extensions != null) run.addArg("--enable-exception-handling");
+    if (exceptions) run.addArg("--enable-exception-handling");
     run.addArtifactArg(core_wasm);
     run.addArg("-o");
     const file = b.fmt("{s}.wasm", .{name});

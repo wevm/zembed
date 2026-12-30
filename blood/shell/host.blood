@@ -7,9 +7,8 @@
 // so no run holds it between slices.
 namespace shell
 
-/// Whether the runtime offers the `sh` tool. It becomes true in the change that connects
-/// blood/sdk to `Running`, since the runtime would accept the tool and run nothing before that.
-pub const AVAILABLE: bool = false
+/// Whether the runtime offers the `sh` tool.
+pub const AVAILABLE: bool = true
 
 pub struct Invocation {
     argv: Vec<Vec<u8>>
@@ -46,6 +45,8 @@ pub struct Call {
     /// The fuel and memory a nested interpreter may take. `Answer.fuel` returns what is left.
     fuel: u64
     memory: u32
+    /// The memory the shell has free for it.
+    room: u64
 }
 
 /// The host's reply to a command.
@@ -72,6 +73,7 @@ pub fn Running.create(move invocation: Invocation) -> Running needs { Host } fai
     let on_volume = i.files
     let p = Process.new(Config {
         argv: i.argv, name: b"sh".to_vec(), stdin: i.stdin, env: i.env, cwd: i.cwd, read: i.read, write: i.write, hidden: i.hidden
+        anchor: b"/work".to_vec()
         fuel: i.fuel, memory: i.memory, host: true
     })
     Running { p, files: on_volume }
@@ -88,7 +90,7 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64
     match r.p.asks() {
         .None => .Sliced
         .Some(c) => .Command(Call {
-            argv: c.argv.clone(), cwd: c.cwd.clone(), stdin: c.stdin.clone(), env: c.env.clone(), fuel, memory: std.num.min(c.memory, 0xffffffff).to_u32()
+            argv: c.argv.clone(), cwd: c.cwd.clone(), stdin: c.stdin.clone(), env: c.env.clone(), fuel, memory: std.num.min(c.memory, 0xffffffff).to_u32(), room: c.room
         })
     }
 }
@@ -120,17 +122,20 @@ pub fn python_command(argv: Vec<Vec<u8>>) -> bool {
     flag == b"-" || !flag.is_empty() && flag[0] != '-'
 }
 
+/// The steps left of the slice that `advance` ran, for a caller that answers a command at once.
+pub fn Running.steps_left(r: Running) -> u64 { r.p.sh.k.steps ?? 0 }
+
 /// What a `curl` command asks for.
 pub enum Curl {
-    /// Another command, or options the runtime does not serve.
-    Other
+    /// The first argument the runtime does not serve.
+    Unsupported(Vec<u8>)
     /// `quiet` without `-S` also hides the message of a failure.
     Get { url: Vec<u8>, quiet: bool, show_error: bool, fail_on_error: bool, output: Option<Vec<u8>> }
 }
 
 /// Reads one GET of one URL. `-L` changes nothing, since the network tool follows redirects.
 pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl {
-    if argv.is_empty() || argv[0][..] != b"curl" { return .Other }
+    assert !argv.is_empty()
     let url: Vec<u8> = []
     let output: Option<Vec<u8>> = .None
     let on: [bool; 3] = [false, false, false]
@@ -139,26 +144,26 @@ pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl {
         let arg = argv[i][..]
         i += 1
         if arg.len() < 2 || arg[0] != '-' {
-            if arg.is_empty() || !url.is_empty() { return .Other }
+            if arg.is_empty() || !url.is_empty() { return .Unsupported(arg.to_vec()) }
             url = arg.to_vec()
             continue
         }
         let flags: Vec<u8> = match curl_long(arg) { .Some(c) => [c], .None => arg[1..].to_vec() }
         let long = arg[1] == '-'
-        if long && flags.len() > 1 { return .Other }
+        if long && flags.len() > 1 { return .Unsupported(arg.to_vec()) }
         for k in 0..flags.len() {
             let c = flags[k]
             if index_of("sSf", c) is .Some(at) { on[at] = true; continue }
             if c == 'L' { continue }
-            if c != 'o' && !(long && c == 'u') { return .Other }
+            if c != 'o' && !(long && c == 'u') { return .Unsupported(arg.to_vec()) }
             let value: Vec<u8> = flags[k + 1..].to_vec()
             if value.is_empty() {
-                if i == argv.len() || long && argv[i].is_empty() { return .Other }
+                if i == argv.len() || long && argv[i].is_empty() { return .Unsupported(arg.to_vec()) }
                 value = argv[i].clone()
                 i += 1
             }
             if c == 'u' {
-                if !url.is_empty() { return .Other }
+                if !url.is_empty() { return .Unsupported(arg.to_vec()) }
                 url = value
             } else {
                 output = if value[..] == b"-" { .None } else { .Some(value) }
@@ -166,7 +171,7 @@ pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl {
             break
         }
     }
-    if url.is_empty() { return .Other }
+    if url.is_empty() { return .Unsupported(b"--url".to_vec()) }
     .Get { url, quiet: on[0], show_error: on[1], fail_on_error: on[2], output }
 }
 
@@ -184,8 +189,18 @@ pub struct InspectOptions {
     python: bool = false
 }
 
-/// The JSON report of each command `source` can run, without running any. src/shell/inspect.zig has
-/// yet to be ported, so this refuses every script.
+/// The JSON report of each command `source` can run, as a run of `invocation` would run it, without
+/// running any. It reads the volume and changes nothing on it.
 pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } {
-    fail .Limit
+    let i = invocation
+    let on_volume = i.files
+    i.argv = [b"-c".to_vec(), []]
+    let r = Running.create(i)?
+    if on_volume { r.p.sh.k.volume.push(std.mem.replace(mut tree, files.Volume.new())) }
+    let json: Vec<u8> = []
+    let failed: Option<Error> = .None
+    try { json = r.p.inspect(source, options)? } catch { e => failed = .Some(e) }
+    if r.p.sh.k.volume.try_pop() is .Some(v) { tree = v }
+    if failed is .Some(e) { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } }
+    json
 }

@@ -355,7 +355,7 @@ fn properties(d: sdk.json.Doc, n: u32) -> Vec<u32> {
         if last(d, object, d.key(m)) == m { out.push(m) }
         m = d.next(object, m)
     }
-    out.sort_by { x, y => d.key(x).cmp(d.key(y)) }
+    files.sort_by(mut out, |x, y| d.key(x).cmp(d.key(y)))
     out
 }
 

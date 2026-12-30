@@ -215,15 +215,15 @@ pub fn format_int(
     let prefix: Vec<u8> = []
     match spec.kind {
         'b' => {
-            write_base(mut vm, mut body, v, 2)
+            write_base(mut vm, mut body, v, 2)?
             prefix = b"0b"
         },
         'o' => {
-            write_base(mut vm, mut body, v, 8)
+            write_base(mut vm, mut body, v, 8)?
             prefix = b"0o"
         },
         'x' | 'X' => {
-            write_base(mut vm, mut body, v, 16)
+            write_base(mut vm, mut body, v, 16)?
             prefix = ['0', spec.kind]
             if spec.kind == 'X' { for i in 0..body.list.len() { body.list[i] = python.ascii_upper(body.list[i]) } }
         },
@@ -327,11 +327,13 @@ pub fn round_float(mut vm: python.Vm, x: f64, ndigits: i64) -> f64 fails { pytho
 }
 
 /// Parses `float(text)`. Returns none when it is malformed.
-pub fn parse_float(vm: python.Vm, text: [u8]) -> Option<f64> {
+pub fn parse_float(mut vm: python.Vm, text: [u8]) -> Option<f64> fails { python.Error } {
+    // Rounding a long text reads its digits more than once.
+    vm.charge_pass(text.len() * 8)?
     let s = python.trim(text, WHITESPACE)
     let negative = s.len() > 0 && s[0] == '-'
     if negative || s.len() > 0 && s[0] == '+' { s = s[1..] }
-    let x = parse_unsigned(s)?
+    let .Some(x) = parse_unsigned(s) else { return .None }
     .Some(if negative { -x } else { x })
 }
 

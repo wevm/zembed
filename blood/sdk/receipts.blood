@@ -75,13 +75,13 @@ pub fn Runtime.net_action(rt: Runtime, action: [u8], input: [u8], mut out: Vec<u
     if done is .Err(e) { fail file_error(e) }
 }
 
-fn Core.claim_hop(mut c: Core, e: sdk.journal.Effect) -> sdk.journal.Claim needs { Host } { sdk.journal.claim(mut c.stored[0], c.tree, e) }
+fn Core.claim_hop(mut c: Core, e: sdk.journal.Effect) -> sdk.journal.Claim needs { Host } { sdk.journal.claim(mut c.stored[0], c.tree[0], e) }
 
 fn Core.finish_hop(mut c: Core, e: sdk.journal.Effect, reply: sdk.journal.Outcome) -> bool needs { Host } {
-    sdk.journal.finish(mut c.stored[0], c.tree, e, reply)
+    sdk.journal.finish(mut c.stored[0], c.tree[0], e, reply)
 }
 
-fn Core.settle_hop(mut c: Core, given: Settlement) needs { Host } fails { files.Error } { sdk.journal.reconcile(mut c.stored[0], c.tree, given.id, given.reply)? }
+fn Core.settle_hop(mut c: Core, given: Settlement) needs { Host } fails { files.Error } { sdk.journal.reconcile(mut c.stored[0], c.tree[0], given.id, given.reply)? }
 
 struct Settlement { id: Vec<u8>, reply: Option<sdk.journal.Outcome> }
 

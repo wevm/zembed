@@ -2,13 +2,12 @@
 
 `dumps` writes no back-references, so its bytes can differ from CPython's where CPython shares
 a repeated object, and `loads` reads both. A code object is written in this interpreter's own
-layout, as type `c` with an HMAC-SHA256 tag under a key drawn when the module loads, and
-`loads` accepts only code whose tag matches. So code round-trips within one run, and bytes
-from elsewhere cannot forge bytecode. A host that supplies no entropy leaves the key zero."""
+layout, as type `c`. `_native.code_parts` adds an HMAC-SHA256 tag under a key the machine
+keeps, and `_native.code_make` accepts only parts whose tag matches. So code round-trips
+within one run, and bytes from elsewhere cannot forge bytecode. A host that supplies no
+entropy leaves code without a tag, and `loads` refuses it."""
 
 import _native
-# The tag's hash loads with the module, as CPython's C marshal needs no import to sign code.
-import _sha2
 
 version = 5
 
@@ -25,15 +24,6 @@ def _w_size(out, n):
     if n > 0x7FFFFFFF:
         raise ValueError("unmarshallable object")
     _w_long(out, n)
-
-
-def _tag(payload):
-    inner = _sha2.sha256(bytes(b ^ 0x36 for b in _KEY) + payload).digest()
-    return _sha2.sha256(bytes(b ^ 0x5C for b in _KEY) + inner).digest()
-
-
-# Without the host's entropy, the key is zero, as the machine's other unseeded state is.
-_KEY = _native.urandom(64) or bytes(64)
 
 
 def _dump(out, v, ver, depth, allow_code=True):
@@ -127,14 +117,14 @@ def _dump(out, v, ver, depth, allow_code=True):
         out += b":"
         for x in (v.start, v.stop, v.step):
             _dump(out, x, ver, depth + 1, allow_code)
-    elif t is type(_tag.__code__):
+    elif t is type(_w_size.__code__):
         if not allow_code:
             raise ValueError("marshalling code objects is disallowed")
         payload = bytearray()
         _dump(payload, _native.code_parts(v), ver, depth + 1, allow_code)
         out += b"c"
         _w_size(out, len(payload))
-        out += _tag(bytes(payload)) + payload
+        out += payload
     else:
         # Any other object with a buffer is written as bytes, as CPython's `w_object`.
         try:
@@ -326,12 +316,8 @@ def _load_scalar(r, stack):
     if c == "c":
         if not r.allow_code:
             raise ValueError("unmarshalling code objects is disallowed")
-        n = r.size()
-        tag = bytes(r.take(32))
-        payload = bytes(r.take(n))
-        if tag != _tag(payload):
-            raise ValueError("bad marshal data (code from another process)")
-        inner = _Reader(payload)
+        inner = _Reader(bytes(r.take(r.size())))
+        inner.allow_code = r.allow_code
         return keep(_native.code_make(_load(inner)))
     raise ValueError("bad marshal data (unknown type code)")
 

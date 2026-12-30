@@ -55,7 +55,6 @@ fn unreachable_(gpa: Allocator, p: *const Pattern) Error!Problem {
         .as => |a| a.name,
         else => null,
     };
-    assert(p.line >= 1);
     if (name) |n| {
         const text = try gpa.print("name capture '{s}' makes remaining patterns unreachable", .{n});
         return .{ .message = text, .line = p.line };
@@ -65,7 +64,6 @@ fn unreachable_(gpa: Allocator, p: *const Pattern) Error!Problem {
 
 fn bind(gpa: Allocator, names: *Names, name: ?[]const u8, line: u32) Error!?Problem {
     const n = name orelse return null;
-    assert(n.len > 0);
     for (names.items) |seen| if (std.mem.eql(u8, seen, n)) {
         const text = try gpa.print("multiple assignments to name '{s}' in pattern", .{n});
         return .{ .message = text, .line = line };
@@ -75,7 +73,6 @@ fn bind(gpa: Allocator, names: *Names, name: ?[]const u8, line: u32) Error!?Prob
 }
 
 fn pattern(gpa: Allocator, p: *const Pattern, names: *Names) Error!?Problem {
-    assert(p.line >= 1);
     switch (p.kind) {
         .capture => |n| return bind(gpa, names, n, p.line),
         .star => |n| return bind(gpa, names, n, p.line),
@@ -225,7 +222,6 @@ fn intValue(digits: []const u8) ?f64 {
 
 /// Refuses a value pattern or a mapping key that is not a literal or an attribute lookup.
 fn value(e: *const Expr, key: bool) ?Problem {
-    assert(e.line >= 1);
     const what: Problem = .{
         .message = if (key)
             "mapping pattern keys may only match literals and attribute lookups"

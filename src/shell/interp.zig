@@ -466,6 +466,9 @@ pub const HostCall = struct {
     memory: u32,
     /// Set by a host whose command leaves its standard input to the next reader.
     unread: *bool,
+    /// The run may wait for the answer. A shell inside a tool, such as awk's `system`, may not,
+    /// since the tool keeps no frames.
+    waits: bool,
 };
 
 const Program = struct {
@@ -1668,7 +1671,7 @@ pub const Shell = struct {
             },
             .indexed => |l| blk: {
                 var at: i64 = if (key) |k| try sh.subscriptIndex(a, k) else 0;
-                if (at < 0 and l.items.len > 0) at += l.items[l.items.len - 1].key + 1;
+                if (at < 0) at +%= vars.after(l.items);
                 const slot = vars.elementSlot(l.items, at);
                 break :blk if (slot.found) l.items[slot.at].value else null;
             },
@@ -2133,11 +2136,7 @@ pub const Shell = struct {
         if (v.value == .assoc or v.attrs.assoc) return sh.env.vars.setKey(v, key, value);
         var index = try sh.arith(sh.alloc(), key);
         if (index < 0) {
-            const top: i64 = if (v.value == .indexed and v.value.indexed.items.len > 0)
-                v.value.indexed.items[v.value.indexed.items.len - 1].key + 1
-            else
-                0;
-            index += top;
+            if (v.value == .indexed) index +%= vars.after(v.value.indexed.items);
             if (index < 0) {
                 sh.report("{s}[{s}]: bad array subscript", .{ name, key });
                 return error.Expansion;
@@ -2339,6 +2338,8 @@ pub const Shell = struct {
             },
             .list => {},
             .pipeline => |*p| {
+                // A last command that an error or `break` left early still reads from the input.
+                if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
                 // The input can be a stage's pipe, which `dropStages` frees.
                 if (p.out) |o| sh.freeOut(o);
                 if (p.input) |i| sh.freeIn(i);
@@ -3424,6 +3425,8 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         var access = sh.access;
         access.cwd = sh.env.phys orelse sh.env.cwd;
+        var host = sh.host;
+        if (host) |*h| h.waiting = null;
         const r = try process(sh.gpa, .{
             .argv = &.{ "-c", cmd },
             .name = "sh",
@@ -3435,7 +3438,7 @@ pub const Shell = struct {
             .hidden = sh.hidden,
             .fuel = sh.fuel.*,
             .memory = sh.memory / 2,
-            .host = sh.host,
+            .host = host,
         });
         // The nested shell spent the caller's fuel, so the caller keeps only what it left.
         assert(r.fuel_left <= sh.fuel.*);
@@ -3863,7 +3866,6 @@ pub const Shell = struct {
         if (p.k == p.cmds.len) {
             p.ending = true;
             if (try sh.reapStages(p)) return;
-            if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
             sh.pipestatus.clearRetainingCapacity();
             try sh.pipestatus.appendSlice(sh.gpa, p.statuses.items);
             var status = p.statuses.items[p.statuses.items.len - 1];
@@ -4529,6 +4531,7 @@ pub const Shell = struct {
     fn sourcePath(sh: *Shell, a: Allocator, path: Bytes, borrow: bool) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        if (path.len == 0) return error.NotFound;
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
         if (std.mem.eql(u8, path, "/etc/passwd")) return etc_passwd;
@@ -4657,7 +4660,8 @@ pub const Shell = struct {
             sh.report("{s}: ambiguous redirect", .{r.target.raw});
             return error.Redirect;
         };
-        if (from >= max_fd or sh.env.fds[from] == null) {
+        // dup2(2) refuses a descriptor past the table, and bash names the source.
+        if (from >= max_fd or fd >= max_fd or sh.env.fds[from] == null) {
             sh.report("{s}: Bad file descriptor", .{digits});
             return error.Redirect;
         }
@@ -4708,7 +4712,7 @@ pub const Shell = struct {
     /// and its reads fail.
     fn openRead(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(op == .read or op == .read_write);
-        assert(fd < max_fd);
+        assert(sh.frames.items.len <= max_frames);
         const a = sh.alloc();
         if (op == .read and sh.isDir(a, path)) {
             const in = try sh.newIn(index, "");
@@ -5288,9 +5292,7 @@ pub const Shell = struct {
         const prior = if (!append and v.value == .assoc) try copyPairs(a, v) else &.{};
         if (!append) try sh.env.vars.clearArray(v);
         if (v.value == .scalar) try sh.env.vars.toIndexed(v);
-        var next: i64 = 0;
-        if (v.value == .indexed and v.value.indexed.items.len > 0)
-            next = v.value.indexed.items[v.value.indexed.items.len - 1].key + 1;
+        var next: i64 = if (v.value == .indexed) vars.after(v.value.indexed.items) else 0;
         const subscripted = for (values) |item| {
             if (item.key != null) break true;
         } else false;
@@ -5321,9 +5323,10 @@ pub const Shell = struct {
                 try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, joined));
                 continue;
             }
-            if (item.key) |key| next = try sh.arith(a, key);
-            const elements = v.value.indexed.items;
-            if (next < 0 and elements.len > 0) next += elements[elements.len - 1].key + 1;
+            if (item.key) |key| {
+                next = try sh.arith(a, key);
+                if (next < 0) next +%= vars.after(v.value.indexed.items);
+            }
             const old = if (item.append) try sh.current(
                 a,
                 name,
@@ -5334,7 +5337,7 @@ pub const Shell = struct {
             else
                 try std.mem.concat(a, u8, &.{ old, item.value });
             try sh.env.vars.setIndex(v, next, try sh.transform(v.attrs, joined));
-            next += 1;
+            next +%= 1;
         }
     }
 
@@ -5829,12 +5832,19 @@ pub const Shell = struct {
     }
 
     /// Runs a command named by a path: a script on the volume or a utility in a system directory.
+    /// `hash -p` records a path without a slash, which names a file here.
     /// `shown` is the name the command was given, which `reached` reports.
     fn runPath(sh: *Shell, index: u32, argv: []const Bytes, shown: Bytes) Error!void {
         assert(argv.len > 0);
-        assert(std.mem.findScalar(u8, argv[0], '/') != null);
+        assert(index < sh.frames.items.len);
         const a = sh.alloc();
         const name = argv[0];
+        // `hash -p ''` records an empty path, and no file has an empty name.
+        if (name.len == 0) {
+            sh.reached(.path, shown, argv);
+            sh.report(": No such file or directory", .{});
+            return sh.finish(127);
+        }
         if (sh.isDir(a, name)) {
             sh.reached(.path, shown, argv);
             sh.report("{s}: Is a directory", .{name});
@@ -5863,10 +5873,9 @@ pub const Shell = struct {
             copy[0] = base;
             sh.program = if (sh.bare) "" else name;
             sh.bare = false;
+            if (isShell(base)) return sh.nestedShell(name, argv[1..]);
             if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
-            if (builtins.findTool(base)) |tool| {
-                return sh.finish(try sh.checkToolWrite(base, try tool(sh, copy)));
-            }
+            if (builtins.findTool(base)) |tool| return sh.runTool(index, tool, copy);
             return sh.utility(index, copy);
         }
         sh.reached(.path, shown, argv);
@@ -5887,7 +5896,8 @@ pub const Shell = struct {
         sh.childEnded();
         const a = sh.alloc();
         const name = argv[0];
-        if (name.len == 0) {
+        // An empty name runs only by the path `hash -p` recorded for it.
+        if (name.len == 0 and try hash.search(sh, name) == null) {
             sh.reached(.missing, name, argv);
             sh.report(": command not found", .{});
             return sh.finish(127);
@@ -5937,13 +5947,7 @@ pub const Shell = struct {
             const runs = builtins.findRunner(name) != null or builtins.findTool(name) != null;
             if (runs or utils.stream(name)) sh.reached(.utility, name, argv);
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
-            if (builtins.findTool(name)) |tool| {
-                assert(sh.parking == null);
-                const mark: u32 = @intCast(sh.temp.end_index);
-                const status = try tool(sh, argv);
-                if (sh.park(index, mark)) return;
-                return sh.finish(try sh.checkToolWrite(name, status));
-            }
+            if (builtins.findTool(name)) |tool| return sh.runTool(index, tool, argv);
             if (utils.stream(name)) return sh.utility(index, argv);
         }
         if (try sh.callHost(index, argv)) {
@@ -5952,6 +5956,16 @@ pub const Shell = struct {
         }
         sh.reached(.missing, name, argv);
         return sh.notFound(name);
+    }
+
+    /// Runs a tool until it ends or parks on a full or empty pipe.
+    fn runTool(sh: *Shell, index: u32, tool: builtins.Tool, argv: []const Bytes) Error!void {
+        assert(argv.len > 0);
+        assert(sh.parking == null);
+        const mark: u32 = @intCast(sh.temp.end_index);
+        const status = try tool(sh, argv);
+        if (sh.park(index, mark)) return;
+        return sh.finish(try sh.checkToolWrite(argv[0], status));
     }
 
     /// Reports a command PATH did not find and ends it with status 127. bash's
@@ -5988,9 +6002,9 @@ pub const Shell = struct {
     /// Every executable file PATH holds for `name`, in order, as bash's user_command_matches
     /// lists them for `type -a`.
     pub fn lookPaths(sh: *Shell, a: Allocator, name: Bytes) Error![]const Bytes {
-        assert(name.len > 0);
         assert(sh.frames.items.len <= max_frames);
         var list: std.ArrayList(Bytes) = .empty;
+        if (name.len == 0) return list.items;
         if (std.mem.findScalar(u8, name, '/') != null) {
             const st = sh.stat(a, name) orelse return list.items;
             if (!st.whole and st.meta.mode & 0o111 != 0) try list.append(a, name);
@@ -6026,7 +6040,8 @@ pub const Shell = struct {
     }
 
     pub fn lookPath(sh: *Shell, a: Allocator, name: Bytes) Error!?Found {
-        assert(name.len > 0);
+        // No file has an empty name.
+        if (name.len == 0) return null;
         assert(std.mem.findScalar(u8, name, '/') == null);
         const value = if (sh.default_path) "/bin:/usr/bin" else sh.scalar("PATH");
         // Without PATH, bash's find_user_command_in_path runs a file here by its own name.
@@ -6214,6 +6229,7 @@ pub const Shell = struct {
             .gpa = sh.gpa,
             .memory = sh.memory / 2,
             .unread = &unread,
+            .waits = host.waiting != null,
         };
         const status = host.command(host.context, call, &out.writer, &err.writer);
         const waits = if (host.waiting) |waiting| waiting.* else false;
@@ -6399,7 +6415,9 @@ pub const Shell = struct {
         } });
         if (!sh.env.options.errtrace) sh.env.traps[trap_err] = null;
         if (!keep_return) sh.env.traps[trap_return] = null;
+        // The call's frame frees them from here on, also when its body finds no room.
         sh.env.positional = positional;
+        positional = .empty;
         if (merge) sh.env.vars.mergeTemp();
         sh.env.vars.enter();
         sh.loops = 0;

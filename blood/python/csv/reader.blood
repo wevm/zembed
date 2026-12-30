@@ -20,7 +20,7 @@ pub enum State {
 
 /// The message of the module's error.
 @derive(Eq, Show)
-pub struct Fault { pub message: str }
+pub struct Fault { pub message: str, pub is_type_error: bool = false }
 
 /// One record being read. `text` holds the text of the fields that ended and then that of the open one,
 /// which has `chars` code points.

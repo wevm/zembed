@@ -3,14 +3,46 @@
 # first and in its order, so a cell touches fewer than half of the text's pages, not nearly all. A
 # name that no longer exists, or a new function that the list lacks, changes only where the linker
 # puts it. `order.zig` writes the list.
+#
+# A Blood function without the list's mark `*` compiles for size, since the bench spends no time in
+# it. Blood keeps objects by the compiler's version, so the version names the list and this file too.
 set -eu
 clang=${ZEMBED_CLANG:-clang-22}
-case " $* " in
-  *" -c "* | *" -v "* | *" --version "* | *" --print-targets "*) exec "$clang" "$@" ;;
-esac
 here=$(dirname "$0")
+list=$here/functions.txt
+case " $* " in
+  *" --version "*)
+    "$clang" "$@"
+    echo "functions $(cat "$0" "$list" | cksum)"
+    exit ;;
+  *" -v "* | *" --print-targets "*) exec "$clang" "$@" ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+case " $* " in
+  *" -c "*)
+    for source in "$@"; do :; done
+    case "$source" in *.ll) ;; *) "$clang" "$@"; exit ;; esac
+    # Code inlined into every caller has no size of its own, and it may land in a fast function.
+    awk 'NR == FNR { if ($2 == "*") fast[$1] = 1; next }
+      /^define / && !/ alwaysinline / && match($0, /@"?[^"(]+/) {
+        name = substr($0, RSTART + 1, RLENGTH - 1); sub(/^"/, "", name)
+        stem = name; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
+        if (!(stem in fast) && !(name in fast)) {
+          sub(/ align 64 /, " ")
+          sub(/ #[0-9]+ [^#]*{$/, " minsize optsize&")
+        }
+      }
+      { print }' "$list" "$source" >"$work/source.ll"
+    left=$#
+    for arg in "$@"; do
+      shift
+      left=$((left - 1))
+      [ "$left" -eq 0 ] || set -- "$@" "$arg"
+    done
+    "$clang" "$@" "$work/source.ll"
+    exit ;;
+esac
 for arg in "$@"; do
   case "$arg" in
     @*) grep -E '\.o"?$' "${arg#@}" >>"$work/objects" || true ;;
@@ -25,5 +57,5 @@ done
       if ($0 !~ /^(__)?blood/) next
       stem = $0; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
       names[stem] = names[stem] $0 "\n"; next }
-    { printf "%s", ($0 in names) ? names[$0] : $0 "\n" }' - "$here/functions.txt" >"$work/order"
+    { printf "%s", ($1 in names) ? names[$1] : $1 "\n" }' - "$list" >"$work/order"
 "$clang" "$@" "-Wl,--symbol-ordering-file=$work/order" -Wl,--no-warn-symbol-ordering

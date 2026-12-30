@@ -98,6 +98,8 @@ struct Machine {
     nexts: Vec<Next> = []
     paths: Vec<Path> = []
     cells: Vec<Cell> = []
+    /// The values that the cells gather.
+    gathered: u64 = 0
     guard_list: Vec<Guard> = []
     /// The definitions that open the program: the node after them, their bindings, which stay from input
     /// to input, and the number of their steps.
@@ -147,6 +149,7 @@ fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value)
     m.paths.clear()
     m.paths.push(Path { key: .Null, before: NONE, n: 0 })
     m.cells.clear()
+    m.gathered = 0
     m.guard_list.clear()
     m.next_id = 1
     if m.start == NONE { m.read_head() }
@@ -154,10 +157,12 @@ fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value)
     // The definitions at the head take a step each.
     if sh.k.fuel < m.head_steps { sh.k.fuel = 0; fail .Limit }
     sh.k.fuel -= m.head_steps
+    let room = m.h.limit / 32
     let step = m.enter(m.start, Item { v: input }, m.globals, Next { then: .Output })
     while true {
         if sh.k.fuel == 0 { fail .Limit }
         sh.k.fuel -= 1
+        if m.records() > room { fail .Limit }
         let done = match step {
             .Eval { node, input, env, next } => try m.eval(mut r, mut sh, node, input, env, next)
             .Return { item, next } => try m.follow(mut r, mut sh, item, next)
@@ -180,6 +185,12 @@ fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value)
         }
     }
     .None
+}
+
+/// What the machine holds beside the heap, in records of 32 bytes, each list rounded up.
+@inline
+priv fn Machine.records(m: Machine) -> u64 {
+    m.nexts.len() * 4 + (m.bindings.len() + m.cells.len()) * 2 + m.paths.len() + m.guard_list.len() + m.gathered
 }
 
 /// Binds the definitions that open the program.
@@ -338,6 +349,7 @@ priv fn Machine.back(mut m: Machine) -> Step fails { Stop } {
             .Reduced(cell) => return yield(m.cells[cell].last, c.next)
             .Collected(cell) => {
                 let items = std.mem.take(mut m.cells[cell].items)
+                m.gathered -= items.len()
                 return yield(.Array(m.h.put_list(items)?), c.next)
             }
             .Otherwise { cell, node, input, env, .. } => if !m.cells[cell].is_found { return .Eval { node, input, env, next: c.next } }
@@ -405,7 +417,7 @@ priv fn Machine.follow(mut m: Machine, mut r: Runner, mut sh: shell.Shell, item:
             m.cells[k.cell].is_found = true
             .Return { item, next: k.next }
         }
-        .Collect => { m.cells[k.cell].items.push(v); .Back }
+        .Collect => { m.cells[k.cell].items.push(v); m.gathered += 1; .Back }
         .ToBool => yield(flag(v.is_true()), k.next)
         .Negate => {
             let .Number { f, .. } = v else { fail m.h.raise([type_name(v), " (", m.h.brief(v), ") cannot be negated"]) }

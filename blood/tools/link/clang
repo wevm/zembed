@@ -1,7 +1,33 @@
 #!/bin/sh
 # Stands in for BLOOD_CC. Compiles as Clang does and archives the final link of `--emit cdylib`,
-# since `--emit staticlib` refuses Windows and Intel Mac targets on 0.0.26.
+# since `--emit staticlib` refuses Windows and Intel Macs on 0.0.26, and needs a Mac's linker for
+# the other Apple targets.
+#
+# ZEMBED_TRIPLE names the target to compile for in place of the one Blood passes, whose macOS and
+# iOS versions are fixed. Blood's object cache does not see the change, so such a build needs its
+# own BLOOD_CACHE_DIR. ZEMBED_OBJECTS names a directory that receives a copy of each object, for a
+# target whose link Blood runs without this program. ZEMBED_HEADERS names a directory of the
+# target's C headers.
+set -eu
+clang=${ZEMBED_CLANG:-clang-22}
+if [ -n "${ZEMBED_TRIPLE:-}" ]; then
+  for arg in "$@"; do
+    shift
+    case "$arg" in --target=*) arg=--target=$ZEMBED_TRIPLE ;; esac
+    set -- "$@" "$arg"
+  done
+fi
 case " $* " in
-  *" -c "* | *" -v "* | *" --version "* | *" --print-targets "*) exec "${ZEMBED_CLANG:-clang-22}" "$@" ;;
+  *" -c "*)
+    "$clang" ${ZEMBED_HEADERS:+-isystem "$ZEMBED_HEADERS"} "$@"
+    [ -n "${ZEMBED_OBJECTS:-}" ] || exit 0
+    prev=
+    for arg in "$@"; do
+      if [ "$prev" = -o ]; then name=${arg##*/}; cp "$arg" "$ZEMBED_OBJECTS/${name%%.o*}.o"; fi
+      prev=$arg
+    done
+    exit 0
+    ;;
+  *" -v "* | *" --version "* | *" --print-targets "*) exec "$clang" "$@" ;;
 esac
 exec "$(dirname "$0")/archive" "$@"

@@ -82,7 +82,10 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
         'u' => { o.update = true }
         'P' | 'd' => { o.links = true }
         'L' => { o.follow = true }
-        'l' => { o.hard = true }
+        'l' => {
+            if o.name[..] != b"cp" { return false }
+            o.hard = true
+        }
         's' => { o.soft = true }
         'b' => { o.backup = true }
         'T' => { o.no_dir = true }

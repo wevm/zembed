@@ -786,20 +786,22 @@ fn insertClean(table: []Value, mask: u64, key: Value, hash_in: i64) void {
     var i: u64 = perturb & mask;
     while (true) {
         if (table[@intCast(2 * i + 1)] == .empty) break;
+        // A lookup jumps from the first entry of a run, not from its last, so a full run leaves
+        // `i` where it was.
         if (i + linear_probes <= mask) {
-            var found = false;
-            for (0..linear_probes) |_| {
-                i += 1;
-                if (table[@intCast(2 * i + 1)] == .empty) {
-                    found = true;
-                    break;
-                }
+            const free = for (1..1 + linear_probes) |step| {
+                if (table[@intCast(2 * (i + step) + 1)] == .empty) break step;
+            } else null;
+            if (free) |step| {
+                i += step;
+                break;
             }
-            if (found) break;
         }
         perturb >>= 5;
         i = (i * 5 + 1 + perturb) & mask;
     }
+    assert(i <= mask);
+    assert(table[@intCast(2 * i + 1)] == .empty);
     table[@intCast(2 * i)] = Value.small(hash).?;
     table[@intCast(2 * i + 1)] = key;
 }

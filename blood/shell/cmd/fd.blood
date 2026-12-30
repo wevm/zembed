@@ -525,7 +525,8 @@ priv fn compile_all(mut sh: shell.Shell, o: Options) -> Option<Filters> needs { 
         f.patterns.push(re)
     }
     for g in o.excludes {
-        let .Ok(re) = try shell.walk.compile_glob(g, false) else {
+        // An empty glob matches every path, as the ignore crate reads the `!` fd makes of it.
+        let .Ok(re) = try { if g.is_empty() { shell.regex.compile(b"^", false)? } else { shell.walk.compile_glob(g, false)? } } else {
             let _ = complain(mut sh, ["Malformed exclude pattern: error parsing glob '!", g[..], "': unclosed character class; missing ']'"])
             return .None
         }
@@ -607,7 +608,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
             return 1
         }
     }
-    std.slice.sort_by(mut hits, |a, b| path_order(a.path, b.path))
+    files.sort_by(mut hits, |a, b| path_order(a.path, b.path))
     finish(mut sh, o, hits, implicit)?
 }
 

@@ -24,9 +24,18 @@ fn kindOf(vm: *const Vm, v: Value) ?heap_mod.Kind {
 
 // Bytes and bytearrays. A bytearray holds its length and a raw buffer with spare room.
 
+/// Whether `v` is bytes or a bytearray, or an instance of a subclass.
+pub fn isBytes(vm: *const Vm, v: Value) bool {
+    const inner = if (kindOf(vm, v) == .boxed) vm.heap.field(v.asRef(), 0).* else v;
+    const kind = kindOf(vm, inner) orelse return false;
+    assert(kind != .boxed);
+    return kind == .bytes or kind == .bytearray;
+}
+
 pub fn bytesOf(vm: *const Vm, v0: Value) []u8 {
     var v = v0;
     if (kindOf(vm, v) == .boxed) v = vm.heap.field(v.asRef(), 0).*;
+    if (!v.isRef()) return &.{};
     const off = v.asRef();
     return switch (vm.heap.kind(off)) {
         .bytes => vm.heap.data(off),
@@ -122,8 +131,9 @@ pub fn bytesRepeat(vm: *Vm, a: Value, count: i64) Err!Value {
     const is_array = kindOf(vm, a) == .bytearray;
     const out = if (is_array) try newBytearray(vm, vm.class(.bytearray), "") else try newBytesLen(vm, total);
     if (is_array) try bytearrayReserve(vm, out.asRef(), total);
-    var none: [0]u8 = .{};
-    const d: []u8 = if (is_array) (if (total == 0) &none else vm.heap.data(vm.heap.field(out.asRef(), 1).asRef())) else vm.heap.data(out.asRef());
+    // Nothing repeated `count` times is nothing, and an empty bytearray has no data cell.
+    if (total == 0) return out;
+    const d = vm.heap.data(if (is_array) vm.heap.field(out.asRef(), 1).asRef() else out.asRef());
     const src = bytesOf(vm, a);
     var i: usize = 0;
     while (i < n) : (i += 1) @memcpy(d[i * unit .. (i + 1) * unit], src);
@@ -361,6 +371,8 @@ pub fn nativeGetItem(vm: *Vm, o: Value, k: Value) Err!?Value {
                 const n = text.len(vm, o);
                 const at = try normalize(vm, i, n, "string");
                 const start = text.byteOffset(vm, o, @intCast(at));
+                // Text past ASCII has no index, so the walk to the character counts.
+                if (start != at) try vm.chargePass(start);
                 const bytes = text.slice(vm, o);
                 return try text.newStrFromHeap(vm, o, start, start + text.cpLen(bytes[start]));
             }
@@ -436,12 +448,20 @@ fn sliceStr(vm: *Vm, o: Value, s: u32) Err!Value {
     }
     var b = text.Buf.init(vm);
     defer b.deinit();
-    const ascii = bytes.len == n;
+    if (bytes.len == n) {
+        for (0..r.len) |j| try b.byte(bytes[@intCast(r.start + @as(i64, @intCast(j)) * r.step)]);
+        return b.toStr();
+    }
+    // The walk steps from character to character, so it passes over the text once.
+    try vm.chargePass(bytes.len);
+    var at = text.offsetIn(bytes, @intCast(r.start));
     for (0..r.len) |j| {
-        const ci: usize = @intCast(r.start + @as(i64, @intCast(j)) * r.step);
-        const bytes_now = text.slice(vm, o);
-        const at = if (ascii) ci else text.offsetIn(bytes_now, @intCast(ci));
-        try b.add(bytes_now[at .. at + text.cpLen(bytes_now[at])]);
+        try b.add(bytes[at..][0..text.cpLen(bytes[at])]);
+        if (j + 1 == r.len) break;
+        // Another character follows, so the step is shorter than the text.
+        for (0..@as(u32, @intCast(@abs(r.step)))) |_| {
+            if (r.step > 0) at += text.cpLen(bytes[at]) else at = text.before(bytes, at);
+        }
     }
     return b.toStr();
 }
@@ -729,6 +749,12 @@ pub fn tupleLess(vm: *const Vm, x: Value, y: Value) ?bool {
     return xs.len < ys.len;
 }
 
+fn containsBytes(vm: *Vm, hay: []const u8, needle: []const u8) Err!bool {
+    const at = search.find(hay, needle, 0);
+    try vm.chargePass(at orelse hay.len);
+    return at != null;
+}
+
 /// `item in container` for a builtin container, or null when Python must decide.
 pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
     const kind = kindOf(vm, container) orelse return null;
@@ -738,6 +764,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
             while (true) : (i += 1) {
                 const items = (try coll.fastItems(vm, container)).?;
                 if (i >= items.len) return false;
+                try vm.chargeStep(i);
                 if (items[i] == item) return true;
                 const eq = try ops.eqNative(vm, items[i], item) orelse return null;
                 if (eq) return true;
@@ -745,17 +772,17 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
         },
         .str => {
             if (!text.isStr(vm, item)) return vm.typeError("'in <string>' requires string as left operand, not {s}", .{object.typeName(vm, item)});
-            return search.find(text.slice(vm, container), text.slice(vm, item), 0) != null;
+            return try containsBytes(vm, text.slice(vm, container), text.slice(vm, item));
         },
         .bytes, .bytearray => {
             const data = bytesOf(vm, container);
             if (num.isInt(vm, item) and !item.isSmall() and !item.isBool() and num.toI64(vm, item) == null) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
             if (try indexArg(vm, item)) |b| {
                 if (b < 0 or b > 255) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
-                return std.mem.indexOfScalar(u8, data, @intCast(b)) != null;
+                return try containsBytes(vm, data, &.{@intCast(b)});
             }
             const ik = kindOf(vm, item);
-            if (ik == .bytes or ik == .bytearray) return search.find(data, bytesOf(vm, item), 0) != null;
+            if (ik == .bytes or ik == .bytearray) return try containsBytes(vm, data, bytesOf(vm, item));
             // An instance may export a buffer, which `bytes.__contains__` reads in Python.
             if (ik == .instance) return null;
             return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, item)});

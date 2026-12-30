@@ -74,7 +74,11 @@ fn slices(mut t: std.Tape, bug: Bug) -> bool {
 }
 
 test "each program answers as Zig does" {
-    for v in python.vm_vectors_tests.VECTORS { for run in v.runs { assert whole(v, v.source, run) } }
+    for v in python.vm_vectors_tests.VECTORS {
+        for run in v.runs { assert whole(v, v.source, run) }
+        // The small heap collects more often, which charges no fuel.
+        assert v.runs[0].fuel == v.runs[1].fuel
+    }
 }
 
 test "a program in slices ends as it does in one piece" {
@@ -112,13 +116,13 @@ fn printed(source: [u8]) -> Vec<u8> {
     if r.status == 0 { m.vm.stdout.clone() } else { m.vm.stderr.clone() }
 }
 
-test "values that stop the Zig engine's host raise" {
+test "a value too deep or of the wrong kind raises" {
     assert printed(b"x = [1]; x.append(x); y = [1]; y.append(y)\ntry: x == y\nexcept RecursionError as e: print(e)")
         == b"maximum recursion depth exceeded in comparison\n"
     assert printed(b"x = {}; x[1] = x; y = {}; y[1] = y\ntry: x == y\nexcept RecursionError as e: print(e)")
         == b"maximum recursion depth exceeded in comparison\n"
     assert printed(b"x = ()\nfor i in range(5000): x = (x,)\ntry: hash(x)\nexcept RecursionError as e: print(e)")
-        == b"maximum recursion depth exceeded\n"
+        == b"maximum recursion depth exceeded in comparison\n"
     assert printed(b"def f(a=1): return a\nfor n in ('defaults', 'kwdefaults', 'code'):\n  try: setattr(f, f'__{n}__', [1])\n  except TypeError as e: print(e)\nprint(f())")
         == b"__defaults__ must be set to a tuple object\n__kwdefaults__ must be set to a dict object\n__code__ must be set to a code object\n1\n"
     assert printed(b"try: compile('[x async y]', 'f', 'eval')\nexcept SyntaxError as e: print(e)") == b"invalid syntax (f, line 1)\n"
@@ -126,9 +130,9 @@ test "values that stop the Zig engine's host raise" {
         == b"'str' object cannot be interpreted as an integer\n"
 }
 
-test "a property's slots called without their arguments raise" {
-    assert printed(b"p = property(len, len, len)\nfor n in ('__set__', '__delete__', 'setter'):\n  try: getattr(p, n)()\n  except TypeError as e: print(e)")
-        == b"expected 2 arguments, got 0\nexpected 1 argument, got 0\nexpected 1 argument, got 0\n"
+test "the methods of a property count their arguments" {
+    assert printed(b"p = property(len, len, len)\nfor n in ('__set__', '__delete__', 'getter', 'setter', 'deleter'):\n  for a in (), (1,) * 4:\n    try: getattr(p, n)(*a)\n    except TypeError as e: print(e)")
+        == b" expected 2 arguments, got 0\n expected 2 arguments, got 4\nexpected 1 argument, got 0\nexpected 1 argument, got 4\nproperty.getter() takes exactly one argument (0 given)\nproperty.getter() takes exactly one argument (4 given)\nproperty.setter() takes exactly one argument (0 given)\nproperty.setter() takes exactly one argument (4 given)\nproperty.deleter() takes exactly one argument (0 given)\nproperty.deleter() takes exactly one argument (4 given)\n"
 }
 
 test "a comparison that fails leaves the next one its whole depth" {
@@ -138,4 +142,75 @@ test "a comparison that fails leaves the next one its whole depth" {
 
 test "a set keeps its members past a full run of slots" {
     assert printed(b"s = {n << 20 for n in range(24)}\nprint(len(s), all(n << 20 in s for n in range(24)))") == b"24 True\n"
+}
+
+test "a guest never imports the library's natives" {
+    assert printed(b"try: import _native\nexcept ImportError as e: print(e)") == b"No module named '_native'\n"
+    assert printed(b"import gc\nn = gc._native\ntry: n.class_layout(1)\nexcept TypeError as e: print(e)")
+        == b"class_layout() argument 1 must not be int\n"
+    assert printed(b"import gc\nn = gc._native\ntry: n.class_layout()\nexcept TypeError as e: print(e)")
+        == b"class_layout() takes 1 arguments (0 given)\n"
+}
+
+test "a power of -1, 0 or 1 takes no step for each unit of the exponent" {
+    assert printed(b"n = 10 ** 18\nfor a in (-1, 0, 1): print(a ** (n + 1), a ** n, a ** 0)") == b"-1 1 1\n0 0 1\n1 1 1\n"
+}
+
+test "an empty bytes or bytearray repeats without a step for its count" {
+    assert printed(b"n = 10 ** 18\nprint(b'' * n, bytearray() * n, b'ab' * 0, bytearray(b'ab') * 0, bytearray(b'ab') * 2)")
+        == b"b'' bytearray(b'') b'' bytearray(b'') bytearray(b'abab')\n"
+}
+
+test "int reads long digits in linear time or charges for them" {
+    assert printed(b"s = 'f1_e0' + '9a' * 40000\nprint(hex(int(s, 16)) == '0x' + s.replace('_', ''))\nprint(int('vutsr0123456789', 32), int('-0o7654321076543210765432107', 0), int('1' * 70, 2))\nprint(int('z' * 1000, 36) == 36 ** 1000 - 1)")
+        == b"True\n37739618817081529801993 -37007935826994711114823 1180591620717411303423\nTrue\n"
+    // The square of its limbs costs more than the 5,000,000 units that a program has here.
+    let m = boot(16_777_216, b"int('1' * 1000000, 36)")
+    assert m.run(5_000_000) is .Done(r) && r.limited == .Some(python.Limit.Fuel)
+}
+
+const TREES: str = """
+import _ast, ast
+def shown(tree, mode="exec", **at):
+    for node in ast.walk(tree):
+        for name in node._attributes: setattr(node, name, at.get(name, 0))
+    names = {"a": 1}
+    try: exec(compile(tree, "f", mode), names)
+    except Exception as e: return "%s: %s" % (type(e).__name__, e)
+    return names.get("b")
+pattern = "match a:\\n    case 2 | -3: pass\\n    case [x, *y] | {'k': x, **y}: pass\\n    case c: b = c"
+source = ["b = a", "b = [x for x in (a,)]", pattern, "def f[*T](*a: *T): return 5\\nb = f()", "type b[T] = T; b = 6"]
+for text in source:
+    print(shown(ast.parse(text)), shown(ast.parse(text), end_lineno=1, end_col_offset=1), shown(ast.parse(text), lineno=-1, end_lineno=-1))
+one = dict(lineno=0, col_offset=0, end_lineno=1, end_col_offset=1)
+print(eval(compile(ast.Expression(ast.Constant((1, 2j), **one)), "f", "eval")), eval(compile(ast.Expression(ast.Set([], **one)), "f", "eval")))
+print(shown(ast.parse("match a:\\n    case x: pass\\n    case y: pass")), shown(ast.parse("b = a"), lineno=2))
+for name in list(vars(_ast)):
+    if name.startswith("_validate"): setattr(_ast, name, lambda *a: None)
+def empty(text, node, field):
+    tree = ast.parse(text)
+    for n in ast.walk(tree):
+        if type(n).__name__ == node: setattr(n, field, [])
+    try: compile(tree, "f", "exec")
+    except SystemError: return
+    print(text, "compiled")
+for case in [("a and b", "BoolOp", "values"), ("a < b", "Compare", "ops"), ("{1: 2}", "Dict", "keys"), ("[x for x in a]", "ListComp", "generators"),
+    ("def f(): pass", "FunctionDef", "body"), ("class A: pass", "ClassDef", "body"), ("try: pass\\nexcept: pass", "Try", "handlers"),
+    ("match a:\\n    case 1 | 2: pass", "MatchOr", "patterns"), ("match a:\\n    case {1: b}: pass", "MatchMapping", "keys"),
+    ("match a:\\n    case A(b=c): pass", "MatchClass", "kwd_attrs"), ("a = 1", "Assign", "targets"), ("del a", "Delete", "targets"),
+    ("with a: pass", "With", "items"), ("import a", "Import", "names"), ("def f(*, a): pass", "arguments", "kw_defaults")]: empty(*case)
+"""
+
+// CPython 3.13 printed the lines before the refusals, which print nothing.
+test "compile takes a tree with any position and refuses one without its lists" {
+    assert str.from_utf8_lossy(printed(std.bytes.of_str(TREES))) == """
+1 1 1
+[1] [1] [1]
+1 1 1
+5 5 5
+6 6 6
+(1, 2j) set()
+SyntaxError: name capture 'x' makes remaining patterns unreachable (f, line 0) ValueError: AST node line range (2, 0) is not valid
+
+"""
 }
