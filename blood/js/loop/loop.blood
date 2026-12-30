@@ -321,7 +321,7 @@ priv fn iterate(mut vm: js.Vm, mut l: Block) {
                     continue
                 },
                 .DeleteElem => {
-                    let hit = map_native(mut vm, js.id.MAP_PROTOTYPE_DELETE, l.output, [js.Value.number(a)])
+                    let hit = js.natives.remove_entry(mut vm, l.output, js.Value.number(a))
                     if hit == js.TRUE { l.reg(i.b) + 1.0 } else { l.reg(i.b) }
                 },
                 .Band => js.ops.numeric(.Band, a, l.reg(i.b)),
@@ -361,22 +361,6 @@ priv fn holds(op: js.Op, x: f64, y: f64) -> bool {
         _ => {
             assert op == .Ge
             x >= y
-        },
-    }
-}
-
-/// Calls a Map native that cannot fail here: the decoder checked the receiver and the capacity.
-priv fn map_native(mut vm: js.Vm, id: u32, map: js.Value, values: [js.Value]) -> js.Value {
-    let spilled = vm.spilled
-    let args = vm.spill(values)
-    match try js.natives.native(mut vm, id, map, args) {
-        .Ok(v) => {
-            vm.spilled = spilled
-            v
-        },
-        .Err(_) => {
-            assert false
-            js.UNDEFINED
         },
     }
 }
@@ -556,8 +540,8 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     let at = row.payload()
     vm.heap.set_count(at, count)
     assert at >= vm.pinned
-    let props = vm.heap.obj(at).props
-    let values: [js.Value; 8] = [js.UNDEFINED; 8]
+    // The row is new, so its page needs no mark. A key and its flags, 0 here, share a word.
+    let to = at.to_u64() + js.INLINE_PROPS.to_u64() + 16
     for i in 0..count {
         let pos = i.to_u64()
         let x = l.reg(l.record.values[pos])
@@ -573,17 +557,14 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
                 },
             }
         }
-        values[pos] = value
-    }
-    // The row is new, so its page needs no mark. A key and its flags, 0 here, share a word.
-    let start = props.to_u64() + 16
-    let table: [u8] = vm.heap.bytes.items.slice_mut(start, start + count.to_u64() * js.PROP_SIZE.to_u64())
-    for i in 0..count.to_u64() {
-        std.bytes.store_u64_le_slice(mut table, i * 16, l.record.keys[i].to_u64())
-        std.bytes.store_u64_le_slice(mut table, i * 16 + 8, values[i].raw)
+        std.bytes.store_u64_le_slice(mut vm.heap.bytes, to, l.record.keys[pos].to_u64())
+        std.bytes.store_u64_le_slice(mut vm.heap.bytes, to + 8, value.raw)
+        to += js.PROP_SIZE.to_u64()
     }
     if map {
-        map_native(mut vm, js.id.MAP_PROTOTYPE_SET, dst, [js.Value.number(l.reg(key)), row])
+        // This cannot fail: the decoder checked the receiver and the capacity.
+        let stored = try js.natives.put(mut vm, dst, js.Value.number(l.reg(key)), row)
+        assert stored.is_ok()
         return true
     }
     vm.heap.put_value(o.a, o.b, row)
