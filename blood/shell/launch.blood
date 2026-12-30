@@ -360,7 +360,7 @@ priv fn Shell.fresh_env(mut sh: Shell, l: Launch) needs { files.Host } fails { E
     sh.env.owner = old.pid
     sh.env.ignored = ignored
     sh.env.pgid = old.pgid
-    sh.env.open_files = old.open_files
+    sh.env.limits = old.limits
     sh.env.positional = l.rest.clone()
     sh.defaults()?
 }

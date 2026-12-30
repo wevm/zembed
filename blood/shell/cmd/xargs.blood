@@ -1,4 +1,273 @@
-// A stub of src/shell/xargs.zig at 6818f0cd, which has yet to be ported.
+// The `xargs` command. Ports src/shell/xargs.zig at 6818f0cd.
+//
+// The commands run as one script in a subshell, which maps their statuses to those of xargs: 123
+// when one failed, 124 and a message when one exited 255, and 125 when a signal killed one. Empty
+// input runs no command, as BSD xargs does.
 namespace shell.cmd.xargs
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// The most items one input yields.
+const MAX_ITEMS: u64 = 1 << 20
+
+struct Options {
+    delim: Option<u8> = Option.None
+    max_args: Option<u32> = Option.None
+    max_lines: Option<u32> = Option.None
+    max_chars: u32 = 131072
+    replace: Option<Vec<u8>> = Option.None
+    eof: Option<Vec<u8>> = Option.None
+    file: Option<Vec<u8>> = Option.None
+    trace: bool = false
+    command: Vec<Vec<u8>> = []
+}
+
+struct Item { text: Vec<u8>, line_end: bool }
+
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["xargs: ", shell.concat(parts)[..]]) }
+
+/// A count of at least 1, or `None` after a message.
+priv fn count(mut sh: shell.Shell, text: [u8], name: u8) -> Option<u32> needs { files.Host } {
+    let .Some(n) = shell.parse_u32(text) else {
+        complain(mut sh, ["invalid number \"", text, "\" for -", [name][..], " option"])
+        return .None
+    }
+    if n == 0 {
+        complain(mut sh, ["value ", text, " for -", [name][..], " option should be >= 1"])
+        return .None
+    }
+    .Some(n)
+}
+
+/// The byte `-d` names, which may be written as an escape.
+priv fn delimiter(text: [u8]) -> Option<u8> {
+    if text.len() == 1 { return .Some(text[0]) }
+    if text.len() != 2 || text[0] != '\\' { return .None }
+    match text[1] { 't' => .Some('\t'), 'n' => .Some('\n'), '0' => .Some(0), '\\' => .Some('\\'), _ => .None }
+}
+
+priv fn long_letter(name: [u8]) -> Option<u8> {
+    let names: [[u8]; 14] = [
+        "null", "delimiter", "max-args", "max-lines", "max-chars", "replace", "eof", "arg-file", "verbose"
+        "no-run-if-empty", "max-procs", "exit", "interactive", "open-tty"
+    ]
+    for k in 0u64..14 { if names[k] == name { return .Some(b"0dnLsieatrPxpo"[k]) } }
+    .None
+}
+
+/// Reads the options before the command. Returns `None` after a message.
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { files.Host } {
+    let o = Options {}
+    let k: u64 = 1
+    while k < argv.len() {
+        let arg = argv[k][..]
+        if arg == b"--" { k += 1; break }
+        if arg.len() < 2 || arg[0] != '-' { break }
+        k += 1
+        let letter = arg[1]
+        let rest = arg[2..].to_vec()
+        if letter == '-' {
+            let f = shell.long_flag(arg)
+            let .Some(l) = long_letter(f.name) else {
+                complain(mut sh, ["unrecognized option '", arg, "'"])
+                return .None
+            }
+            letter = l
+            rest = if f.value is .Some(v) { v.clone() } else if shell.has_byte("0txrpoie", l) { [] } else if k < argv.len() {
+                k += 1
+                argv[k - 1].clone()
+            } else {
+                complain(mut sh, ["option '", arg, "' requires an argument"])
+                return .None
+            }
+        }
+        if shell.has_byte("dnLsIEaP", letter) && rest.is_empty() {
+            if k >= argv.len() {
+                complain(mut sh, ["option requires an argument -- '", [letter][..], "'"])
+                return .None
+            }
+            rest = argv[k].clone()
+            k += 1
+        }
+        if !set(mut sh, mut o, letter, rest) { return .None }
+    }
+    o.command = if k < argv.len() { argv[k..].to_vec() } else { [b"echo".to_vec()] }
+    .Some(o)
+}
+
+/// Sets one option, whose value is `v`. Returns false after a message.
+priv fn set(mut sh: shell.Shell, mut o: Options, letter: u8, move v: Vec<u8>) -> bool needs { files.Host } {
+    match letter {
+        '0' => { o.delim = .Some(0) }
+        't' => { o.trace = true }
+        'r' | 'x' | 'p' | 'o' | 'P' => {}
+        'i' => { o.replace = .Some(if v.is_empty() { b"{}".to_vec() } else { v }) }
+        'e' => { o.eof = if v.is_empty() { .None } else { .Some(v) } }
+        'l' => {
+            o.max_lines = if v.is_empty() { .Some(1) } else { count(mut sh, v, 'l') }
+            return o.max_lines is .Some(_)
+        }
+        'd' => {
+            o.delim = delimiter(v)
+            if o.delim is .None {
+                complain(mut sh, ["invalid input delimiter specification ", v[..]])
+                return false
+            }
+        }
+        'n' => {
+            o.max_args = count(mut sh, v, 'n')
+            return o.max_args is .Some(_)
+        }
+        'L' => {
+            o.max_lines = count(mut sh, v, 'L')
+            return o.max_lines is .Some(_)
+        }
+        's' => {
+            let .Some(n) = count(mut sh, v, 's') else { return false }
+            o.max_chars = n
+        }
+        'I' => { o.replace = .Some(v) }
+        'E' => { o.eof = .Some(v) }
+        'a' => { o.file = .Some(v) }
+        _ => {
+            complain(mut sh, ["invalid option -- '", [letter][..], "'"])
+            return false
+        }
+    }
+    true
+}
+
+/// Splits input on blanks and newlines, with quotes and backslashes. With a replacement string only
+/// newlines end an item. Returns `None` after a message about an unmatched quote.
+priv fn split_blanks(mut sh: shell.Shell, data: [u8], o: Options) -> Option<Vec<Item>> needs { files.Host } fails { shell.Error } {
+    let items: Vec<Item> = []
+    let cur: Vec<u8> = []
+    let has = false
+    let lines = o.replace is .Some(_)
+    let i: u64 = 0
+    while i < data.len() {
+        if items.len() >= MAX_ITEMS { fail .Limit }
+        let c = data[i]
+        i += 1
+        if c == '\n' || !lines && (c == ' ' || c == '\t') {
+            // A line that ends in a blank goes on in the next one for `-L`.
+            let joined = o.max_lines is .Some(_) && i > 1 && (data[i - 2] == ' ' || data[i - 2] == '\t')
+            if has {
+                if o.eof is .Some(e) && cur[..] == e[..] { has = false; break }
+                items.push(Item { text: std.mem.take(mut cur), line_end: c == '\n' && !joined })
+                has = false
+            } else if c == '\n' && !items.is_empty() && !lines && !joined {
+                items[items.len() - 1].line_end = true
+            }
+            continue
+        }
+        if lines && !has && (c == ' ' || c == '\t') { continue }
+        has = true
+        if c == '\\' && i < data.len() {
+            cur.push(data[i])
+            i += 1
+        } else if c == '\'' || c == '"' {
+            let close = shell.find_or_end(data, i, c)
+            if close == data.len() || shell.has_byte(data[i..close], '\n') {
+                complain(mut sh, ["unmatched ", if c == '"' { "double" } else { "single" }, " quote; by default quotes are special to xargs unless you use the -0 option"])
+                return .None
+            }
+            cur.push_bytes(data[i..close])
+            i = close + 1
+        } else { cur.push(c) }
+    }
+    if has && !(o.eof is .Some(e) && cur[..] == e[..]) { items.push(Item { text: cur, line_end: true }) }
+    .Some(items)
+}
+
+/// Splits input on one byte, with no quoting. A last empty item does not count.
+priv fn split_delim(data: [u8], delim: u8) -> Vec<Item> fails { shell.Error } {
+    let items: Vec<Item> = []
+    let at: u64 = 0
+    while at < data.len() {
+        if items.len() >= MAX_ITEMS { fail .Limit }
+        let end = shell.find_or_end(data, at, delim)
+        items.push(Item { text: data[at..end].to_vec(), line_end: true })
+        at = end + 1
+    }
+    items
+}
+
+priv fn push_quoted(mut s: Vec<u8>, text: [u8]) {
+    s.push('\'')
+    for c in text { if c == '\'' { s.push_str("'\\''") } else { s.push(c) } }
+    s.push('\'')
+}
+
+/// Writes one command, and the check that maps its status to that of xargs.
+priv fn push_command(mut s: Vec<u8>, command: [Vec<u8>], args: [Item], o: Options) {
+    if o.trace {
+        let all = shell.join(command, " ")
+        for a in args { all.push(' '); all.push_bytes(a.text) }
+        s.push_str("printf '%s\\n' ")
+        push_quoted(mut s, all)
+        s.push_str(" >&2\n")
+    }
+    for c in command { push_quoted(mut s, c); s.push(' ') }
+    for a in args { push_quoted(mut s, a.text); s.push(' ') }
+    if o.file is .None { s.push_str("</dev/null ") }
+    s.push_str("|| { __xargs_r=$$?; case $$__xargs_r in 255) printf '%s\\n' ")
+    push_quoted(mut s, shell.concat(["xargs: ", command[0][..], ": exited with status 255; aborting"]))
+    s.push_str(" >&2; exit 124;; 126|127) exit $$__xargs_r;; esac; [ $$__xargs_r -gt 128 ] && exit 125; __xargs_status=123; }\n")
+}
+
+/// Groups items into commands by count, line and size.
+priv fn push_groups(mut s: Vec<u8>, items: [Item], o: Options) {
+    let base: u64 = 0
+    for arg in o.command { base += arg.len() + 1 }
+    let start: u64 = 0
+    while start < items.len() {
+        let end = start
+        let lines: u32 = 0
+        let size = base
+        while end < items.len() {
+            if o.max_args is .Some(m) && end - start >= m.to_u64() { break }
+            if o.max_lines is .Some(m) && lines >= m { break }
+            size += items[end].text.len() + 1
+            if size > o.max_chars.to_u64() {
+                if end > start { break }
+                // An argument that does not fit even alone ends xargs, as GNU's does.
+                s.push_str("printf '%s\\n' 'xargs: argument line too long' >&2; exit 1\n")
+                return
+            }
+            if items[end].line_end { lines += 1 }
+            end += 1
+        }
+        push_command(mut s, o.command, items[start..end], o)
+        start = end
+    }
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let .Some(o) = options(mut sh, argv) else { return .Some(1) }
+    let data: Vec<u8> = []
+    if o.file is .Some(path) {
+        match try sh.read_path(path) {
+            .Ok(d) => { data = d }
+            .Err(_) => {
+                complain(mut sh, [path[..], ": No such file or directory"])
+                return .Some(1)
+            }
+        }
+    } else { data = sh.take_input() }
+    let items: Vec<Item> = []
+    if o.delim is .Some(d) { items = split_delim(data, d)? } else {
+        let .Some(found) = split_blanks(mut sh, data, o)? else { return .Some(1) }
+        items = found
+    }
+    if items.is_empty() { return .Some(0) }
+    let s = b"( __xargs_status=0\n".to_vec()
+    if o.replace is .Some(r) {
+        for item in items {
+            let line: Vec<Vec<u8>> = []
+            for arg in o.command { line.push(shell.replace_all(arg, r, item.text)) }
+            push_command(mut s, line, [], o)
+        }
+    } else { push_groups(mut s, items, o) }
+    s.push_str("exit $$__xargs_status )\n")
+    sh.push_program(s, .Eval)?
+    .None
+}

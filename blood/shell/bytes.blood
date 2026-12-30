@@ -237,3 +237,16 @@ pub fn line_start(s: [u8], floor: u64, at: u64, c: u8) -> u64 {
     while i > floor && s[i - 1] != c { i -= 1 }
     i
 }
+
+/// `text` with `with` in place of each `from`, which is not empty.
+pub fn replace_all(text: [u8], from: [u8], with: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while !from.is_empty() && find_text(text, at, from) is .Some(i) {
+        out.push_bytes(text[at..i])
+        out.push_bytes(with)
+        at = i + from.len()
+    }
+    out.push_bytes(text[at..])
+    out
+}

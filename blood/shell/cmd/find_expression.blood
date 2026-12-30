@@ -1,0 +1,321 @@
+// The expression of `find`, which an operator stack builds into a tree, as a shunting yard does.
+// Ports `parse` to `reduce` of src/shell/find.zig at 6818f0cd.
+namespace shell.cmd.find
+
+@derive(Copy, Eq)
+enum Sign { Exact, Over, Under }
+
+/// A number a test compares with: exactly, more than, or less than.
+@derive(Copy)
+struct Count { sign: Sign = .Exact, n: u64 = 0 }
+
+@derive(Copy, Eq)
+enum TimeField { Access, Change, Modify }
+
+@derive(Copy, Eq)
+enum PermKind { Exact, All, Any }
+
+@derive(Copy, Eq)
+enum Join { And, Or, Comma }
+
+enum Node {
+    Joined { op: Join, left: u32, right: u32 }
+    Not(u32)
+    Name { pattern: shell.glob.Pattern, fold: bool }
+    Path { pattern: shell.glob.Pattern, fold: bool }
+    Target { pattern: shell.glob.Pattern, fold: bool }
+    Matches(shell.regex.Regex)
+    Type { kinds: Vec<u8>, target: bool }
+    Empty
+    Size { count: Count, unit: u64 }
+    Constant(bool)
+    Prune
+    Print(u8)
+    Printf(Vec<u8>)
+    Delete
+    Quit
+    Exec { argv: Vec<Vec<u8>>, in_dir: bool, batch: Option<u64> }
+    Age { count: Count, field: TimeField, unit: i64 }
+    Newer { field: TimeField, than: i64 }
+    Perm { kind: PermKind, mode: u32 }
+    Links(Count)
+    User(Count)
+    Group(Count)
+    Executable
+}
+
+struct Expression { nodes: Vec<Node> = [], root: u32 = 0 }
+
+/// Whether a test reads more of a file than its kind. GNU find stats a file only for such a test,
+/// and otherwise takes the type its directory entry reports.
+fn Expression.reads_meta(e: Expression) -> bool {
+    for n in e.nodes {
+        if n is .Empty | .Size { .. } | .Printf(_) | .Age { .. } | .Newer { .. } | .Perm { .. } | .Links(_) | .User(_) | .Group(_) | .Executable { return true }
+    }
+    false
+}
+
+fn Expression.add(mut e: Expression, move n: Node) -> u32 {
+    e.nodes.push(n)
+    e.nodes.len().to_u32() - 1
+}
+
+@derive(Copy)
+enum Token { Node(u32), Open, Close, Not, Binary(Join) }
+
+/// Parses the expression. Returns `None` after a message.
+fn parse(mut sh: shell.Shell, mut f: Finder, args: [Vec<u8>]) -> Option<Expression> needs { files.Host } fails { shell.Error } {
+    let e = Expression {}
+    let tokens: Vec<Token> = []
+    let actions = false
+    let k: u64 = 0
+    while k < args.len() {
+        let arg = args[k][..]
+        k += 1
+        if shell.among(arg, ["-depth", "-d", "-noleaf", "-xdev", "-mount", "-follow", "-ignore_readdir_race", "-noignore_readdir_race", "-nowarn", "-warn", "-daystart"]) {
+            if arg == b"-depth" || arg == b"-d" { f.depth_first = true }
+            if arg == b"-follow" { f.follow = .Always }
+            continue
+        }
+        if shell.among(arg, ["-maxdepth", "-mindepth", "-regextype"]) {
+            if k >= args.len() { missing(mut sh, arg); return .None }
+            if !option(mut sh, mut f, arg, args[k]) { return .None }
+            k += 1
+            continue
+        }
+        let t = (word(mut sh, mut f, mut e, args, mut k)?)?
+        if t is .Node(n) {
+            actions = actions || e.nodes[n] is .Print(_) | .Printf(_) | .Delete | .Quit | .Exec { .. }
+        }
+        if !tokens.is_empty() && t is .Node(_) | .Open | .Not && tokens[tokens.len() - 1] is .Node(_) | .Close { tokens.push(.Binary(.And)) }
+        tokens.push(t)
+    }
+    if !tokens.is_empty() { e.root = build(mut sh, mut e, tokens)? }
+    if !actions {
+        let print = e.add(.Print('\n'))
+        e.root = if tokens.is_empty() { print } else { e.add(.Joined { op: .And, left: e.root, right: print }) }
+    }
+    .Some(e)
+}
+
+priv fn missing(mut sh: shell.Shell, arg: [u8]) needs { files.Host } { complain(mut sh, ["missing argument to `", arg, "'"]) }
+
+priv fn option(mut sh: shell.Shell, mut f: Finder, name: [u8], value: [u8]) -> bool needs { files.Host } {
+    if name == b"-regextype" {
+        f.extended = !shell.among(value, ["emacs", "posix-basic", "grep", "sed"])
+        return true
+    }
+    let .Some(n) = shell.parse_u32(value) else {
+        complain(mut sh, ["Expected a positive decimal integer argument to ", name, ", but got ‘", value, "’"])
+        return false
+    }
+    if name == b"-maxdepth" { f.max_depth = .Some(n) } else { f.min_depth = n }
+    true
+}
+
+/// The node of a word that takes no value.
+priv fn alone(arg: [u8]) -> Option<Node> {
+    if arg == b"-empty" { return .Some(.Empty) }
+    if arg == b"-true" || arg == b"-readable" || arg == b"-writable" { return .Some(.Constant(true)) }
+    if arg == b"-false" || arg == b"-nouser" || arg == b"-nogroup" { return .Some(.Constant(false)) }
+    if arg == b"-prune" { return .Some(.Prune) }
+    if arg == b"-print" || arg == b"-ls" { return .Some(.Print('\n')) }
+    if arg == b"-print0" { return .Some(.Print(0)) }
+    if arg == b"-delete" { return .Some(.Delete) }
+    if arg == b"-quit" { return .Some(.Quit) }
+    if arg == b"-executable" { .Some(.Executable) } else { .None }
+}
+
+priv fn takes_value(arg: [u8]) -> bool {
+    shell.among(arg, [
+        "-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-regex", "-iregex", "-type", "-xtype", "-size", "-printf"
+        "-newer", "-anewer", "-cnewer", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin", "-perm", "-user", "-group", "-uid"
+        "-gid", "-links", "-inum", "-samefile", "-lname", "-ilname", "-used", "-newermt"
+    ])
+}
+
+/// Reads one word of the expression and the arguments it takes. Returns `None` after a message.
+priv fn word(mut sh: shell.Shell, mut f: Finder, mut e: Expression, args: [Vec<u8>], mut k: u64) -> Option<Token> needs { files.Host } fails { shell.Error } {
+    let arg = args[k - 1][..]
+    if arg == b"(" { return .Some(.Open) }
+    if arg == b")" { return .Some(.Close) }
+    if arg == b"!" || arg == b"-not" { return .Some(.Not) }
+    if arg == b"-a" || arg == b"-and" { return .Some(.Binary(.And)) }
+    if arg == b"-o" || arg == b"-or" { return .Some(.Binary(.Or)) }
+    if arg == b"," { return .Some(.Binary(.Comma)) }
+    if alone(arg) is .Some(n) {
+        if n is .Delete { f.depth_first = true }
+        return .Some(.Node(e.add(n)))
+    }
+    if takes_value(arg) {
+        if k >= args.len() { missing(mut sh, arg); return .None }
+        k += 1
+        let n = (leaf(mut sh, f.extended, arg, args[k - 1])?)?
+        return .Some(.Node(e.add(n)))
+    }
+    if shell.among(arg, ["-exec", "-execdir", "-ok", "-okdir"]) {
+        let start = k
+        while k < args.len() {
+            let plus = args[k][..] == b"+" && k > start && args[k - 1][..] == b"{}"
+            k += 1
+            if !plus && args[k - 1][..] != b";" { continue }
+            if k - 1 == start { break }
+            f.scripted = true
+            let batch: Option<u64> = .None
+            if plus {
+                batch = .Some(f.batches.len())
+                f.batches.push([])
+            }
+            return .Some(.Node(e.add(.Exec { argv: args[start..k - 1].to_vec(), in_dir: shell.ends(arg, "dir"), batch })))
+        }
+        missing(mut sh, arg)
+        return .None
+    }
+    if arg.len() > 1 && arg[0] == '-' { complain(mut sh, ["unknown predicate `", arg, "'"]); return .None }
+    complain(mut sh, ["paths must precede expression: `", arg, "'"])
+    if k >= 3 && takes_value(args[k - 3]) { complain(mut sh, ["possible unquoted pattern after predicate `", args[k - 3][..], "'?"]) }
+    .None
+}
+
+/// Builds the node of a test that takes a value. Returns `None` after a message.
+priv fn leaf(mut sh: shell.Shell, extended: bool, arg: [u8], value: [u8]) -> Option<Node> needs { files.Host } fails { shell.Error } {
+    if shell.among(arg, ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname"]) {
+        let .Ok(pattern) = try shell.glob.compile(value, "", shell.glob.Mode {}) else { return .None }
+        let fold = arg[1] == 'i'
+        if shell.ends(arg, "lname") { return .Some(.Target { pattern, fold }) }
+        return .Some(if arg == b"-name" || arg == b"-iname" { .Name { pattern, fold } } else { .Path { pattern, fold } })
+    }
+    if arg == b"-regex" || arg == b"-iregex" {
+        let src = if extended { value.to_vec() } else { shell.regex.from_basic(value) }
+        let .Ok(re) = try shell.regex.compile(shell.concat(["^(", src[..], ")$"]), arg == b"-iregex") else {
+            complain(mut sh, ["Invalid regular expression"])
+            return .None
+        }
+        return .Some(.Matches(re))
+    }
+    if arg == b"-type" || arg == b"-xtype" {
+        for t in shell.words_of(value, ',') {
+            if t.len() == 1 && shell.has_byte("bcdpflsD", t[0]) { continue }
+            complain(mut sh, ["Unknown argument to ", arg, ": ", value])
+            return .None
+        }
+        return .Some(.Type { kinds: value.to_vec(), target: arg == b"-xtype" })
+    }
+    if arg == b"-size" {
+        let n = size_of_text(value)
+        if n is .None { complain(mut sh, ["invalid -size type `", value, "'"]) }
+        return n
+    }
+    if arg == b"-printf" { return .Some(.Printf(value.to_vec())) }
+    if shell.among(arg, ["-inum", "-samefile", "-used", "-newermt"]) { return .Some(.Constant(false)) }
+    meta_leaf(mut sh, arg, value)
+}
+
+priv fn signed(value: [u8]) -> (Sign, u64) {
+    if shell.starts(value, "+") { return (.Over, 1) }
+    if shell.starts(value, "-") { (.Under, 1) } else { (.Exact, 0) }
+}
+
+priv fn time_field(c: u8) -> TimeField { match c { 'a' => .Access, 'c' => .Change, _ => .Modify } }
+
+/// Builds a test of metadata: a number with an optional sign, a file, a mode, or an owner.
+priv fn meta_leaf(mut sh: shell.Shell, arg: [u8], value: [u8]) -> Option<Node> needs { files.Host } {
+    if shell.ends(arg, "newer") {
+        let .Some(st) = sh.stat(value) else {
+            complain(mut sh, ["‘", value, "’: No such file or directory"])
+            return .None
+        }
+        return .Some(.Newer { field: time_field(arg[1]), than: st.meta.mtime })
+    }
+    if arg == b"-perm" {
+        let kind: PermKind = if shell.starts(value, "-") { .All } else if shell.starts(value, "/") || shell.starts(value, "+") { .Any } else { .Exact }
+        let .Some(mode) = shell.cmd.meta.parse_mode(if kind is .Exact { value } else { value[1..] }, 0, 0, false) else {
+            complain(mut sh, ["invalid mode ‘", value, "’"])
+            return .None
+        }
+        return .Some(.Perm { kind, mode })
+    }
+    let (sign, from) = signed(value)
+    let v = value[from..]
+    let owner = arg == b"-user" || arg == b"-group"
+    let parsed: Option<u64> = if owner && v == b"root" { .Some(0) } else { shell.parse_u64(v) }
+    let .Some(n) = parsed else {
+        if owner { complain(mut sh, ["‘", value, "’ is not the name of a known ", arg[1..]]) } else {
+            complain(mut sh, ["invalid argument `", value, "' to `", arg, "'"])
+        }
+        return .None
+    }
+    let count = Count { sign, n }
+    if arg == b"-links" { return .Some(.Links(count)) }
+    if arg == b"-user" || arg == b"-uid" { return .Some(.User(count)) }
+    if arg == b"-group" || arg == b"-gid" { return .Some(.Group(count)) }
+    .Some(.Age { count, field: time_field(arg[1]), unit: if shell.ends(arg, "min") { 60 } else { 86400 } })
+}
+
+priv fn size_of_text(value: [u8]) -> Option<Node> {
+    let (sign, from) = signed(value)
+    let v = value[from..]
+    let unit: u64 = 512
+    if !v.is_empty() && !shell.is_digit(v[v.len() - 1]) {
+        unit = match v[v.len() - 1] { 'c' => 1, 'w' => 2, 'b' => 512, 'k' => 1024, 'M' => 1 << 20, 'G' => 1 << 30, _ => return .None }
+        v = v[..v.len() - 1]
+    }
+    .Some(.Size { count: Count { sign, n: shell.parse_u64(v)? }, unit })
+}
+
+@derive(Copy, Eq)
+enum Before { Nothing, Operand, Binary, Open, Not }
+
+priv fn precedence(t: Token) -> u8 {
+    match t { .Not => 4, .Binary(.And) => 3, .Binary(.Or) => 2, .Binary(.Comma) => 1, _ => 0 }
+}
+
+priv fn join_name(op: Join) -> [u8] { match op { .And => "-a", .Or => "-o", .Comma => "," } }
+
+/// Builds the tree from the tokens in order. Returns `None` after a message.
+priv fn build(mut sh: shell.Shell, mut e: Expression, tokens: [Token]) -> Option<u32> needs { files.Host } {
+    let ops: Vec<Token> = []
+    let values: Vec<u32> = []
+    let before: Before = .Nothing
+    for t in tokens {
+        match t {
+            .Node(n) => { values.push(n); before = .Operand }
+            .Open => { ops.push(t); before = .Open }
+            .Not => { ops.push(t); before = .Not }
+            .Close => {
+                if before is .Binary | .Not { complain(mut sh, ["invalid expression; expected an expression before ')'."]); return .None }
+                if before is .Open { complain(mut sh, ["invalid expression; empty parentheses are not allowed."]); return .None }
+                while !ops.is_empty() && !(ops[ops.len() - 1] is .Open) { reduce(mut e, mut ops, mut values) }
+                if ops.try_pop() is .None { complain(mut sh, ["you have too many ')'"]); return .None }
+                before = .Operand
+            }
+            .Binary(op) => {
+                if !(before is .Operand) {
+                    complain(mut sh, ["invalid expression; you have used a binary operator '", join_name(op), "' with nothing before it."])
+                    return .None
+                }
+                while !ops.is_empty() && !(ops[ops.len() - 1] is .Open) && precedence(ops[ops.len() - 1]) >= precedence(t) { reduce(mut e, mut ops, mut values) }
+                ops.push(t)
+                before = .Binary
+            }
+        }
+    }
+    if !(before is .Operand) { complain(mut sh, ["invalid expression; expected an expression at the end."]); return .None }
+    while !ops.is_empty() {
+        if ops[ops.len() - 1] is .Open {
+            complain(mut sh, ["invalid expression; I was expecting to find a ')' somewhere but did not see one."])
+            return .None
+        }
+        reduce(mut e, mut ops, mut values)
+    }
+    .Some(values[0])
+}
+
+/// Applies the operator on top of the stack to the values it takes.
+priv fn reduce(mut e: Expression, mut ops: Vec<Token>, mut values: Vec<u32>) {
+    let right = values.try_pop() ?? 0
+    if ops.try_pop() is .Some(.Binary(op)) {
+        let left = values.try_pop() ?? 0
+        values.push(e.add(.Joined { op, left, right }))
+    } else { values.push(e.add(.Not(right))) }
+}

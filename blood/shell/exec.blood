@@ -412,7 +412,7 @@ priv fn Shell.open_error(mut sh: Shell, path: [u8], e: Error, writing: bool) -> 
 priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
     let lowest: u32 = 0
     while lowest < MAX_FD && !(sh.env.fd(lowest) is .Closed) { lowest += 1 }
-    if lowest.to_u64() < sh.env.open_files { return false }
+    if lowest.to_u64() < sh.env.limits.soft[OPEN_FILES] { return false }
     sh.report([path, ": Too many open files"])
     true
 }

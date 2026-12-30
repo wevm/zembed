@@ -191,7 +191,7 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         copy[0] = base.to_vec()
         sh.program = if sh.bare { [] } else { name.to_vec() }
         sh.bare = false
-        return sh.run_provided(x, base, copy)?
+        return sh.run_provided(x, tree, base, copy)?
     }
     let at: u64 = 0
     while at <= name.len() {
@@ -207,9 +207,9 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
 }
 
 /// Runs one of the shell's own programs.
-priv fn Shell.run_provided(mut sh: Shell, x: u64, name: [u8], argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+priv fn Shell.run_provided(mut sh: Shell, x: u64, tree: syntax.Tree, name: [u8], argv: [Vec<u8>]) needs { files.Host } fails { Error } {
     if find_runner(name) is .Some(id) {
-        if sh.run_runner(id, argv)? is .Some(status) { sh.finish(status) }
+        if sh.run_runner(id, tree, argv)? is .Some(status) { sh.finish(status) }
         return
     }
     if find_tool(name) is .Some(id) {
@@ -266,7 +266,7 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         sh.program = if sh.bare { [] } else { found.path.clone() }
         sh.bare = false
         if find_runner(name) is .Some(_) || find_tool(name) is .Some(_) || find_stream(name) is .Some(_) {
-            return sh.run_provided(x, name, argv)?
+            return sh.run_provided(x, tree, name, argv)?
         }
     }
     if sh.call_host(x, argv, .Missing)? { return }
