@@ -1,0 +1,106 @@
+// The interpreter: programs over every group of instructions answer as the Zig engine does, in one
+// piece, in slices and on a heap that collects.
+namespace python.vm_tests
+
+/// Planted defects: what a stop between two slices may change.
+@derive(Copy, Eq)
+enum Bug {
+    None
+    /// A stop costs a unit of fuel.
+    ChargesStop
+    /// A stop collects, so the heap's layout depends on the slices.
+    Collects
+    /// The output that a slice leaves is lost.
+    DropsOutput
+}
+
+fn boot(memory: u32, source: [u8]) -> python.Machine {
+    let m = python.world_tests.started(python.Options { memory, fuel: 5_000_000 })
+    assert m.start(source, b"main.py")
+    m
+}
+
+/// The hash the recording takes: the heap with the slots above each stack pointer zeroed, which a
+/// frame leaves as the arena held them.
+fn heap_hash(mut m: python.Machine) -> u64 {
+    let at = python.HEAP_FIRST
+    while at < m.vm.heap.top {
+        let size = m.vm.heap.size(at)
+        if m.vm.heap.kind(at) == .Frame {
+            let sp = m.vm.heap.get(at, python.F_SP).as_small().to_u32()
+            m.vm.heap.zero(at + python.HEADER_SIZE + 8 * sp, at + size)
+        }
+        at += size
+    }
+    js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0)
+}
+
+fn answers(mut m: python.Machine, status: u32, v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run) -> bool {
+    status == run.status && std.bytes.eq(m.vm.stdout, v.stdout) && std.bytes.eq(m.vm.stderr, v.stderr)
+        && 5_000_000 - m.vm.fuel == run.fuel && m.vm.heap.top == run.top && m.vm.collections == run.collections
+        && python.gc.verify(m.vm) && heap_hash(mut m) == run.heap
+}
+
+/// Runs `v` in one piece.
+fn whole(v: python.vm_vectors_tests.Vector, source: [u8], run: python.vm_vectors_tests.Run) -> bool {
+    let m = boot(run.memory, source)
+    let stop = m.run(5_000_000)
+    let .Done(r) = stop else { return false }
+    answers(mut m, r.status.to_u32(), v, run)
+}
+
+/// Runs `v` in slices of a drawn length.
+fn sliced(v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run, slice: u64, bug: Bug) -> bool {
+    let m = boot(run.memory, v.source)
+    for _ in 0..run.fuel + 2 {
+        if m.run(slice) is .Done(r) { return answers(mut m, r.status.to_u32(), v, run) }
+        match bug {
+            .ChargesStop => m.vm.fuel -= 1,
+            .Collects => m.collect(),
+            .DropsOutput => m.vm.stdout.clear(),
+            .None => {},
+        }
+    }
+    false
+}
+
+fn slices(mut t: std.Tape, bug: Bug) -> bool {
+    let v = python.vm_vectors_tests.VECTORS[t.pick(python.vm_vectors_tests.VECTORS.len())]
+    let run = v.runs[t.pick(2)]
+    sliced(v, run, 1 + t.pick(400), bug)
+}
+
+test "each program answers as Zig does" {
+    for v in python.vm_vectors_tests.VECTORS { for run in v.runs { assert whole(v, v.source, run) } }
+}
+
+test "a program in slices ends as it does in one piece" {
+    verify.property(seed: 81, trials: 60) { mut t => slices(mut t, .None) }
+}
+
+/// Swaps an operator of the program's source, as an interpreter with a wrong instruction would.
+fn swapped(v: python.vm_vectors_tests.Vector, from: u8, to: u8) -> Vec<u8> {
+    let source = v.source.to_vec()
+    for i in 0..source.len() { if source[i] == from { source[i] = to } }
+    source
+}
+
+test "the vectors catch a wrong instruction" {
+    for v in python.vm_vectors_tests.VECTORS {
+        if v.name == "arithmetic" {
+            assert !whole(v, swapped(v, '-', '+'), v.runs[0])
+            assert !whole(v, swapped(v, '<', '>'), v.runs[0])
+            assert !whole(v, swapped(v, '&', '|'), v.runs[0])
+        }
+    }
+}
+
+priv fn proof(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "slices", seed: 81, trials: 60, shrink_replays: 20 }) { mut t => slices(mut t, bug) }
+}
+
+test "the slices catch planted defects" {
+    verify.breaks("a stop charges fuel", proof(.ChargesStop), .{}).assert_caught()
+    verify.breaks("a stop collects", proof(.Collects), .{}).assert_caught()
+    verify.breaks("a stop drops output", proof(.DropsOutput), .{}).assert_caught()
+}

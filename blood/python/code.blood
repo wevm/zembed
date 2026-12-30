@@ -163,6 +163,9 @@ pub enum Op {
     PrintExpr
 }
 
+/// The count of instructions.
+pub const OP_COUNT: u32 = 101
+
 const OP_ALL: [Op; 101] = [
     .Nop, .PopTop, .Copy, .Swap, .LoadConst, .LoadFast, .StoreFast, .DeleteFast, .LoadDeref, .StoreDeref, .DeleteDeref,
     .LoadFastAndClear, .SwapCell, .StoreCell, .LoadClosure, .LoadGlobal, .StoreGlobal, .DeleteGlobal, .LoadName,
