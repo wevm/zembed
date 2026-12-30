@@ -1178,6 +1178,22 @@ const Lines = struct {
     }
 };
 
+/// Prints the `count` lines that `at` has passed last. It walks back only over lines it prints.
+fn printBefore(st: *State, t: Target, at: Lines, count: u32) Error!void {
+    assert(count <= at.n);
+    var it = at;
+    for (0..count) |_| {
+        const k = std.mem.findScalarLast(u8, it.data[0 .. it.pos - 1], it.term);
+        it.pos = if (k) |end| @intCast(end + 1) else 0;
+    }
+    it.n -= count;
+    for (0..count) |_| {
+        const line = it.next().?;
+        try printLine(st, t, it.n, line, false);
+    }
+    assert(it.n == at.n);
+}
+
 /// Searches one input line by line. Returns the matching lines and matches.
 fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
     assert(st.status <= 2);
@@ -1188,9 +1204,9 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
     var hits: u64 = 0;
     var last: ?u64 = null;
     var after: u32 = 0;
-    var before: std.ArrayList(struct { n: u64, line: Bytes }) = .empty;
     const context = o.before > 0 or o.after > 0;
     for (0..data.len + 1) |_| {
+        const from = it.pos;
         const line = it.next() orelse break;
         defer _ = st.scratch.reset(.retain_capacity);
         if (o.max_count) |m| if (lines >= m and after == 0) break;
@@ -1207,15 +1223,14 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
         }
         if (!print) continue;
         if (found or o.passthru) {
-            const first = if (before.items.len > 0) before.items[0].n else it.n;
-            const gap = last == null or first > last.? + 1;
+            const before: u32 = @intCast(@min(o.before, it.n - 1 - (last orelse 0)));
+            const gap = last == null or it.n - before > last.? + 1;
             if (context and st.printed and gap and !o.json) {
                 try put(st, o.separator);
                 try put(st, "\n");
             }
-            for (before.items) |b| try printLine(st, t, b.n, b.line, false);
-            before.clearRetainingCapacity();
-            assert(before.items.len == 0);
+            const passed: Lines = .{ .data = data, .term = it.term, .pos = from, .n = it.n - 1 };
+            try printBefore(st, t, passed, before);
             try printLine(st, t, it.n, line, found);
             st.printed = true;
             last = it.n;
@@ -1224,9 +1239,6 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
             try printLine(st, t, it.n, line, false);
             last = it.n;
             after -= 1;
-        } else if (o.before > 0) {
-            if (before.items.len >= o.before) _ = before.orderedRemove(0);
-            try before.append(st.a, .{ .n = it.n, .line = line });
         }
         if (st.out.items.len > 1 << 16 and !flush(st)) return error.Discard;
     }
@@ -1242,17 +1254,25 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
     const found = try matches(st, data);
     var shown_to: u32 = 0;
     var lines: u64 = 0;
+    // The matches ascend, so each looks only at the text since the one before it.
+    var seen: usize = 0;
+    var start: usize = 0;
+    var end: usize = 0;
+    var newlines: u64 = 0;
     for (found) |caps| {
         const m = caps[0].?;
         if (m.end == m.start and found.len > 1) continue;
-        const start = if (std.mem.findScalarLast(u8, data[0..m.start], '\n')) |k| k + 1 else 0;
         const last = if (m.end > m.start) m.end - 1 else m.end;
-        const end = std.mem.findScalarPos(u8, data, last, '\n') orelse data.len;
+        if (std.mem.findScalarLast(u8, data[seen..m.start], '\n')) |k| start = seen + k + 1;
+        if (end <= last) end = std.mem.findScalarPos(u8, data, last, '\n') orelse data.len;
         assert(start <= m.start);
         assert(end <= data.len);
-        const n = std.mem.count(u8, data[0..start], "\n") + 1;
+        newlines += std.mem.count(u8, data[seen..m.start], "\n");
+        seen = m.start;
+        const n = newlines + 1;
         // A second match on the last line shown adds no line.
-        if (shown_to <= end) lines += std.mem.count(u8, data[@max(start, shown_to)..end], "\n") + 1;
+        const uncounted = data[@min(@max(m.start, shown_to), last)..last];
+        if (shown_to <= end) lines += std.mem.count(u8, uncounted, "\n") + 1;
         if (!print) continue;
         if (o.only) {
             try prefix(st, t, n, m.start - start + 1, ':');
@@ -1266,7 +1286,7 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
             .data = data[0..end],
             .term = '\n',
             .pos = @intCast(from),
-            .n = std.mem.count(u8, data[0..from], "\n"),
+            .n = newlines + std.mem.count(u8, data[start..from], "\n"),
         };
         for (0..data.len + 1) |_| {
             const line = it.next() orelse break;

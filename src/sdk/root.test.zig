@@ -9058,3 +9058,22 @@ test "sh: tr bounds the characters of a set and looks each up once" {
     // A set of 65,280 characters maps a text of 200,000 without a scan of the set for each.
     try expectScript(box.sh, "printf %0200000d 7 | sed 's/0/\u{d7a3}/g' | tr '\u{100}-\u{ffff}' x | cut -c199998-", 0, "xx7\n", "");
 }
+
+test "sh: rg passes over its input once with -B and -U" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep printed these. Work for each line or match on all before it would take minutes.
+    try expectScript(box.sh,
+        \\seq 400000 > f; rg -B 200000 zz f; rg -B 300000 '^400000$' f | cksum
+        \\seq 20 > s; rg -n -B 2 '^(5|6|12|20)$' s | tr '\n' ' '; echo
+        \\rg -U '1\n' f | cksum; rg -Un '9\n1|7' s | tr '\n' ' '; echo
+        \\tr '\n' ' ' < f > g; rg -Uo '9 ' g | wc -l
+    , 0,
+        \\1121926857 2100007
+        \\3-3 4-4 5:5 6:6 -- 10-10 11-11 12:12 -- 18-18 19-19 20:20 
+        \\2978388568 268889
+        \\7:7 9:9 10:10 17:17 
+        \\40000
+        \\
+    , "");
+}
