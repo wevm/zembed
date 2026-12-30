@@ -18,7 +18,7 @@ layer Absent: Backends { fn call(_op: u32, _path: [u8], _arg: [u8], mut _reply: 
 
 const TOOLS: str = r#"{"tools":[{"type":"javascript"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"get"}]},{"type":"tool","name":"calc","actions":[{"name":"same","sync":true},{"name":"fail","sync":true}]}],"files":[{"path":"/work/a","data":"aGk="}]}"#
 
-priv fn realm_image(stored: [u8]) -> cell.Image from { stored } { cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+priv fn realm_image(linked: realm.Aligned) -> cell.Image from { linked } { cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE } }
 
 priv fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
     let named: Vec<Slot> = []

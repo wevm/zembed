@@ -14,6 +14,8 @@ const SNAPSHOT_COLLECT_BYTES: u32 = 65_536
 const SESSION_BIT: u8 = 0x80
 /// A deterministic cell's snapshot sets this bit beside the phase, so a thaw keeps its clock.
 const DETERMINISTIC_BIT: u8 = 0x40
+/// The heap past the realm from which a thaw commits the pages before the reader fills them.
+const POPULATE_AT: u64 = 65_536
 /// The bytes before the engine's snapshot.
 const PREFIX: u64 = 10
 
@@ -75,14 +77,14 @@ pub fn Cell.snapshot_branch(mut c: Cell, image: Image, mut out: Vec<u8>) fails {
 }
 
 /// Opens the cell that `bytes` hold. The host then binds its sources and adapter again.
-pub fn Cell.thaw(limits: Limits, image: Image, bytes: [u8]) -> Cell fails { ThawError } {
+pub fn Cell.thaw(limits: Limits, image: Image, bytes: [u8]) -> Cell needs { Host } fails { ThawError } {
     let c = thaw_as(limits, image, bytes, false)?
     c
 }
 
 /// Opens a session from its snapshot. It can also resume between two turns, with no pending
 /// report.
-pub fn Cell.thaw_session(limits: Limits, image: Image, bytes: [u8]) -> Cell fails { ThawError } {
+pub fn Cell.thaw_session(limits: Limits, image: Image, bytes: [u8]) -> Cell needs { Host } fails { ThawError } {
     let c = thaw_as(limits, image, bytes, true)?
     c
 }
@@ -116,7 +118,7 @@ fn stops_agree(run: cell.run_protocol.State, paused: js.PausedKind) -> bool {
     }
 }
 
-fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell fails { ThawError } {
+fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell needs { Host } fails { ThawError } {
     let .Some(prefix) = read_prefix(bytes) else { fail .InvalidSnapshot }
     if prefix.session != session { fail .InvalidSnapshot }
     let c = match try Cell.create(limits, image) {
@@ -129,6 +131,10 @@ fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell fai
     if bytes.len() >= 22 {
         let top = std.bytes.load_u32_le(bytes, 18)
         if !c.vm.heap.expand(top.to_u64()) { fail .OutOfMemory }
+        // The reader checks the top. A false one commits at most the heap the cell may use.
+        let from = c.vm.pinned.to_u64()
+        let end = std.num.min(top.to_u64(), c.vm.heap.bytes.len())
+        if end >= from + POPULATE_AT { Host.commit(mut c.vm.heap.bytes.items.slice_mut(from, end)) }
     }
     match try js.snapshot.read(mut c.vm, image.template(), bytes[PREFIX..]) {
         .Ok(_) => {},
@@ -151,6 +157,7 @@ fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell fai
     c.vm.deterministic = prefix.deterministic
     c.vm.compiles = true
     c.bind()
+    c.start_populating()
     c
 }
 

@@ -104,7 +104,7 @@ fn Vm.push_frame_line(vm: Vm, i: u32, mut out: Vec<u8>) {
 
 /// The line count `Error.stackTraceLimit` allows: its number, floored, from 0 to 64. An object
 /// reads as NaN rather than calling its `valueOf`. So do a symbol and a bigint, whose conversion
-/// throws an error that needs a stack of its own.
+/// would throw an error whose own trace reads this limit again.
 fn Vm.trace_limit(mut vm: Vm) -> u32 fails { Error } {
     if vm.realm.error_state == 0 { return 64 }
     let v = vm.heap.obj(vm.realm.error_state).value

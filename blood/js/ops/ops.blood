@@ -4,17 +4,17 @@
 namespace js.ops
 
 /// The value in slot `i` of the current frame.
-@inline
+@inline(always)
 priv fn slot(vm: js.Vm, i: u16) -> js.Value { vm.at(vm.frame().base + i.to_u32()) }
 
-@inline
+@inline(always)
 priv fn put_slot(mut vm: js.Vm, i: u16, v: js.Value) {
     let base = vm.frame().base
     vm.put(base + i.to_u32(), v)
 }
 
 /// Constant `k` of the current frame's code.
-@inline
+@inline(always)
 priv fn constant(vm: js.Vm, k: u16) -> js.Value {
     vm.heap.value_at(vm.heap.u32_at(vm.frame().code + 20), k.to_u32())
 }
@@ -22,7 +22,7 @@ priv fn constant(vm: js.Vm, k: u16) -> js.Value {
 priv fn code_flags(vm: js.Vm) -> u16 { vm.heap.code_flags(vm.frame().code) }
 
 /// Whether the current frame's code is strict.
-@inline
+@inline(always)
 priv fn strict_code(vm: js.Vm) -> bool { code_flags(vm) & js.CODE_SLOPPY == 0 }
 
 pub fn new_box(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
@@ -46,7 +46,7 @@ pub fn uninitialized(mut vm: js.Vm, index: u32) -> js.Error {
 }
 
 /// The box of capture `i` of the current frame's closure.
-@inline
+@inline(always)
 pub fn cap_box(vm: js.Vm, i: u16) -> js.Value {
     let closure = vm.frame().closure
     assert i.to_u32() < vm.heap.u32_at(closure + 44)
@@ -198,7 +198,7 @@ pub fn op(mut vm: js.Vm, end: u32, o: js.Op, u: u16, target: u32, next: u32) -> 
 }
 
 /// `resolved_write` has no operand. Every other global opcode names a constant.
-@inline
+@inline(always)
 priv fn constant_or_hole(vm: js.Vm, o: js.Op, u: u16) -> js.Value {
     if o == .ResolvedWrite { js.HOLE } else { constant(vm, u) }
 }

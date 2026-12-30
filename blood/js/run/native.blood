@@ -109,7 +109,7 @@ priv fn fast_native(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Valu
 }
 
 /// Publishes `v` as the call's result and spends the call's fuel.
-@inline
+@inline(always)
 priv fn landed(mut vm: js.Vm, ret_sp: u32, v: js.Value) -> Went {
     vm.put(ret_sp, v)
     vm.fuel -= 1

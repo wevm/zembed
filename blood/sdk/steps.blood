@@ -144,7 +144,9 @@ fn Runtime.thaw_cell(rt: Runtime, policy: u64, base: Limits, image: cell.Image, 
     let bytes = rt.take_locales(saved)?
     // An unset check count leaves the snapshot's budget under the runtime's ceiling.
     let limits = base.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
-    let thawed = if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
+    let thawed = provide { Plain } {
+        if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
+    }
     let raw = match move thawed {
         .Ok(raw) => move raw,
         .Err(e) => { fail thaw_error(e) },

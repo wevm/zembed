@@ -174,25 +174,18 @@ priv fn concat_int(mut vm: js.Vm, end: u32, a: js.Value, b: js.Value) -> bool fa
     let len = vm.heap.str_len(k)
     if len > (1 << 30) - 32 { return false }
     // An integer of at most 2^53 prints as its decimal digits, as Number::toString does.
+    if !num_first {
+        let cell = vm.heap.append_integer(k, x)?
+        vm.land(end - 2, js.Value.string(cell))
+        return true
+    }
     let digits: [u8; 24] = [0; 24]
-    let at: u64 = 24
-    let rest = x.abs().to_u64()
-    while true {
-        at -= 1
-        digits[at] = (rest % 10).to_u8() + '0'
-        rest /= 10
-        if rest == 0 { break }
-    }
-    if x < 0.0 {
-        at -= 1
-        digits[at] = '-'
-    }
-    let count = (24 - at).to_u32()
+    let first = js.number.integer_text(x, mut digits)
+    assert first < 24
+    let count = (24 - first).to_u32()
     let cell = vm.heap.new_string(len + count, false)?
-    let from = cell + 16
-    let digits_at = if num_first { from } else { from + len }
-    vm.heap.move_bytes(if num_first { from + count } else { from }, k + 16, len)
-    for i: u32 in 0..count { vm.heap.bytes[(digits_at + i).to_u64()] = digits[at + i.to_u64()] }
+    js.copy_in(mut vm.heap.bytes, (cell + 16).to_u64(), digits[first..24])
+    vm.heap.move_bytes(cell + 16 + count, k + 16, len)
     vm.land(end - 2, js.Value.string(cell))
     true
 }
@@ -239,7 +232,7 @@ priv fn arith(mut vm: js.Vm, end: u32, o: js.Op) fails { js.Error } {
 }
 
 /// ToInt32, with the values that already are one tested first.
-@inline
+@inline(always)
 priv fn int32(x: f64) -> i32 {
     let i = x.to_i32()
     if i.to_f64() == x { i } else { js.number.to_int32(x) }
@@ -247,7 +240,7 @@ priv fn int32(x: f64) -> i32 {
 
 /// Number operator `o` on numbers, other than `**`, which the dispatch loop also runs without
 /// leaving it.
-@inline
+@inline(always)
 pub fn numeric(o: js.Op, x: f64, y: f64) -> f64 {
     match o {
         .Sub => x - y,
@@ -276,7 +269,7 @@ priv fn bitwise(o: js.Op, x: f64, y: f64) -> f64 {
 }
 
 /// The `%` of two numbers (ECMA-262 6.1.6.1.6 Number::remainder).
-@inline
+@inline(always)
 priv fn rem(x: f64, y: f64) -> f64 {
     // Non-negative integers below 2^32 take the integer remainder. A dividend of -0 has a sign to
     // keep, so its bits must be those of the converted integer.

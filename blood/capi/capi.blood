@@ -85,9 +85,9 @@ fn cell_code(result: Result<(), sdk.Error>) -> i32 {
 }
 
 /// The realm the runtime's cells restore: its own setup image, or `linked`, the program's.
-fn realm_of(own: [u8], linked: [u8]) -> cell.Image from { own, linked } {
+fn realm_of(own: [u8], linked: realm.Aligned) -> cell.Image from { own, linked } {
     let set = !own.is_empty()
-    cell.Image { stored: if set { own } else { linked }, linked, engine: realm.ENGINE, prelude: realm.PRELUDE, id: if set { 1 } else { 0 } }
+    cell.Image { stored: if set { own } else { linked.bytes }, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE, id: if set { 1 } else { 0 } }
 }
 
 // ## Runtimes

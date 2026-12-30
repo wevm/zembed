@@ -8,10 +8,10 @@ pub struct Units { bytes: [u8], wide: bool }
 /// The units of ASCII or Latin-1 `text`.
 pub fn Units.narrow(text: [u8]) -> Units { Units { bytes: text, wide: false } }
 
-@inline
+@inline(always)
 pub fn Units.len(u: Units) -> u32 { (if u.wide { u.bytes.len() / 2 } else { u.bytes.len() }).to_u32() }
 
-@inline
+@inline(always)
 pub fn Units.at(u: Units, i: u32) -> u16 {
     if u.wide { std.bytes.load_u16_le(u.bytes, i.to_u64() * 2) } else { u.bytes[i.to_u64()].to_u16() }
 }
@@ -23,5 +23,5 @@ pub fn Units.range(u: Units, from: u32, to: u32) -> Units {
 }
 
 /// The units of string cell `at`.
-@inline
+@inline(always)
 pub fn Heap.units(h: Heap, at: u32) -> Units { Units { bytes: h.unit_bytes(at), wide: h.is_wide(at) } }

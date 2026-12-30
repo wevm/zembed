@@ -247,15 +247,23 @@ fn entry_room(vm: js.Vm, o: js.Object) -> u32 { if o.a == 0 { 0 } else { (vm.hea
 /// The index of collection `c`, built if it has none, or 0 when it is small or the heap
 /// has no room for one, where a lookup scans the entries instead. The checks on `d` keep a
 /// snapshot's bytes from naming another cell as an index.
-fn index_cell(mut vm: js.Vm, c: js.Value) -> u32 {
-    let o = vm.obj(c)
+@inline(always)
+fn index_cell(mut vm: js.Vm, c: js.Value, o: js.Object) -> u32 {
     if o.b < INDEX_MIN { return 0 }
     let slots = entry_room(vm, o) * 2
     assert slots & (slots - 1) == 0
     if o.d != 0 && o.d % 16 == 0 && o.d.to_u64() + 16 <= vm.heap.top.to_u64() {
-        let h = vm.heap.header(o.d)
-        if h.kind == js.KIND_RAW && h.flags == js.RAW_BYTES && h.size == 16 + slots * 4 { return o.d }
+        // The header's first word without its mark: the kind, the flags and the size.
+        let head = vm.heap.u64_at(o.d) & 0xFFFF_FFFF_0000_FFFF
+        let want = js.KIND_RAW.to_u64() | js.RAW_BYTES.to_u64() << 8 | (16 + slots * 4).to_u64() << 32
+        if head == want { return o.d }
     }
+    build_index(mut vm, c, o, slots)
+}
+
+/// Builds the index of `slots` slots for `index_cell`.
+@inline(never)
+fn build_index(mut vm: js.Vm, c: js.Value, o: js.Object, slots: u32) -> u32 {
     let cell = vm.heap.raw_cell(js.RAW_BYTES, slots * 4) catch {
         _ => return 0,
     }
@@ -293,9 +301,9 @@ struct Probe {
 fn find(mut vm: js.Vm, c: js.Value, k: js.Value) -> Option<u32> { probe(mut vm, c, k).entry }
 
 fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
-    if vm.obj(c).a == 0 { return Probe { entry: .None, vacant: 0 } }
-    let cell = index_cell(mut vm, c)
     let o = vm.obj(c)
+    if o.a == 0 { return Probe { entry: .None, vacant: 0 } }
+    let cell = index_cell(mut vm, c, o)
     if cell == 0 {
         for i in 0..o.b {
             let have = vm.heap.value_at(o.a, i * 2)

@@ -144,7 +144,7 @@ priv fn copy_of(mut vm: js.Vm, kind: js.typed.Kind, src: js.Value) -> js.Value f
 }
 
 /// The heap offset of the first element of typed array `ta`, which owns a fresh buffer.
-@inline
+@inline(always)
 priv fn first_byte(vm: js.Vm, ta: js.Value) -> u32 { vm.obj(vm.obj(ta).value).a + 16 }
 
 /// Copies `n` elements from `src` to `dst` between two kinds of one content type: bytes for equal
