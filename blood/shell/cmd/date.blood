@@ -1,4 +1,142 @@
-// A stub of src/shell/date.zig at 6818f0cd, which has yet to be ported.
+// Ports the command of src/shell/date.zig at 540b43a6: GNU coreutils 9 `date` with BSD's `-j`, `-f`
+// and `-v`. The clock is the shell's. `shell.date` reads and writes the times.
 namespace shell.cmd.date
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_ADJUST: u64 = 16
+
+struct Options {
+    utc: bool = false
+    date: Option<Vec<u8>> = Option.None
+    reference: Option<Vec<u8>> = Option.None
+    format: Option<Vec<u8>> = Option.None
+    /// The format that `-I`, `--rfc-3339` or `-R` stands for.
+    preset: Option<str> = Option.None
+    extra: Option<Vec<u8>> = Option.None
+    no_set: bool = false
+    input: Option<Vec<u8>> = Option.None
+    adjust: Vec<Vec<u8>> = []
+}
+
+priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("date", parts, 1)) }
+
+/// Reads the command line. Returns a status if it is wrong.
+priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: [u8] = argv[i]
+        i += 1
+        if arg.len() > 1 && arg[0] == '+' {
+            if o.preset is .Some(_) { return multiple(mut sh) }
+            if o.format is .None { o.format = .Some(arg[1..].to_vec()) } else if o.extra is .None { o.extra = .Some(arg.to_vec()) }
+        } else if arg == b"-u" || arg == b"--utc" || arg == b"--universal" {
+            o.utc = true
+        } else if arg == b"-d" || arg == b"--date" || arg == b"-r" || arg == b"--reference" {
+            if i == argv.len() { return refuse(mut sh, ["option requires an argument -- '", arg[arg.len() - 1..], "'"]) }
+            if arg == b"-d" || arg == b"--date" { o.date = .Some(argv[i].clone()) } else { o.reference = .Some(argv[i].clone()) }
+            i += 1
+        } else if shell.starts(arg, "--date=") {
+            o.date = .Some(arg[7..].to_vec())
+        } else if shell.starts(arg, "--reference=") {
+            o.reference = .Some(arg[12..].to_vec())
+        } else if shell.starts(arg, "-d") {
+            o.date = .Some(arg[2..].to_vec())
+        } else if shell.starts(arg, "-r") {
+            o.reference = .Some(arg[2..].to_vec())
+        } else if preset(arg) is .Some(p) {
+            if o.preset is .Some(_) || o.format is .Some(_) { return multiple(mut sh) }
+            if p.format is .None { return refuse(mut sh, ["invalid argument ‘", p.value, "’ for ‘", p.option, "’"]) }
+            o.preset = p.format
+        } else if arg == b"-j" {
+            o.no_set = true
+        } else if arg == b"-f" || arg == b"-v" {
+            if i == argv.len() { return refuse(mut sh, ["option requires an argument -- '", arg[1..], "'"]) }
+            if arg[1] == 'f' { o.input = .Some(argv[i].clone()) } else { o.push_adjust(argv[i]) }
+            i += 1
+        } else if shell.starts(arg, "-v") {
+            o.push_adjust(arg[2..])
+        } else if arg.len() > 1 && arg[0] == '-' {
+            return refuse(mut sh, ["invalid option -- '", arg[1..2], "'"])
+        } else if o.extra is .None {
+            o.extra = .Some(arg.to_vec())
+        }
+    }
+    if o.date is .Some(_) && o.reference is .Some(_) {
+        return refuse(mut sh, ["the options to specify dates for printing are mutually exclusive"])
+    }
+    if o.extra is .Some(e) && !o.no_set { refuse(mut sh, ["extra operand ‘", e, "’"]) } else { .None }
+}
+
+priv fn Options.push_adjust(mut o: Options, spec: [u8]) { if o.adjust.len() < MAX_ADJUST { o.adjust.push(spec.to_vec()) } }
+
+/// An option that stands for a format. It has none if the option's value is wrong.
+priv struct Preset { format: Option<str>, option: str, value: Vec<u8> }
+
+priv fn preset(arg: [u8]) -> Option<Preset> {
+    if shell.starts(arg, "-I") || shell.starts(arg, "--iso-8601") {
+        let value: [u8] = if arg[1] == 'I' { arg[2..] } else if arg.len() > 11 { arg[11..] } else { "" }
+        return .Some(Preset { format: shell.date.iso(value), option: "--iso-8601", value: value.to_vec() })
+    }
+    if shell.starts(arg, "--rfc-3339=") {
+        return .Some(Preset { format: shell.date.rfc3339(arg[11..]), option: "--rfc-3339", value: arg[11..].to_vec() })
+    }
+    if arg == b"-R" || arg == b"--rfc-email" || arg == b"--rfc-2822" {
+        return .Some(Preset { format: .Some(shell.date.RFC_EMAIL), option: "-R", value: [] })
+    }
+    .None
+}
+
+/// Reports a second format.
+priv fn multiple(mut sh: shell.Shell) -> Option<u8> needs { files.Host } {
+    sh.usage(["date: multiple output formats specified"])
+    .Some(1)
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options {}
+    if o.read(mut sh, argv) is .Some(status) { return status }
+    let z = if o.utc { shell.date.Zone {} } else { shell.date.zone(sh.scalar_or("TZ", "UTC")) }
+    let now = shell.date.Instant.of(sh.clock_now())
+    if o.reference is .Some(path) {
+        if sh.stat(path) is .Some(st) {
+            now = shell.date.Instant.of(st.meta.mtime)
+        } else if shell.date.all_digits(path) {
+            // BSD reads digits that name no file as seconds since the epoch.
+            now = shell.date.Instant { t: shell.parse_i64(path) ?? 0, ns: 0 }
+        } else {
+            sh.usage(["date: ", path, ": No such file or directory"])
+            return 1
+        }
+    }
+    if o.no_set && o.extra is .Some(operand) {
+        let read = match o.input {
+            .Some(fmt) => shell.date.strptime(fmt, operand, now.t, z)
+            .None => shell.date.operand(operand, now.t, z)
+        }
+        let .Some(t) = read else {
+            if o.input is .Some(fmt) { sh.usage(["Failed conversion of ``", operand, "'' using format ``", fmt, "''"]) }
+            sh.write(2, shell.date.BSD_USAGE)?
+            return 1
+        }
+        now = shell.date.Instant { t, ns: 0 }
+    }
+    for spec in o.adjust {
+        let .Some(t) = shell.date.adjust(spec, now.t, z) else {
+            sh.usage(["date: ", spec, ": illegal time adjustment"])
+            return 1
+        }
+        now.t = t
+    }
+    if o.date is .Some(text) {
+        let .Some(t) = shell.date.parse(text, now, z) else {
+            sh.usage(["date: invalid date ‘", text, "’"])
+            return 1
+        }
+        now = t
+    }
+    let out: Vec<u8> = []
+    let fmt = match o.format { .Some(f) => f.clone(), .None => std.bytes.of_str(o.preset ?? shell.date.DEFAULT) }
+    shell.date.format(mut out, fmt, shell.date.Moment.of(z, now.t, now.ns))?
+    out.push('\n')
+    sh.write(1, out)?
+    0
+}
