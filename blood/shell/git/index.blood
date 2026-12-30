@@ -1,0 +1,77 @@
+// Ports src/shell/git/index.zig at 540b43a6: the index in version 2 of
+// Documentation/gitformat-index.txt. It has the entries in the order of their paths and then a SHA-1 of
+// all before it. The times, the inode and the owner of an entry are zero, since the volume keeps none.
+namespace shell.git
+
+/// A file of the index, a tree or the work tree. Only the index has a size.
+pub struct Item { path: Vec<u8>, id: [u8; 20], mode: u32, size: u32 = 0 }
+
+/// The most entries of an index.
+pub const MAX_ENTRIES: u32 = 1 << 20
+
+priv fn read_u32(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() << 24 | data[at + 1].to_u32() << 16 | data[at + 2].to_u32() << 8 | data[at + 3].to_u32()
+}
+
+/// Reads the file of an index. An empty file is an empty index. The checksum counts for nothing.
+pub fn parse_index(data: [u8]) -> Vec<Item> fails { Corrupt } {
+    let out: Vec<Item> = []
+    if data.is_empty() { return out }
+    if data.len() < 32 || data[..4] != b"DIRC" || read_u32(data, 4) != 2 { fail Corrupt {} }
+    let n = read_u32(data, 8)
+    if n > MAX_ENTRIES { fail Corrupt {} }
+    let at: u64 = 12
+    for _ in 0..n {
+        if at + 62 > data.len() { fail Corrupt {} }
+        let len = ((data[at + 60] & 15).to_u64() << 8) + data[at + 61].to_u64()
+        if at + 62 + len >= data.len() { fail Corrupt {} }
+        let id = ZERO
+        for k in 0u64..20 { id[k] = data[at + 40 + k] }
+        out.push(Item { path: data[at + 62..at + 62 + len].to_vec(), id, mode: read_u32(data, at + 24), size: read_u32(data, at + 36) })
+        at += (62 + len + 8) / 8 * 8
+    }
+    out
+}
+
+/// The file of an index with entries in any order.
+pub fn encode_index(mut items: Vec<Item>) -> Vec<u8> {
+    items.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    let out: Vec<u8> = b"DIRC".to_vec()
+    push_u32(mut out, 2)
+    push_u32(mut out, items.len().to_u32())
+    for e in items {
+        let start = out.len()
+        push_zeros(mut out, 24)
+        push_u32(mut out, e.mode)
+        push_zeros(mut out, 8)
+        push_u32(mut out, e.size)
+        out.push_bytes(e.id)
+        let len = std.num.min(e.path.len(), 0xfff)
+        out.push((len >> 8).to_u8())
+        out.push((len & 255).to_u8())
+        out.push_bytes(e.path)
+        push_zeros(mut out, 8 - (out.len() - start) % 8)
+    }
+    let sum = std.crypto.sha1(out)
+    out.push_bytes(sum)
+    out
+}
+
+priv fn push_zeros(mut out: Vec<u8>, n: u64) { for _ in 0..n { out.push(0) } }
+
+priv fn push_u32(mut out: Vec<u8>, v: u32) { for shift in [24u32, 16, 8, 0] { out.push((v >> shift & 255).to_u8()) } }
+
+/// Where `path` is among sorted items, or where it would go, and whether it is there.
+pub fn find(items: [Item], path: [u8]) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = items.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.bytes.cmp(items[mid].path, path) {
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+            .Equal => return (mid, true)
+        }
+    }
+    (lo, false)
+}

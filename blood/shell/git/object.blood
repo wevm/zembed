@@ -1,0 +1,231 @@
+// Ports src/shell/git/object.zig at 540b43a6: git's objects, by Documentation/gitformat-loose.txt and
+// the `tree` and `commit` parsers of git's object.c. An object's name is the SHA-1 of its header and
+// its bytes.
+namespace shell.git
+
+const ZERO: [u8; 20] = [0; 20]
+
+@derive(Copy, Eq)
+pub enum Kind { Blob, Tree, Commit, Tag }
+
+pub const MODE_FILE: u32 = 0x81a4
+pub const MODE_PROGRAM: u32 = 0x81ed
+pub const MODE_LINK: u32 = 0xa000
+pub const MODE_TREE: u32 = 0x4000
+pub const MODE_SUBMODULE: u32 = 0xe000
+
+/// The most bytes that an object holds.
+pub const MAX_OBJECT: u64 = 64 << 20
+
+/// Bytes that are no object of git.
+pub struct Corrupt {}
+
+pub struct Object { kind: Kind, data: Vec<u8> }
+
+fn kind_name(k: Kind) -> str { match k { .Blob => "blob", .Tree => "tree", .Commit => "commit", .Tag => "tag" } }
+
+pub fn push_hex(mut out: Vec<u8>, id: [u8]) { for b in id { for d in [b >> 4, b & 15] { out.push("0123456789abcdef".byte(d.to_u64())) } } }
+
+/// The object name that 40 hexadecimal digits spell.
+pub fn parse_hex(text: [u8]) -> Option<[u8; 20]> {
+    if text.len() != 40 { return .None }
+    let out = ZERO
+    for i in 0..40u64 {
+        let c = text[i] | 32
+        let digit = if shell.is_digit(text[i]) { text[i] - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        out[i / 2] = out[i / 2] << 4 | digit
+    }
+    .Some(out)
+}
+
+/// The header of an object and then its bytes.
+priv fn whole(kind: Kind, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + 32)
+    out.push_bytes(kind_name(kind))
+    out.push(' ')
+    out.push_u64(data.len())
+    out.push(0)
+    out.push_bytes(data)
+    out
+}
+
+/// The name of an object.
+pub fn name(kind: Kind, data: [u8]) -> [u8; 20] { std.crypto.sha1(whole(kind, data)) }
+
+/// The file of a loose object: a zlib stream in stored blocks.
+pub fn deflate(kind: Kind, data: [u8]) -> Vec<u8> {
+    let plain = whole(kind, data)
+    let out: Vec<u8> = [0x78, 0x9c]
+    let at: u64 = 0
+    while at < plain.len() {
+        let n = std.num.min(plain.len() - at, 65535)
+        out.push(0)
+        for b in [n & 255, n >> 8, n & 255 ^ 255, n >> 8 ^ 255] { out.push(b.to_u8()) }
+        out.push_bytes(plain[at..at + n])
+        at += n
+    }
+    // An empty block ends the stream.
+    out.push_bytes([1u8, 0, 0, 255, 255])
+    let sum = std.compress.deflate.adler32(plain)
+    for shift in [24u32, 16, 8, 0] { out.push((sum >> shift & 255).to_u8()) }
+    out
+}
+
+/// Reads the file of a loose object. The checksum at its end must be there and can be wrong.
+pub fn inflate(file: [u8]) -> Object fails { Corrupt } {
+    if file.len() < 2 || file[0] & 15 != 8 || file[0] >> 4 > 7 { fail Corrupt {} }
+    let plain: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: MAX_OBJECT + 32 }
+    let read = try std.compress.deflate.inflate_consumed_into(file[2..], options, 32768, mut plain)
+    let .Ok(end) = read else { fail Corrupt {} }
+    if end.consumed + 6 > file.len() { fail Corrupt {} }
+    let nul = shell.find_or_end(plain, 0, 0)
+    let space = shell.find_or_end(plain[..nul], 0, ' ')
+    if nul == plain.len() || space == nul { fail Corrupt {} }
+    let word = plain[..space]
+    let kind: Kind = if word == b"blob" { .Blob } else if word == b"tree" { .Tree } else if word == b"commit" { .Commit } else if word == b"tag" { .Tag } else { fail Corrupt {} }
+    let .Some(n) = shell.parse_u32(plain[space + 1..nul]) else { fail Corrupt {} }
+    if n.to_u64() != plain.len() - nul - 1 { fail Corrupt {} }
+    Object { kind, data: plain[nul + 1..].to_vec() }
+}
+
+/// An entry of a tree.
+pub struct TreeEntry { mode: u32, name: Vec<u8>, id: [u8; 20] }
+
+pub fn parse_tree(data: [u8]) -> Vec<TreeEntry> fails { Corrupt } {
+    let out: Vec<TreeEntry> = []
+    let i: u64 = 0
+    while i < data.len() {
+        let space = shell.find_or_end(data, i, ' ')
+        let nul = shell.find_or_end(data, space, 0)
+        if nul + 21 > data.len() { fail Corrupt {} }
+        let .Some(mode) = shell.parse_u64_base(data[i..space], 8) else { fail Corrupt {} }
+        if mode > 0xffff_ffff { fail Corrupt {} }
+        let id = ZERO
+        for k in 0u64..20 { id[k] = data[nul + 1 + k] }
+        out.push(TreeEntry { mode: mode.to_u32(), name: data[space + 1..nul].to_vec(), id })
+        i = nul + 21
+    }
+    out
+}
+
+/// git's order of entries: by name, as if the name of a tree ended in `/`.
+priv fn entry_order(x: TreeEntry, y: TreeEntry) -> std.Ordering {
+    let n = std.num.min(x.name.len(), y.name.len())
+    let order = std.bytes.cmp(x.name[..n], y.name[..n])
+    if order != .Equal { return order }
+    let a = x.after(n)
+    let b = y.after(n)
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn TreeEntry.after(e: TreeEntry, n: u64) -> u8 { if e.name.len() > n { e.name[n] } else if e.mode == MODE_TREE { '/' } else { 0 } }
+
+fn push_octal(mut out: Vec<u8>, v: u32) {
+    let shift: u32 = 30
+    while shift > 0 && v >> shift == 0 { shift -= 3 }
+    while true {
+        out.push('0' + (v >> shift & 7).to_u8())
+        if shift == 0 { return }
+        shift -= 3
+    }
+}
+
+/// The bytes of a tree with entries in any order.
+pub fn encode_tree(mut entries: Vec<TreeEntry>) -> Vec<u8> {
+    entries.sort_by({ x, y => entry_order(x, y) })
+    let out: Vec<u8> = []
+    for e in entries {
+        push_octal(mut out, e.mode)
+        out.push(' ')
+        out.push_bytes(e.name)
+        out.push(0)
+        out.push_bytes(e.id)
+    }
+    out
+}
+
+/// A person and a time, as the `author` and `committer` lines of a commit hold them.
+pub struct Signature {
+    name: Vec<u8> = []
+    email: Vec<u8> = []
+    time: i64 = 0
+    /// Minutes east of UTC.
+    offset: i64 = 0
+}
+
+pub fn Signature.push(s: Signature, mut out: Vec<u8>) {
+    out.push_bytes(s.name)
+    out.push_bytes(" <")
+    out.push_bytes(s.email)
+    out.push_bytes("> ")
+    out.push_i64(s.time)
+    out.push_bytes(if s.offset < 0 { " -" } else { " +" })
+    let minutes = s.offset.abs()
+    shell.push_padded(mut out, minutes / 60, 2, '0')
+    shell.push_padded(mut out, minutes % 60, 2, '0')
+}
+
+pub fn parse_signature(text: [u8]) -> Option<Signature> {
+    let open = shell.find_or_end(text, 0, '<')
+    let close = shell.find_or_end(text, open, '>')
+    if close == text.len() { return .None }
+    let rest = shell.trim(text[close + 1..], " ")
+    let space = shell.find_or_end(rest, 0, ' ')
+    if space + 6 != rest.len() { return .None }
+    let zone = rest[space + 1..]
+    let time = shell.parse_i64(rest[..space])?
+    let offset = shell.parse_i64(zone[1..3])? * 60 + shell.parse_i64(zone[3..5])?
+    .Some(Signature {
+        name: shell.trim_right(text[..open], " ").to_vec(), email: text[open + 1..close].to_vec(), time, offset: if zone[0] == '-' { -offset } else { offset }
+    })
+}
+
+pub struct Commit {
+    tree: [u8; 20] = ZERO
+    parents: Vec<[u8; 20]> = []
+    author: Signature = Signature {}
+    committer: Signature = Signature {}
+    /// What follows the blank line after the header.
+    message: Vec<u8> = []
+}
+
+pub fn parse_commit(data: [u8]) -> Commit fails { Corrupt } {
+    let end = shell.find_text(data, 0, "\n\n") ?? data.len()
+    let c = Commit { message: if end < data.len() { data[end + 2..].to_vec() } else { [] } }
+    let has_tree = false
+    let has_author = false
+    let has_committer = false
+    let at: u64 = 0
+    while at <= end {
+        let stop = shell.find_or_end(data[..end], at, '\n')
+        let line = data[at..stop]
+        at = stop + 1
+        let space = shell.find_or_end(line, 0, ' ')
+        if space == line.len() { continue }
+        let value = line[space + 1..]
+        let key = line[..space]
+        if key == b"tree" || key == b"parent" {
+            let .Some(id) = parse_hex(value) else { fail Corrupt {} }
+            if key == b"tree" { c.tree = id; has_tree = true } else { c.parents.push(id) }
+        } else if key == b"author" || key == b"committer" {
+            let .Some(who) = parse_signature(value) else { fail Corrupt {} }
+            if key == b"author" { c.author = who; has_author = true } else { c.committer = who; has_committer = true }
+        }
+    }
+    if !has_tree || !has_author || !has_committer { fail Corrupt {} }
+    c
+}
+
+pub fn encode_commit(c: Commit) -> Vec<u8> {
+    let out: Vec<u8> = b"tree ".to_vec()
+    push_hex(mut out, c.tree)
+    for p in c.parents { out.push_bytes("\nparent "); push_hex(mut out, p) }
+    out.push_bytes("\nauthor ")
+    c.author.push(mut out)
+    out.push_bytes("\ncommitter ")
+    c.committer.push(mut out)
+    out.push_bytes("\n\n")
+    out.push_bytes(c.message)
+    out
+}
