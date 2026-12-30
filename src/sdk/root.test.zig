@@ -9048,3 +9048,13 @@ test "sh: an array's index wraps past the largest one" {
         \\c=(1 2 3); c[-1]=9; echo ${c[@]} ${c[-3]}; c+=(4 [-1]=5); echo ${c[@]}
     , 0, "2 x x\n2\n3\n1\n1 2 9 1\n1 2 9 5\n", "");
 }
+
+test "sh: tr bounds the characters of a set and looks each up once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU tr printed these, on ASCII sets.
+    try expectScript(box.sh, "echo abcd | tr a-d '[x*3]y'; echo abcd | tr a-c 'xyz[-*]'", 0, "xxxy\nxyzd\n", "");
+    try expectError(error.Limit, box.sh.exec("echo abc | tr a-c '[x*65536]y'"));
+    // A set of 65,280 characters maps a text of 200,000 without a scan of the set for each.
+    try expectScript(box.sh, "printf %0200000d 7 | sed 's/0/\u{d7a3}/g' | tr '\u{100}-\u{ffff}' x | cut -c199998-", 0, "xx7\n", "");
+}

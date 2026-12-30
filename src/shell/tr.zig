@@ -30,33 +30,27 @@ const Set = struct {
     fill_char: u32 = 0,
 };
 
-/// Characters mapped to values: an array for the first 256 and a list for the rest.
+/// Characters mapped to values: an array for the first 256 and a hash map for the rest, since
+/// a set holds up to `max_set` characters and the input looks up each of its own.
 const Table = struct {
     fast: [256]?u32 = @splat(null),
-    keys: std.ArrayList(u32) = .empty,
-    values: std.ArrayList(u32) = .empty,
+    rest: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 
     fn put(t: *Table, a: std.mem.Allocator, key: u32, value: u32) Error!void {
-        assert(t.keys.items.len == t.values.items.len);
-        assert(t.keys.items.len <= max_set);
+        assert(key < raw_base + 256);
+        assert(t.rest.count() <= max_set);
         if (key < 256) {
             t.fast[key] = value;
             return;
         }
-        for (t.keys.items, 0..) |k, i| if (k == key) {
-            t.values.items[i] = value;
-            return;
-        };
-        try t.keys.append(a, key);
-        try t.values.append(a, value);
+        try t.rest.put(a, key, value);
     }
 
     fn get(t: *const Table, key: u32) ?u32 {
-        assert(t.keys.items.len == t.values.items.len);
-        assert(t.keys.items.len <= max_set);
+        assert(key < raw_base + 256);
+        assert(t.rest.count() <= max_set);
         if (key < 256) return t.fast[key];
-        for (t.keys.items, 0..) |k, i| if (k == key) return t.values.items[i];
-        return null;
+        return t.rest.get(key);
     }
 };
 
@@ -265,6 +259,7 @@ fn expand(sh: *Shell, text: Bytes, second: bool) Error!?Set {
         }
         try set.items.append(a, lo);
     }
+    if (set.items.items.len > max_set) return error.Limit;
     return set;
 }
 
@@ -413,11 +408,11 @@ fn bytePlan(plan: *const Plan) ?Bytes256 {
     // A key or value past ASCII needs the decoding run.
     for ([_]*const Table{ plan.first, plan.squeezed }) |table| {
         for (128..256) |c| if (table.fast[c] != null) return null;
-        if (table.keys.items.len > 0) return null;
+        if (table.rest.count() > 0) return null;
     }
     if (plan.map) |m| {
         for (128..256) |c| if (m.fast[c] != null) return null;
-        if (m.keys.items.len > 0) return null;
+        if (m.rest.count() > 0) return null;
     }
     return t;
 }
