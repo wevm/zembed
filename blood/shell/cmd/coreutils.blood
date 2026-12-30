@@ -1,0 +1,12 @@
+// A stub of src/shell/coreutils.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.coreutils
+
+pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+
+pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+
+pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+
+pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+
+pub fn cmp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }

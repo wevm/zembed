@@ -146,6 +146,17 @@ pub fn Shell.report(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
     sh.write(2, text) ?? ()
 }
 
+/// Reports a syntax error of a source of `kind`, as `bash -c` and an interactive `source` name it.
+pub fn Shell.report_syntax(mut sh: Shell, kind: ProgramKind, parts: [[u8]]) needs { files.Host } {
+    let interactive = sh.env.options.interactive
+    let sourced = interactive && kind is .Source
+    if !sourced && (!(sh.env.mode_c && kind is .Main) || interactive) { return sh.report(parts) }
+    let text = concat([sh.env.arg0[..], ": ", if sourced { sh.current_file() } else { "-c" }, ": line ", number(sh.line.to_i64())[..], ": "])
+    for p in parts { text.push_bytes(p) }
+    text.push('\n')
+    sh.write(2, text) ?? ()
+}
+
 /// The name a message starts with: the sourced file, or the shell.
 priv fn Shell.error_name(sh: Shell) -> [u8] from { sh } {
     let file = sh.current_file()

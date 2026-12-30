@@ -1,0 +1,8 @@
+// A stub of src/shell/runners.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.runners
+
+pub fn env(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn nice(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }

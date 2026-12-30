@@ -1,0 +1,1063 @@
+// The processes of src/shell/jobs.zig at 6818f0cd: jobs, stages of pipelines, process
+// substitutions and coprocesses, the pipes between them, and the scheduler.
+//
+// `Kernel.procs` holds the processes in the order they started. The running one is `sh` itself,
+// and its slot `Kernel.at` is vacant, so `Shell.proc` finds a process by its place. A process that
+// needs the kernel runs first (`switch_to`).
+namespace shell
+
+const MAX_PROCS: u64 = 256
+const MAX_PENDING: u64 = 64
+const MAX_PIPES: u64 = 64
+/// A process runs this many steps, or this much time, before another one may.
+const QUANTUM: u32 = 4096
+const QUANTUM_NS: i64 = 10_000_000
+/// A writer waits while its pipe holds this much.
+const PARK_BYTES: u64 = 64 << 10
+const CHILD_SEED: u32 = 0x9e3779b9
+
+/// Process `i`.
+@inline
+pub fn Shell.proc(sh: Shell, i: u64) -> view Shell from { sh } { if i == sh.k.at { sh } else { sh.k.procs[i] } }
+
+/// The place of the process `pid`.
+pub fn Shell.find_proc(sh: Shell, pid: u32) -> Option<u64> {
+    for i in 0..sh.k.procs.len() { if sh.proc(i).p.pid == pid { return .Some(i) } }
+    .None
+}
+
+/// Makes process `i` the running one.
+fn Shell.switch_to(mut sh: Shell, i: u64) {
+    if i == sh.k.at { return }
+    let k = std.mem.replace(mut sh.k, Kernel {})
+    let next = std.mem.replace(mut k.procs[i], Shell.new())
+    k.procs[k.at] = std.mem.replace(mut sh, next)
+    k.at = i
+    sh.k = k
+}
+
+/// Whether the shell, or a shell it goes back to, writes to `out`.
+priv fn Shell.writes_to(sh: Shell, out: u32) -> bool {
+    if fds_write(sh.env, out) { return true }
+    for s in sh.subshells { if fds_write(s.saved, out) { return true } }
+    for c in sh.captures {
+        if c.saved is .Some(env) && fds_write(env, out) || c.funsub && opens(c.fd1, out) { return true }
+    }
+    false
+}
+
+priv fn fds_write(e: Env, out: u32) -> bool {
+    for open in e.fds { if opens(open, out) { return true } }
+    false
+}
+
+@inline
+priv fn opens(open: Open, out: u32) -> bool {
+    match open {
+        .Out(o) => o == out
+        .Both { out: o, .. } => o == out
+        _ => false
+    }
+}
+
+/// Whether a subshell on the frame stack goes back to the shell `pid`.
+priv fn Shell.holds_pid(sh: Shell, pid: u32) -> bool {
+    for s in sh.subshells { if s.saved.pid == pid { return true } }
+    for c in sh.captures { if c.saved is .Some(env) && env.pid == pid { return true } }
+    false
+}
+
+/// A process with a copy of this shell's env, and `stdin` for its input.
+priv fn Shell.fork(mut sh: Shell) -> Shell {
+    let stdin = sh.new_in(In {})
+    let env = sh.subshell_env()
+    env.owner = env.pid
+    let p = Proc { pid: env.pid, ppid: sh.env.pid }
+    let child = Shell {
+        env, p, stdout: sh.stdout, stderr: sh.stderr, stdin, memory: sh.memory / 2, now: sh.now, line: sh.line
+        subshell: sh.subshell + 1, random: sh.random.wrapping_add(CHILD_SEED), next_fd: sh.next_fd
+    }
+    child.persist.push(.In(stdin))
+    child.env.set_fd(0, .In(stdin))
+    // Files have a position of their own in the child, where bash shares it.
+    for fd in 1..child.env.fds.len() {
+        let copy: Open = match child.env.fds[fd] {
+            .In(i) => .In(sh.copy_in(mut child, i))
+            .Out(o) => .Out(sh.copy_out(mut child, o))
+            .Both { in: i, out: o } => .Both { in: sh.copy_in(mut child, i), out: sh.copy_out(mut child, o) }
+            .Closed => .Closed
+        }
+        child.env.fds[fd] = copy
+    }
+    child
+}
+
+priv fn Shell.copy_in(mut sh: Shell, mut child: Shell, i: u32) -> u32 {
+    if sh.k.ins[i].pipe_id != NO_ID { return i }
+    let copy = sh.new_in(In { data: sh.in_rest(i).to_vec() })
+    child.persist.push(.In(copy))
+    copy
+}
+
+priv fn Shell.copy_out(mut sh: Shell, mut child: Shell, o: u32) -> u32 {
+    if sh.k.outs[o].kind is .Capture { return o }
+    let copy = sh.new_out(Out { kind: sh.k.outs[o].kind, path: sh.k.outs[o].path.clone() })
+    child.persist.push(.Out(copy))
+    copy
+}
+
+/// Gives a child the text it runs.
+priv fn Shell.start_text(mut sh: Shell, mut child: Shell, text: [u8], line: u32) {
+    let tree = sh.source_tree(text)
+    let src = syntax.Text { at: 0, n: text.len().to_u32() }
+    let parser = syntax.Parser.new(src)
+    parser.lex.line = std.num.max(line, 1)
+    parser.lex.step = 0
+    child.programs.push(Program { parser, src, mark: sh.k.trees[tree][0].mark(), kind: .Main })
+    child.frames.push(Frame { kind: .Program, at: 0, tree, cond: 0 })
+}
+
+/// The number of the next job of `ppid`.
+priv fn Shell.next_job(sh: Shell, ppid: u32) -> u32 {
+    let top: u32 = 0
+    for i in 0..sh.k.procs.len() {
+        let q = sh.proc(i)
+        if q.p.ppid == ppid && !q.p.gone && q.p.pid != MAIN_PID { top = std.num.max(top, q.p.job) }
+    }
+    top + 1
+}
+
+/// The signals a job of a shell without job control ignores: INT and QUIT.
+const BACKGROUND_IGNORES: u64 = 12
+
+/// Runs the commands in the background and returns the process, or `None` if there are too many.
+pub fn Shell.spawn(mut sh: Shell, tree: syntax.Tree, cmds: syntax.List<syntax.Command>) -> Option<u64> needs { files.Host } fails { Error } {
+    if sh.k.procs.len() >= MAX_PROCS {
+        sh.report(["fork: retry: Resource temporarily unavailable"])
+        sh.status = 254
+        return .None
+    }
+    let text = print_job(tree, cmds)?
+    let first = tree.command(cmds, 0)
+    let child = sh.fork()
+    child.p.job = sh.next_job(sh.env.pid)
+    child.env.exec = cmds.n == 1 && first.kind is .Simple(_)
+    if child.env.exec { let _ = child.env.traps.take(TRAP_ERR) }
+    if sh.env.options.monitor { child.env.pgid = child.p.pid } else { child.env.async_ignored |= BACKGROUND_IGNORES }
+    sh.start_text(mut child, text, first.line)
+    child.p.text = text
+    sh.last_bg = .Some(child.p.pid)
+    sh.k.procs.push(child)
+    .Some(sh.k.procs.len() - 1)
+}
+
+/// Runs `argv` in a child and waits for it, as an interactive shell and a nested one do. Returns
+/// false if this shell runs it itself.
+pub fn Shell.run_foreground(mut sh: Shell, tree: syntax.Tree, cmd: u32, argv: [Vec<u8>]) -> bool needs { files.Host } fails { Error } {
+    let monitor = sh.env.options.monitor
+    if monitor && (sh.p.pid != MAIN_PID || sh.env.pid != MAIN_PID) { return false }
+    if sh.env.pid != sh.p.pid || sh.env.exec || sh.k.procs.len() >= MAX_PROCS { return false }
+    let words: Vec<Vec<u8>> = []
+    for arg in argv { words.push(quote(arg)) }
+    let child = sh.fork()
+    child.p.text = print_job(tree, syntax.List { at: cmd, n: 1 })?
+    child.p.job = sh.next_job(sh.env.pid)
+    child.env.exec = true
+    if monitor { child.env.pgid = child.p.pid }
+    child.p.foreground = true
+    sh.give_input(mut child)
+    let _ = child.env.traps.take(TRAP_DEBUG)
+    child.env.options.xtrace = false
+    sh.start_text(mut child, join(words, " "), tree.commands[cmd].line)
+    sh.p.fg_wait = true
+    sh.p.targets = [child.p.pid]
+    sh.p.any = false
+    sh.p.state = .Wait
+    sh.k.procs.push(child)
+    true
+}
+
+/// Lets a child read what this shell reads: the same pipe, or a copy of the rest.
+priv fn Shell.give_input(mut sh: Shell, mut child: Shell) {
+    match sh.env.fd(0) {
+        .Closed => {}
+        .In(i) => {
+            if sh.k.ins[i].pipe_id != NO_ID {
+                child.env.set_fd(0, .In(i))
+            } else {
+                let rest = sh.in_rest(i).to_vec()
+                sh.k.ins[child.stdin].data = rest
+                child.env.set_fd(0, .In(child.stdin))
+            }
+        }
+        open => child.env.set_fd(0, open)
+    }
+}
+
+/// Starts the text of `>(..)`, which reads `input`.
+pub fn Shell.spawn_text(mut sh: Shell, text: [u8], move input: Vec<u8>) needs { files.Host } fails { Error } {
+    let child = sh.substitute(text, 1)?
+    sh.k.ins[child.stdin].data = input
+    sh.k.procs.push(child)
+}
+
+/// Starts the text of `<(..)` and returns the pipe it writes.
+pub fn Shell.spawn_reader(mut sh: Shell, text: [u8]) -> u32 needs { files.Host } fails { Error } {
+    let pipe = sh.new_pipe()?
+    let i = sh.k.pipes[pipe].in
+    sh.k.ins[i].pipe = true
+    let child = sh.substitute(text, sh.line)?
+    sh.give_input(mut child)
+    child.env.set_fd(1, .Out(sh.k.pipes[pipe].out))
+    child.loops = sh.loops
+    if sh.env.options.monitor { child.env.tty_ignored = true } else { child.env.async_ignored |= BACKGROUND_IGNORES }
+    sh.k.procs.push(child)
+    pipe
+}
+
+priv fn Shell.substitute(mut sh: Shell, text: [u8], line: u32) -> Shell needs { files.Host } fails { Error } {
+    if sh.k.procs.len() >= MAX_PROCS { fail .Limit }
+    let child = sh.fork()
+    child.p.text = text.to_vec()
+    child.p.psub = true
+    child.env.inherited = Traps {}
+    sh.start_text(mut child, text, line)
+    sh.last_bg = .Some(child.p.pid)
+    child
+}
+
+/// Starts stage `cmd` of a pipeline as a process that writes to `pipe`, and returns its number.
+fn Shell.spawn_stage(mut sh: Shell, tree: syntax.Tree, cmd: u32, input: Option<u32>, pipe: u32, sig: u32, simple: bool) -> Option<u32> needs { files.Host } fails { Error } {
+    if sh.k.procs.len() >= MAX_PROCS { return .None }
+    let c = tree.commands[cmd]
+    let out = sh.k.pipes[pipe].out
+    let child = sh.fork()
+    child.p.gone = true
+    child.p.foreground = true
+    child.env.set_fd(0, if input is .Some(i) { .In(i) } else { sh.env.fd(0) })
+    child.env.set_fd(1, .Out(out))
+    if c.next is .PipeBoth { child.env.set_fd(2, .Out(out)) }
+    if input is .Some(i) && sh.k.ins[i].pipe_id != NO_ID { child.p.closes = .Some(sh.k.ins[i].pipe_id) }
+    sh.share_frames(mut child)
+    child.pipestatus = sh.pipestatus.clone()
+    child.status = sh.status
+    child.cond = sh.cond
+    child.loops = sh.loops
+    child.last_bg = sh.last_bg
+    child.random = sh.random
+    child.srandom = sh.srandom
+    child.in_debug = sh.in_debug
+    child.in_err = sh.in_err
+    child.in_return = sh.in_return
+    child.trap_depth = sh.trap_depth
+    child.debug_status = sh.debug_status
+    child.err_line = sh.err_line
+    let uncounted = c.kind is .Subshell(_) && c.redirects.is_empty()
+    child.subshell = if uncounted { sh.subshell } else { sh.subshell + 1 }
+    child.subshells.push(Subshell { saved: child.env.duplicate(), uncounted })
+    child.frames.push(Frame { kind: .Subshell, at: 0, tree: sh.tree, cond: child.cond })
+    child.execs.push(Exec { cmd, repeats: repeats(c), single: is_single(c) })
+    child.frames.push(Frame { kind: .Exec, at: 0, tree: sh.tree, cond: child.cond })
+    child.set_signal(sig)
+    child.debug_ran = simple && child.env.traps.has(TRAP_DEBUG)
+    let pid = child.p.pid
+    sh.k.procs.push(child)
+    .Some(pid)
+}
+
+/// Copies the calls and sources below a stage, which `FUNCNAME`, `return` and messages read.
+priv fn Shell.share_frames(sh: Shell, mut child: Shell) {
+    for f in sh.frames {
+        if f.kind is .Call {
+            let c = sh.calls[f.at]
+            child.calls.push(Call {
+                positional: c.positional.clone(), name: c.name.clone(), loops: c.loops, line: c.line, file: c.file.clone()
+                hidden: c.hidden
+            })
+            child.frames.push(Frame { at: child.calls.len().to_u32() - 1, ..f })
+        } else if f.kind is .Program {
+            let p = sh.programs[f.at]
+            let parser = syntax.Parser.new(p.parser.lex.src)
+            parser.lex.i = p.parser.lex.i
+            parser.lex.line = p.parser.lex.line
+            child.programs.push(Program { parser, src: p.src, mark: p.mark, kind: p.kind, file: p.file.clone(), line: p.line })
+            child.frames.push(Frame { at: child.programs.len().to_u32() - 1, ..f })
+        }
+    }
+    child.base = child.frames.len()
+}
+
+priv fn Shell.new_pipe(mut sh: Shell) -> u32 fails { Error } {
+    let free: Option<u64> = .None
+    let live: u64 = 0
+    for i in 0..sh.k.pipes.len() { if sh.k.pipes[i].live { live += 1 } else { free = .Some(i) } }
+    if live >= MAX_PIPES { fail .Limit }
+    let id = (free ?? sh.k.pipes.len()).to_u32()
+    let out = sh.new_out(Out { shared: true })
+    let input = sh.new_in(In { pipe_id: id })
+    let pipe = Pipe { out, in: input }
+    if free is .Some(i) { sh.k.pipes[i] = pipe } else { sh.k.pipes.push(pipe) }
+    id
+}
+
+/// A pipe for a stage, which holds at most `limit` bytes, or `None` if there are too many.
+fn Shell.open_pipe(mut sh: Shell, limit: u64) -> Option<u32> {
+    let .Ok(pipe) = try sh.new_pipe() else { return .None }
+    let o = sh.k.pipes[pipe].out
+    sh.k.outs[o].pipe = true
+    sh.k.outs[o].limit = limit
+    let i = sh.k.pipes[pipe].in
+    sh.k.ins[i].pipe = true
+    .Some(pipe)
+}
+
+fn Shell.close_pipe(mut sh: Shell, pipe: u32) {
+    if !sh.k.pipes[pipe].live { return }
+    sh.k.pipes[pipe].live = false
+    sh.k.pipes[pipe].path = []
+    sh.drop_out(sh.k.pipes[pipe].out)
+    sh.drop_in(sh.k.pipes[pipe].in)
+}
+
+/// Whether input `i` reads a pipe between the stages of a pipeline.
+priv fn Shell.is_stage_input(sh: Shell, i: u32) -> bool {
+    let pipe = sh.k.ins[i].pipe_id
+    pipe != NO_ID && sh.k.outs[sh.k.pipes[pipe].out].pipe
+}
+
+/// Marks the pipe of an input as left by its reader.
+fn Shell.close_reader(mut sh: Shell, i: u32) {
+    if !sh.is_stage_input(i) { return }
+    let o = sh.k.pipes[sh.k.ins[i].pipe_id].out
+    sh.k.outs[o].closed = true
+}
+
+/// The pipe of a stage that descriptor `fd` writes to.
+priv fn Shell.stage_pipe(sh: Shell, fd: u32) -> Option<u32> {
+    let .Out(o) = sh.env.fd(fd) else { return .None }
+    if !sh.k.outs[o].shared || !sh.k.outs[o].pipe { return .None }
+    for i in 0..sh.k.pipes.len() { if sh.k.pipes[i].live && sh.k.pipes[i].out == o { return .Some(i.to_u32()) } }
+    .None
+}
+
+pub fn Shell.writes_stage(sh: Shell, fd: u32) -> bool { sh.stage_pipe(fd) is .Some(_) }
+
+/// Waits if a pipe the command writes to is full. Returns whether it waits.
+pub fn Shell.write_blocks(mut sh: Shell) -> bool {
+    for fd in 1u32..3 {
+        let .Some(pipe) = sh.stage_pipe(fd) else { continue }
+        if sh.writable(sh.k.at, pipe) { continue }
+        sh.p.state = .Write(pipe)
+        return true
+    }
+    false
+}
+
+/// Whether process `me` may write to a pipe now.
+priv fn Shell.writable(mut sh: Shell, me: u64, pipe: u32) -> bool {
+    sh.compact_pipe(pipe)
+    let o = sh.k.pipes[pipe].out
+    if sh.k.outs[o].closed { return true }
+    if sh.k.outs[o].data.len().saturating_sub(sh.k.ins[sh.k.pipes[pipe].in].pos) < PARK_BYTES { return true }
+    // A reader that waits for more than the pipe holds lets the writer go on.
+    for i in 0..sh.k.procs.len() {
+        if i != me && sh.proc(i).p.state == ProcState.Read(pipe) && !sh.readable(i, pipe) { return true }
+    }
+    false
+}
+
+/// Drops the bytes of a pipe that were read.
+priv fn Shell.compact_pipe(mut sh: Shell, pipe: u32) {
+    let o = sh.k.pipes[pipe].out
+    let i = sh.k.pipes[pipe].in
+    let len = sh.k.outs[o].data.len()
+    let used = std.num.min(sh.k.ins[i].pos, len)
+    if used == 0 || used < PARK_BYTES && used < len { return }
+    sh.k.outs[o].data.copy_within(0, used, len - used)
+    sh.k.outs[o].data.truncate(len - used)
+    sh.k.ins[i].pos = 0
+}
+
+/// Waits while another process that can run fills the pipe.
+fn Shell.feed(mut sh: Shell, pipe: u32) -> bool {
+    if !sh.feeding(sh.k.at, pipe) { return false }
+    sh.p.state = .Feed(pipe)
+    true
+}
+
+priv fn Shell.feeding(sh: Shell, me: u64, pipe: u32) -> bool {
+    let out = sh.k.pipes[pipe].out
+    for i in 0..sh.k.procs.len() {
+        if i == me { continue }
+        let q = sh.proc(i)
+        if q.p.state is .Run | .Sleep(_) && q.writes_to(out) { return true }
+    }
+    false
+}
+
+/// The status of a stage that ended. `None` leaves this process to wait for it.
+fn Shell.reap_stage(mut sh: Shell, pid: u32) -> Option<u8> {
+    let .Some(i) = sh.find_proc(pid) else { return .Some(0) }
+    if !(sh.proc(i).p.state is .Done) {
+        sh.p.state = .Join(pid)
+        return .None
+    }
+    let status = sh.proc(i).p.status
+    sh.reap_pid(pid)
+    sh.child_ended()
+    .Some(status)
+}
+
+fn Shell.kill_stage(mut sh: Shell, pid: u32) needs { files.Host } {
+    let .Some(i) = sh.find_proc(pid) else { return }
+    if !(sh.proc(i).p.state is .Done) {
+        let me = sh.k.at
+        sh.switch_to(i)
+        sh.p.state = .Run
+        sh.end_process()
+        sh.switch_to(me)
+    }
+    sh.reap_pid(pid)
+}
+
+/// Starts a coprocess with a pipe each way.
+fn Shell.coproc(mut sh: Shell, tree: syntax.Tree, cmd: u32, span: syntax.Text) needs { files.Host } fails { Error } {
+    let name = tree.view_text(span)
+    if !name.is_empty() && !is_name(name) {
+        sh.line = tree.commands[cmd].line
+        sh.report(["`", name, "': not a valid identifier"])
+        sh.status = 1
+        return
+    }
+    let from = sh.new_pipe()?
+    let to = sh.new_pipe()?
+    let .Some(at) = sh.spawn(tree, syntax.List { at: cmd, n: 1 })? else { return }
+    sh.k.procs[at].env.set_fd(1, .Out(sh.k.pipes[from].out))
+    sh.k.procs[at].env.set_fd(0, .In(sh.k.pipes[to].in))
+    let shown: [u8] = if name.is_empty() { "COPROC" } else { name }
+    if shown.len() <= 64 { sh.k.procs[at].p.coproc_name = shown.to_vec() }
+    let pid = sh.k.procs[at].p.pid
+    let reader = sh.env.high_fd()
+    sh.env.set_fd(reader, .In(sh.k.pipes[from].in))
+    let writer = reader
+    while writer > 10 && !(sh.env.fd(writer) is .Closed) { writer -= 1 }
+    sh.env.set_fd(writer, .Out(sh.k.pipes[to].out))
+    if sh.env.vars.find(shown) is .Some(i) && !sh.env.vars.at(i).attrs.readonly { sh.env.vars.remove(shown) }
+    sh.assign_key(shown, .Some(b"0".to_vec()), number(reader.to_i64()))?
+    sh.assign_key(shown, .Some(b"1".to_vec()), number(writer.to_i64()))?
+    sh.set_var(concat([shown, "_PID"]), number(pid.to_i64()), SetOptions {})?
+    sh.last_bg = .Some(pid)
+    sh.status = 0
+}
+
+/// The named pipe at `path`.
+pub fn Shell.fifo(sh: Shell, path: [u8]) -> Option<u32> {
+    if sh.k.pipes.is_empty() { return .None }
+    let full = sh.resolve(path)
+    for i in 0..sh.k.pipes.len() { if sh.k.pipes[i].live && sh.k.pipes[i].path[..] == full[..] { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Whether process `me` finds what it waits for in a pipe.
+priv fn Shell.readable(sh: Shell, me: u64, pipe: u32) -> bool {
+    let q = sh.proc(me)
+    if q.p.forced { return true }
+    let rest = sh.in_rest(sh.k.pipes[pipe].in)
+    if q.p.line && has_byte(rest, '\n') || q.p.some && !rest.is_empty() { return true }
+    if q.p.past is .Some(left) && rest.len() > left { return true }
+    if sh.written(me, pipe) { return false }
+    // Each open of a named pipe for writing ends one read.
+    sh.k.pipes[pipe].path.is_empty() || !rest.is_empty() || sh.k.pipes[pipe].opens > sh.k.pipes[pipe].seen
+}
+
+/// Whether another process may still write to a pipe.
+priv fn Shell.written(sh: Shell, me: u64, pipe: u32) -> bool { sh.held(me, sh.k.pipes[pipe].out) }
+
+/// Whether another process may still write to an output.
+priv fn Shell.held(sh: Shell, me: u64, out: u32) -> bool {
+    for i in 0..sh.k.procs.len() {
+        if i == me { continue }
+        let q = sh.proc(i)
+        if !(q.p.state is .Done) && q.writes_to(out) { return true }
+    }
+    false
+}
+
+/// Waits until no other process writes to `out`. Returns whether it waits.
+pub fn Shell.hold(mut sh: Shell, out: u32) -> bool {
+    if sh.k.procs.len() == 1 || !sh.held(sh.k.at, out) { return false }
+    sh.p.state = .Hold(out)
+    true
+}
+
+/// The commands that read their input to its end before they write.
+const READERS: [[u8]; 37] = [
+    b"read", b"mapfile", b"readarray", b"cat", b"head", b"tail", b"wc", b"sort", b"uniq", b"grep", b"egrep", b"fgrep", b"sed"
+    b"awk", b"tr", b"cut", b"tee", b"xargs", b"od", b"base64", b"md5sum", b"paste", b"rev", b"nl", b"jq", b"bash", b"sh"
+    b"cksum", b"fold", b"sha256sum", b"sha1sum", b"sha224sum", b"sha384sum", b"sha512sum", b"b2sum", b"shasum", b"md5"
+]
+/// The commands that wait for input themselves, as they go.
+const STREAMERS: [[u8]; 7] = [b"cat", b"wc", b"head", b"tail", b"grep", b"egrep", b"fgrep"]
+const ALWAYS_READ: [[u8]; 8] = [b"read", b"mapfile", b"readarray", b"tr", b"xargs", b"tee", b"bash", b"sh"]
+
+/// Waits if the command would read a pipe that still fills, or write to a full one.
+fn Shell.command_blocks(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command) -> bool needs { files.Host } {
+    if sh.k.procs.len() == 1 && sh.k.pipes.is_empty() { return false }
+    let argv = std.mem.take(mut sh.execs[x].argv)
+    let blocks = sh.read_blocks(tree, cmd, argv, sh.execs[x].expanded)
+    sh.execs[x].argv = argv
+    blocks || sh.write_blocks()
+}
+
+priv fn Shell.read_blocks(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, argv: [Vec<u8>], expanded: bool) -> bool needs { files.Host } {
+    if expanded && sh.arg_blocks(argv) { return true }
+    let words = simple_words(tree, cmd)
+    if words.is_empty() { return false }
+    let name: Vec<u8> = if !expanded { tree.raw(tree.word(words, 0)).to_vec() } else if argv.is_empty() { [] } else { argv[0].clone() }
+    if name.is_empty() { return false }
+    let reads = among(name, ["read", "mapfile", "readarray"])
+    let own: Option<u32> = if reads && expanded { sh.descriptor_read(name, argv) } else { .None }
+    let .Some(i) = (if own is .Some(_) { own } else { sh.input() }) else { return false }
+    let pipe = sh.k.ins[i].pipe_id
+    if pipe == NO_ID { return false }
+    let stage = sh.is_stage_input(i)
+    if stage {
+        if !reads && (is_builtin(name) || sh.env.functions.has(name)) { return false }
+    } else if !among(name, READERS) { return false }
+    if expanded && sh.names_file(name, argv) { return false }
+    if stage && among(name, STREAMERS) { return false }
+    sh.p.line = name[..] == b"read" && (!stage || !expanded || reads_line(argv))
+    sh.p.some = false
+    sh.p.past = .None
+    if sh.readable(sh.k.at, pipe) {
+        sh.p.forced = false
+        sh.k.pipes[pipe].seen = sh.k.pipes[pipe].opens
+        return false
+    }
+    sh.p.state = .Read(pipe)
+    true
+}
+
+/// Waits if an operand `/dev/fd/N` is a pipe that still fills.
+priv fn Shell.arg_blocks(mut sh: Shell, argv: [Vec<u8>]) -> bool {
+    for k in 1..argv.len() {
+        if !starts(argv[k], "/dev/fd/") { continue }
+        let .In(i) = sh.open_fd(argv[k]) else { continue }
+        let pipe = sh.k.ins[i].pipe_id
+        if pipe == NO_ID { continue }
+        sh.p.line = false
+        sh.p.some = false
+        sh.p.past = .None
+        if sh.readable(sh.k.at, pipe) { continue }
+        sh.p.state = .Read(pipe)
+        return true
+    }
+    false
+}
+
+/// The input of `read -u N` and `mapfile -u N`.
+priv fn Shell.descriptor_read(sh: Shell, name: [u8], argv: [Vec<u8>]) -> Option<u32> {
+    let valued: [u8] = if name == b"read" { "adinNptu" } else { "dnOsuCc" }
+    let k: u64 = 1
+    while k < argv.len() {
+        let arg = argv[k][..]
+        k += 1
+        if arg == b"--" || arg.len() < 2 || arg[0] != '-' { return .None }
+        let at: u64 = 1
+        while at < arg.len() && !has_byte(valued, arg[at]) { at += 1 }
+        if at == arg.len() { continue }
+        let text: [u8] = if at + 1 < arg.len() { arg[at + 1..] } else if k < argv.len() { argv[k][..] } else { "" }
+        if at + 1 == arg.len() { k += 1 }
+        if arg[at] != 'u' { continue }
+        let fd = parse_u32(text)?
+        return if fd < MAX_FD && sh.env.fd(fd) is .In(i) { .Some(i) } else { .None }
+    }
+    .None
+}
+
+/// Whether an operand names a file, so the command does not read its input.
+priv fn Shell.names_file(mut sh: Shell, name: [u8], argv: [Vec<u8>]) -> bool needs { files.Host } {
+    if argv.len() < 2 || among(name, ALWAYS_READ) { return false }
+    for k in 1..argv.len() { if argv[k][..] == b"-" { return false } }
+    for k in 1..argv.len() {
+        let arg = argv[k][..]
+        if arg.is_empty() || arg[0] == '-' { continue }
+        if starts(arg, "/proc/") || sh.exists(arg) { return true }
+    }
+    false
+}
+
+/// Whether `read` ends at a newline, which `-d`, `-n` and `-N` change.
+priv fn reads_line(argv: [Vec<u8>]) -> bool {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" || arg.len() < 2 || arg[0] != '-' { return true }
+        for at in 1..arg.len() {
+            let c = arg[at]
+            if c == 'd' || c == 'n' || c == 'N' { return false }
+            if has_byte("aiptu", c) {
+                if at + 1 == arg.len() { i += 1 }
+                break
+            }
+        }
+    }
+    true
+}
+
+/// What a tool waits for: any text, a whole line, the end, or more than some bytes.
+@derive(Copy)
+pub enum Until { Some, Line, End, Past(u64) }
+
+/// Waits for a pipe on standard input. Returns whether it waits, so the tool parks.
+pub fn Shell.read_waits(mut sh: Shell, until: Until) -> bool {
+    let .Some(i) = sh.input() else { return false }
+    if !sh.is_stage_input(i) { return false }
+    let pipe = sh.k.ins[i].pipe_id
+    sh.p.line = until is .Line
+    sh.p.some = until is .Some
+    sh.p.past = if until is .Past(n) { .Some(n) } else { .None }
+    if sh.readable(sh.k.at, pipe) {
+        sh.p.forced = false
+        return false
+    }
+    sh.p.state = .Read(pipe)
+    true
+}
+
+/// Whether no process writes to standard input any more.
+pub fn Shell.input_ended(sh: Shell) -> bool {
+    let .Some(i) = sh.input() else { return true }
+    !sh.is_stage_input(i) || !sh.written(sh.k.at, sh.k.ins[i].pipe_id)
+}
+
+/// Runs the processes until the first one ends (true), or until the steps are spent or the host
+/// has to answer (false).
+pub fn Shell.schedule(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+    // The first process runs first on each call.
+    let current: u32 = MAIN_PID
+    let asked = false
+    for i in 0..sh.k.procs.len() {
+        if sh.proc(i).p.state is .Host {
+            sh.switch_to(i)
+            sh.p.state = .Run
+            asked = true
+            break
+        }
+    }
+    while true {
+        if !asked {
+            sh.refresh()
+            let .Some(next) = sh.pick(current) else {
+                if sh.wake_earliest() || sh.force_read() { continue }
+                return true
+            }
+            sh.switch_to(next)
+        } else {
+            sh.refresh_asked()
+        }
+        asked = false
+        current = sh.p.pid
+        let ran = try sh.run()
+        if ran is .Err(e) {
+            if sh.p.pid == MAIN_PID { fail e }
+            if e is .Limit | .OutOfMemory {
+                let line = sh.line
+                sh.switch_to(0)
+                sh.line = line
+                fail e
+            }
+            sh.report(["internal error"])
+            sh.abort()
+            sh.status = 2
+        }
+        if sh.k.stopped {
+            sh.switch_to(0)
+            sh.abort()
+            return true
+        }
+        if sh.p.state is .Host { return false }
+        if sh.frames.len() == sh.base { sh.end_process() }
+        if sh.k.steps is .Some(0) { return false }
+    }
+    true
+}
+
+/// Refreshes the others before the process that the host answered goes on.
+priv fn Shell.refresh_asked(mut sh: Shell) needs { files.Host } {
+    let me = sh.p.pid
+    sh.refresh()
+    if sh.find_proc(me) is .Some(i) { sh.switch_to(i) }
+}
+
+/// The process to run: the current one if it can, or the oldest that can.
+priv fn Shell.pick(sh: Shell, current: u32) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..sh.k.procs.len() {
+        let q = sh.proc(i)
+        if !(q.p.state is .Run) { continue }
+        if q.p.pid == current { return .Some(i) }
+        if first is .None { first = .Some(i) }
+    }
+    first
+}
+
+/// Ends the shortest sleep. Returns false if no process sleeps.
+priv fn Shell.wake_earliest(mut sh: Shell) -> bool {
+    let first: Option<u64> = .None
+    let least: i64 = 0
+    for i in 0..sh.k.procs.len() {
+        if sh.proc(i).p.state is .Sleep(until) && (first is .None || until < least) {
+            first = .Some(i)
+            least = until
+        }
+    }
+    let .Some(i) = first else { return false }
+    sh.switch_to(i)
+    sh.now = std.num.max(sh.now, least)
+    sh.p.state = .Run
+    true
+}
+
+/// Lets a read that nothing can fill end with what is there. Returns false if none waits.
+priv fn Shell.force_read(mut sh: Shell) -> bool {
+    for i in 0..sh.k.procs.len() {
+        if !(sh.proc(i).p.state is .Read(_)) { continue }
+        sh.switch_to(i)
+        sh.p.forced = true
+        sh.p.state = .Run
+        return true
+    }
+    false
+}
+
+/// Notes when a process that writes the run's output ended.
+fn Shell.note_end(mut sh: Shell) {
+    if sh.p.pid == MAIN_PID || sh.writes_to(sh.stdout) || sh.writes_to(sh.stderr) {
+        sh.k.end_ns = std.num.max(sh.k.end_ns, std.num.max(sh.k.start_ns, sh.clock_now()))
+    }
+}
+
+/// Ends the running process and tells its parent.
+priv fn Shell.end_process(mut sh: Shell) needs { files.Host } {
+    sh.abort()
+    if sh.p.closes is .Some(pipe) && sh.k.pipes[pipe].live {
+        let o = sh.k.pipes[pipe].out
+        sh.k.outs[o].closed = true
+    }
+    sh.p.status = sh.status
+    sh.p.end_ns = sh.now
+    sh.p.sig = sh.signal_end
+    sh.note_end()
+    if sh.p.pid != MAIN_PID {
+        for open in std.mem.take(mut sh.persist) { sh.free_open(open) }
+        sh.env = Env.new()
+        sh.arith_cache = ArithCache {}
+        sh.expander = Expander {}
+    }
+    sh.p.state = .Done
+    if sh.p.foreground { return }
+    let parent = sh.p.ppid
+    for i in 0..sh.k.procs.len() {
+        if i != sh.k.at { sh.k.procs[i].hear_child(parent) }
+    }
+}
+
+/// A child of `parent` ended, which a SIGCHLD trap runs for and `wait` of a POSIX shell ends for.
+priv fn Shell.hear_child(mut q: Shell, parent: u32) {
+    if q.p.state is .Done || q.env.pid != parent { return }
+    q.child_ended()
+    if q.p.state is .Wait && q.env.traps.has(17) && q.env.options.posix {
+        q.p.targets.clear()
+        q.status = 145
+        q.p.state = .Run
+    }
+}
+
+/// Lets each process go on whose wait is over.
+priv fn Shell.refresh(mut sh: Shell) needs { files.Host } {
+    if sh.k.procs.len() == 1 && sh.p.state is .Run { return }
+    for i in 0..sh.k.procs.len() {
+        let over = match sh.proc(i).p.state {
+            .Hold(out) => !sh.held(i, out)
+            .Read(pipe) => sh.readable(i, pipe)
+            .Write(pipe) => sh.writable(i, pipe)
+            _ => false
+        }
+        if over { sh.make_ready(i) }
+    }
+    for i in 0..sh.k.procs.len() {
+        let over = match sh.proc(i).p.state {
+            .Feed(pipe) => !sh.feeding(i, pipe)
+            .Join(pid) => sh.has_ended(pid)
+            _ => false
+        }
+        if over { sh.make_ready(i) }
+    }
+    for _ in 0..MAX_PROCS {
+        let done = true
+        for i in 0..sh.k.procs.len() {
+            if !(sh.proc(i).p.state is .Wait) { continue }
+            let .Some(found) = sh.waited(i) else { continue }
+            sh.switch_to(i)
+            sh.complete_wait(found)
+            done = false
+            break
+        }
+        if done { return }
+    }
+}
+
+priv fn Shell.make_ready(mut sh: Shell, i: u64) { if i == sh.k.at { sh.p.state = .Run } else { sh.k.procs[i].p.state = .Run } }
+
+priv fn Shell.has_ended(sh: Shell, pid: u32) -> bool {
+    match sh.find_proc(pid) { .Some(i) => sh.proc(i).p.state is .Done, .None => true }
+}
+
+/// What a `wait` found: the status it returns, the child it took, and when that ended.
+@derive(Copy)
+struct Waited { status: u8, pid: Option<u32>, end_ns: i64 }
+
+/// What process `me`, which waits, has to wait for no longer.
+priv fn Shell.waited(sh: Shell, me: u64) -> Option<Waited> {
+    let q = sh.proc(me)
+    let out = Waited { status: 0, pid: .None, end_ns: q.now }
+    if q.p.targets.is_empty() {
+        for i in 0..sh.k.procs.len() {
+            let c = sh.proc(i)
+            if i == me || c.p.ppid != q.env.pid || c.p.gone || c.p.pid == MAIN_PID || c.p.state is .Stopped(_) { continue }
+            if !(c.p.state is .Done) {
+                if !q.p.any { return .None }
+                continue
+            }
+            out.end_ns = std.num.max(out.end_ns, c.p.end_ns)
+            if q.p.any { return .Some(Waited { status: c.p.status, pid: .Some(c.p.pid), end_ns: c.p.end_ns }) }
+        }
+        return if q.p.any { .None } else { .Some(out) }
+    }
+    for pid in q.p.targets {
+        let .Some(i) = sh.find_proc(pid) else { continue }
+        let c = sh.proc(i)
+        if c.p.state is .Stopped(sig) && q.env.options.monitor { return .Some(Waited { status: 128 + sig, pid: .None, end_ns: q.now }) }
+        if !(c.p.state is .Done) {
+            if !q.p.any { return .None }
+            continue
+        }
+        if q.p.any { return .Some(Waited { status: c.p.status, pid: .Some(c.p.pid), end_ns: c.p.end_ns }) }
+        out = Waited { status: c.p.status, pid: .Some(c.p.pid), end_ns: std.num.max(out.end_ns, c.p.end_ns) }
+    }
+    if q.p.any { .None } else { .Some(out) }
+}
+
+/// Ends the wait of the running process.
+priv fn Shell.complete_wait(mut sh: Shell, found: Waited) needs { files.Host } {
+    sh.now = std.num.max(sh.now, found.end_ns)
+    sh.status = found.status
+    if sh.p.fg_int && found.status == 130 {
+        sh.signal = 2
+        sh.p.sig = 2
+    }
+    sh.p.fg_wait = false
+    sh.p.fg_int = false
+    sh.pipestatus = [found.status]
+    sh.p.state = .Run
+    let any = sh.p.any
+    let targets = std.mem.take(mut sh.p.targets)
+    if found.pid is .Some(pid) {
+        sh.report_pid(pid)
+        if any || !targets.is_empty() { sh.reap_pid(pid) }
+    }
+    if !any && targets.is_empty() { sh.reap_children(sh.env.pid) }
+    for pid in targets { sh.reap_pid(pid) }
+}
+
+/// Sets the variable of `wait -p`.
+priv fn Shell.report_pid(mut sh: Shell, pid: u32) needs { files.Host } {
+    let name: Vec<u8> = match sh.p.report { .Some(n) => n.clone(), .None => return }
+    sh.set_var(name, number(pid.to_i64()), SetOptions {}) ?? ()
+}
+
+/// Forgets a process that ended, but not its status.
+priv fn Shell.reap_pid(mut sh: Shell, pid: u32) {
+    for i in 0..sh.k.procs.len() {
+        if i == sh.k.at || sh.k.procs[i].p.pid != pid || !(sh.k.procs[i].p.state is .Done) { continue }
+        return sh.forget(i)
+    }
+}
+
+priv fn Shell.reap_children(mut sh: Shell, ppid: u32) {
+    let i: u64 = 0
+    while i < sh.k.procs.len() {
+        let q = sh.proc(i)
+        if i != sh.k.at && q.p.ppid == ppid && q.p.state is .Done && q.p.pid != MAIN_PID { sh.forget(i) } else { i += 1 }
+    }
+}
+
+/// Removes process `i`, which is done.
+priv fn Shell.forget(mut sh: Shell, i: u64) {
+    sh.unbind_coproc(i)
+    let p = std.mem.replace(mut sh.k.procs[i].p, Proc {})
+    if sh.k.saved.len() >= MAX_PROCS { let _ = try sh.k.saved.remove(0) }
+    sh.k.saved.push(SavedStatus { pid: p.pid, ppid: p.ppid, status: p.status })
+    let _ = try sh.k.procs.remove(i)
+    if i < sh.k.at { sh.k.at -= 1 }
+}
+
+/// Removes the variables of a coprocess that ended from its parent.
+priv fn Shell.unbind_coproc(mut sh: Shell, i: u64) {
+    if sh.k.procs[i].p.coproc_name.is_empty() { return }
+    let name = sh.k.procs[i].p.coproc_name.clone()
+    let pid = number(sh.k.procs[i].p.pid.to_i64())
+    let .Some(parent) = sh.find_proc(sh.k.procs[i].p.ppid) else { return }
+    if parent == sh.k.at { sh.env.vars.unbind(name, pid) } else { sh.k.procs[parent].env.vars.unbind(name, pid) }
+}
+
+priv fn Vars.unbind(mut s: Vars, name: [u8], pid: [u8]) {
+    let key = concat([name, "_PID"])
+    let .Some(i) = s.find(key) else { return }
+    if !(s.at(i).kind is .Scalar) || s.at(i).text[..] != pid { return }
+    s.remove(key)
+    s.remove(name)
+}
+
+/// Lets another process run once this one spent its share.
+pub fn Shell.preempt(mut sh: Shell) {
+    if !(sh.p.state is .Run) { return }
+    sh.p.steps += 1
+    if sh.p.steps < QUANTUM { return }
+    sh.p.steps = 0
+    if !sh.has_others() { return }
+    sh.now = sh.now.saturating_add(QUANTUM_NS)
+    sh.p.state = .Sleep(sh.now)
+}
+
+/// Whether another process has not ended.
+priv fn Shell.has_others(sh: Shell) -> bool {
+    for i in 0..sh.k.procs.len() { if i != sh.k.at && !(sh.k.procs[i].p.state is .Done) { return true } }
+    false
+}
+
+/// Lets the others run until the clock reaches this shell's time.
+pub fn Shell.sleep_until_now(mut sh: Shell) {
+    sh.p.steps = 0
+    if sh.has_others() { sh.p.state = .Sleep(sh.now) }
+}
+
+@inline
+pub fn Shell.quiet(sh: Shell) -> bool { sh.k.pending.is_empty() }
+
+/// Takes a signal sent to a shell that its subshell stood for.
+fn Shell.take_pending(mut sh: Shell, waited: bool) {
+    for i in 0..sh.k.pending.len() {
+        let p = sh.k.pending[i]
+        if p.pid != sh.env.pid { continue }
+        let _ = try sh.k.pending.remove(i)
+        // A shell that waited for a command exits on SIGINT only if the command did.
+        let int = waited && p.sig == 2 && !sh.env.traps.has(2) && sh.status != 130
+        if sh.signal == 0 && !int { sh.signal = p.sig }
+        return
+    }
+}
+
+priv fn Kernel.queue(mut k: Kernel, pid: u32, sig: u32) {
+    if k.pending.len() >= MAX_PENDING { return }
+    for q in k.pending { if q.pid == pid && q.sig == sig { return } }
+    k.pending.push(Pending { pid, sig })
+}
+
+/// Sends a signal to a process. Returns false if there is none of that number.
+pub fn Shell.send(mut sh: Shell, pid: u32, sig: u32) -> bool {
+    if pid == sh.env.pid {
+        sh.set_signal(sig)
+        return true
+    }
+    let now = sh.now
+    for i in 0..sh.k.procs.len() {
+        if i == sh.k.at || sh.k.procs[i].p.state is .Done || sh.k.procs[i].env.pid != pid { continue }
+        sh.k.procs[i].signal_at(sig, now)
+        return true
+    }
+    for i in 0..sh.k.procs.len() {
+        if sh.proc(i).p.state is .Done || !sh.proc(i).holds_pid(pid) { continue }
+        if sig != 0 { sh.k.queue(pid, sig) }
+        return true
+    }
+    sh.find_proc(pid) is .Some(i) && !sh.proc(i).p.gone
+}
+
+priv fn stops(sig: u32) -> bool { sig >= 19 && sig <= 22 }
+
+/// Stops a job that got SIGSTOP or SIGTSTP. Returns false for other signals.
+fn Shell.stop_self(mut sh: Shell, sig: u32) -> bool {
+    if !stops(sig) || sh.p.pid == MAIN_PID { return false }
+    sh.p.before = .Run
+    sh.p.state = .Stopped(sig.to_u8())
+    true
+}
+
+/// Sends a signal to every process of the run.
+pub fn Shell.send_group(mut sh: Shell, sig: u32) {
+    let now = sh.now
+    for i in 0..sh.k.procs.len() {
+        if i != sh.k.at && !(sh.k.procs[i].p.state is .Done) { sh.k.procs[i].signal_at(sig, now) }
+    }
+    if sig != 0 && !stops(sig) && sig != 18 {
+        for i in 0..sh.pipelines.len() { sh.pipelines[i].group_sig = sig }
+        let here = sh.env.pid
+        for f in sh.frames {
+            let pid = match f.kind {
+                .Subshell => sh.subshells[f.at].saved.pid
+                .Capture => if sh.captures[f.at].saved is .Some(env) { env.pid } else { here }
+                _ => here
+            }
+            if pid != here { sh.k.queue(pid, sig) }
+        }
+    }
+    sh.set_signal(sig)
+}
+
+/// Signals a process that does not run. One that slept wakes at the sender's time.
+priv fn Shell.signal_at(mut q: Shell, sig: u32, now: i64) {
+    let slept = q.p.state is .Sleep(_)
+    q.take_signal(sig)
+    if slept && q.p.state is .Run { q.now = std.num.min(q.now, now) }
+}
+
+priv fn Shell.take_signal(mut q: Shell, sig: u32) {
+    if sig == 18 && q.p.state is .Stopped(_) { q.p.state = q.p.before }
+    if sig == 0 || q.ignores(sig) { return }
+    let catchable = sig != 9 && sig != 19
+    let trapped = false
+    if catchable && q.env.traps.at(sig) is .Some(t) {
+        if t.is_empty() { return }
+        trapped = true
+    }
+    if !trapped {
+        if stops(sig) {
+            if q.p.state is .Stopped(_) || q.p.pid == MAIN_PID { return }
+            q.p.before = q.p.state
+            q.p.state = .Stopped(sig.to_u8())
+            return
+        }
+        if ignored_by_default(sig) || catchable && q.async_ignores(sig) { return }
+        if sig == 2 && q.p.state is .Wait && q.p.fg_wait {
+            q.p.fg_int = true
+            return
+        }
+        q.signal = sig
+        q.p.sig = sig
+        q.p.state = .Run
+        return
+    }
+    q.signal = sig
+    if q.p.state is .Read(_) && q.p.line && q.env.options.posix {
+        q.p.interrupt = sig.to_u8()
+        q.p.state = .Run
+    }
+    if q.p.state is .Wait && !q.p.fg_wait {
+        q.p.targets.clear()
+        q.status = (128 + sig).to_u8()
+        q.p.state = .Run
+    }
+}

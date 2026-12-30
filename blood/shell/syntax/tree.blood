@@ -247,6 +247,14 @@ pub fn Tree.cut(mut t: Tree, m: Mark) {
     t.functions.truncate(m.functions)
 }
 
+/// Drops everything but keeps the memory.
+pub fn Tree.reset(mut t: Tree) {
+    t.cut(Mark {
+        text: 0, words: 0, redirects: 0, docs: 0, commands: 0, cond_tokens: 0, clauses: 0, items: 0, ifs: 0, loops: 0, fors: 0
+        arith_fors: 0, cases: 0, functions: 0
+    })
+}
+
 /// The bytes the tree's text and nodes take.
 pub fn Tree.size(t: Tree) -> u64 {
     t.text.len() + t.words.len() * 12 + t.redirects.len() * 48 + t.commands.len() * 64

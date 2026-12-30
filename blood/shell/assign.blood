@@ -1,0 +1,358 @@
+// Ports `assignWord` to `simple` of src/shell/interp.zig at 6818f0cd: assignments, compound arrays,
+// and the expansion of a simple command.
+namespace shell
+
+/// How a word assigns.
+pub struct AssignMode {
+    /// Before a command, for the command only.
+    local: bool = false
+    exported: bool = false
+    /// The value, if the caller expanded it.
+    value: Option<Vec<u8>> = Option.None
+    direct: bool = false
+    /// A declaration builtin expands the subscript once more.
+    again: bool = false
+    expanded: bool = false
+}
+
+/// The name an assignment before a command binds: what a reference leads to, unless an element.
+priv fn Shell.temp_target(sh: Shell, name: [u8]) -> Vec<u8> {
+    let r = sh.resolve_ref(name)
+    if r.key is .None { r.name } else { name.to_vec() }
+}
+
+/// A name split from its subscript.
+struct Target { name: Vec<u8>, key: Option<Vec<u8>> }
+
+priv fn Shell.assign_target(mut sh: Shell, base: u32, subs: [Sub], name: [u8], mode: AssignMode) -> Target needs { files.Host } fails { Error } {
+    if name[name.len() - 1] != ']' { return Target { name: name.to_vec(), key: .None } }
+    let open = find_or_end(name, 0, '[')
+    let kind: Mode = if sh.is_assoc(name[..open]) { .Text } else { .Arith }
+    let sub = name[open + 1..name.len() - 1]
+    if sub.is_empty() {
+        sh.report([name, ": bad array subscript"])
+        fail .Readonly
+    }
+    let key = if mode.expanded { sub.to_vec() } else {
+        sh.expand_text(sub, base + open.to_u32() + 1, subs, if mode.again { .Text } else { kind }, false)?
+    }
+    if mode.again { key = sh.runtime_string(key, kind)? }
+    Target { name: name[..open].to_vec(), key: .Some(key) }
+}
+
+/// Runs the assignment `raw`, which starts at `base` of its tree or is `DETACHED`.
+pub fn Shell.assign_word(mut sh: Shell, base: u32, subs: [Sub], raw: [u8], move mode: AssignMode) needs { files.Host } fails { Error } {
+    let .Some(eq) = assign_eq(raw) else { return }
+    let end = eq.to_u64()
+    let append = raw[end - 1] == '+'
+    if append { end -= 1 }
+    let t = sh.assign_target(base, subs, raw[..end], mode)?
+    let name = t.name
+    if t.key is .Some(_) && !mode.direct {
+        let r = sh.resolve_ref(name)
+        if r.key is .Some(inner) {
+            sh.report(["`", r.name[..], "[", inner[..], "]': not a valid identifier"])
+            fail .Readonly
+        }
+    }
+    let whole = t.key is .None
+    if mode.local && whole { name = sh.temp_target(name) }
+    let previous: Option<Vec<u8>> = .None
+    let integer = false
+    if mode.local && sh.env.vars.depth() > 0 && !sh.env.vars.is_local(name) {
+        if sh.env.vars.find(name) is .Some(i) {
+            let attrs = sh.env.vars.at(i).attrs
+            if attrs.readonly {
+                sh.report([name[..], ": readonly variable"])
+                fail .Readonly
+            }
+            integer = attrs.integer
+        }
+        if append && whole { previous = .Some(sh.current(name, .None)?) }
+        sh.env.vars.bind_temp(name)
+    }
+    let from = eq.to_u64() + 1
+    let value_raw = raw[from..]
+    let parens = value_raw.len() >= 2 && value_raw[0] == '(' && value_raw[value_raw.len() - 1] == ')'
+    if parens && t.key is .Some(key) {
+        sh.report([name[..], "[", key[..], "]: cannot assign list to array member"])
+        fail .Readonly
+    }
+    let at = if base == DETACHED { DETACHED } else { base + eq + 1 }
+    if parens && !mode.exported {
+        sh.assign_array(at, subs, name, value_raw[1..value_raw.len() - 1], append)?
+    } else {
+        let value = if mode.value is .Some(v) { v.clone() } else { sh.expand_text(value_raw, at, subs, .Text, true)? }
+        let plus = append && previous is .None
+        if previous is .Some(old) {
+            value = if integer { number(sh.arith(old)?.wrapping_add(sh.arith(value)?)) } else { concat([old[..], value[..]]) }
+        }
+        sh.set_var(name, value, SetOptions { key: t.key, append: plus, direct: mode.direct })?
+    }
+    if mode.exported {
+        let i = sh.env.vars.ensure(sh.target(name))
+        sh.env.vars.map.entries[i].value.attrs.exported = true
+    }
+}
+
+/// An item of a compound assignment.
+struct Item { key: Option<Vec<u8>> = Option.None, value: Vec<u8>, append: bool = false }
+
+/// The expanded items of `( .. )`. `inner` starts at `base` of the tree.
+priv fn Shell.array_items(mut sh: Shell, base: u32, subs: [Sub], inner: [u8]) -> Vec<Item> needs { files.Host } fails { Error } {
+    let words = syntax.Tree.new()
+    let src = words.add_text(inner)
+    let lex = syntax.Lexer.new(src)
+    let items: Vec<Item> = []
+    let raws: Vec<syntax.Text> = []
+    for _ in 0u32..src.n + 1 {
+        let tok = lex.next(mut words)?
+        if tok.tag is .Eof { break }
+        if tok.tag is .Word { raws.push(tok.text) }
+    }
+    for span in raws {
+        let raw = words.view_text(span)
+        // Text that the lexer moved is no longer where the tree has it.
+        let at = if base == DETACHED || span.at >= src.n { DETACHED } else { base + 1 + span.at }
+        if raw[0] == '[' && keyed(raw) is .Some(eq) {
+            let plus = raw[eq - 1] == '+' || raw[eq] == '+'
+            let e = eq.to_u64()
+            let close = if raw[e - 1] == '+' { e - 2 } else { e - 1 }
+            let key = sh.expand_text(raw[1..close], shifted(at, 1), subs, .Text, false)?
+            let value = sh.expand_text(raw[e + 1..], shifted(at, eq + 1), subs, .Text, true)?
+            items.push(Item { key: .Some(key), value, append: plus })
+            continue
+        }
+        let list: Vec<Vec<u8>> = []
+        sh.push_fields(raw, at, subs, false, mut list)?
+        for value in list { items.push(Item { value: value.clone() }) }
+    }
+    items
+}
+
+@inline
+priv fn shifted(base: u32, by: u32) -> u32 { if base == DETACHED { DETACHED } else { base + by } }
+
+/// The value under the attributes of its variable.
+priv fn Shell.with_attrs(mut sh: Shell, attrs: Attrs, move value: Vec<u8>) -> Vec<u8> needs { files.Host } fails { Error } {
+    let text = if attrs.integer { number(sh.arith(value)?) } else { value }
+    change_case(attrs, mut text)
+    text
+}
+
+/// `name=( .. )` and `name+=( .. )`.
+priv fn Shell.assign_array(mut sh: Shell, base: u32, subs: [Sub], target: [u8], inner: [u8], append: bool) needs { files.Host } fails { Error } {
+    let r = sh.resolve_ref(target)
+    if r.key is .Some(key) {
+        sh.report(["`", r.name[..], "[", key[..], "]': not a valid identifier"])
+        fail .Readonly
+    }
+    let name = r.name
+    if sh.env.vars.find(name) is .Some(i) && sh.env.vars.at(i).attrs.readonly {
+        sh.report([name[..], ": readonly variable"])
+        fail .Readonly
+    }
+    let items = sh.array_items(base, subs, inner)?
+    let i = sh.env.vars.ensure(name)
+    let prior: Vec<Pair> = []
+    if !append {
+        if sh.env.vars.at(i).kind is .Assoc { prior = std.mem.take(mut sh.env.vars.map.entries[i].value.pairs) }
+        sh.env.vars.map.entries[i].value.clear_array()
+    }
+    if sh.env.vars.at(i).kind is .Scalar { sh.env.vars.map.entries[i].value.make_indexed() }
+    if sh.env.vars.at(i).kind is .Assoc { return sh.assign_pairs(name, items, prior, append)? }
+    let next: i64 = 0
+    if !sh.env.vars.at(i).items.is_empty() { next = sh.env.vars.at(i).items[sh.env.vars.at(i).items.len() - 1].key + 1 }
+    let attrs = sh.env.vars.at(i).attrs
+    for item in items {
+        if item.key is .Some(key) { next = sh.arith(key)? }
+        let v = sh.env.vars.ensure(name)
+        if next < 0 && !sh.env.vars.at(v).items.is_empty() {
+            next += sh.env.vars.at(v).items[sh.env.vars.at(v).items.len() - 1].key + 1
+        }
+        let text = item.value.clone()
+        if item.append {
+            let old = sh.current(name, .Some(number(next)))?
+            text = if attrs.integer { number(sh.arith(old)?.wrapping_add(sh.arith(text)?)) } else { concat([old[..], text[..]]) }
+        }
+        let value = sh.with_attrs(attrs, text)?
+        let at = sh.env.vars.ensure(name)
+        sh.env.vars.map.entries[at].value.set_index(next, value)
+        next += 1
+    }
+}
+
+/// The items of an associative array: `[key]=value`, or keys and values in turn.
+priv fn Shell.assign_pairs(mut sh: Shell, name: [u8], items: [Item], prior: [Pair], append: bool) needs { files.Host } fails { Error } {
+    let subscripted = false
+    for item in items { if item.key is .Some(_) { subscripted = true } }
+    let k: u64 = 0
+    while k < items.len() {
+        let value: Vec<u8> = []
+        let key: Vec<u8> = []
+        let adds = false
+        if items[k].key is .Some(given) {
+            key = given.clone()
+            value = items[k].value.clone()
+            adds = items[k].append
+        } else {
+            if subscripted {
+                sh.report([name, ": ", items[k].value[..], ": must use subscript when assigning associative array"])
+                fail .Readonly
+            }
+            key = items[k].value.clone()
+            k += 1
+            if k < items.len() { value = items[k].value.clone() }
+        }
+        k += 1
+        if adds {
+            let old: Vec<u8> = if append { sh.current(name, .Some(key.clone()))? } else {
+                match pair_index(prior, key) { .Some(at) => prior[at].value.clone(), .None => [] }
+            }
+            value = concat([old[..], value[..]])
+        }
+        let attrs = sh.env.vars.at(sh.env.vars.ensure(name)).attrs
+        let text = sh.with_attrs(attrs, value)?
+        let i = sh.env.vars.ensure(name)
+        sh.env.vars.map.entries[i].value.set_key(key, text)
+    }
+}
+
+/// Sets a variable of the shell's own, such as `_`, and ignores a failure.
+pub fn Shell.set_plain(mut sh: Shell, name: [u8], value: [u8]) needs { files.Host } {
+    if !sh.env.options.allexport && sh.env.vars.find(name) is .Some(i) && plain(sh.env.vars.at(i)) {
+        return sh.env.vars.map.entries[i].value.set_scalar(value)
+    }
+    sh.set_var(name, value.to_vec(), SetOptions {}) ?? ()
+}
+
+/// Sets `$_`, which a command does not export.
+fn Shell.bind_last(mut sh: Shell, value: [u8]) needs { files.Host } {
+    sh.set_plain("_", value)
+    if sh.env.vars.find("_") is .Some(i) { sh.env.vars.map.entries[i].value.attrs.exported = false }
+}
+
+/// What `$_` holds after a declaration: the name, or the assignment with its value expanded.
+priv fn Shell.declaration_last(mut sh: Shell, w: syntax.Word, raw: [u8], subs: [Sub]) -> Vec<u8> needs { files.Host } fails { Error } {
+    let .Some(eq) = assign_eq(raw) else { return raw.to_vec() }
+    let value = raw[eq.to_u64() + 1..]
+    if !value.is_empty() && value[0] == '(' { return trim_right(raw[..eq.to_u64()], "+").to_vec() }
+    if has_any(value, "`(") { return raw.to_vec() }
+    let text = sh.expand_text(value, w.raw.at + eq + 1, subs, .Text, true)?
+    concat([raw[..eq.to_u64() + 1], text[..]])
+}
+
+/// How many of the words are assignments before the command.
+priv fn leading_assigns(tree: syntax.Tree, words: syntax.List<syntax.Word>) -> u32 {
+    let k: u32 = 0
+    while k < words.n && assign_eq(tree.raw(tree.word(words, k))) is .Some(_) { k += 1 }
+    k
+}
+
+/// Expands the words of a simple command, or runs its assignments if it has no command.
+fn Shell.expand_simple(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, subs: [Sub]) needs { files.Host } fails { Error } {
+    let .Simple(words) = cmd.kind else { return }
+    let assigns = leading_assigns(tree, words)
+    let rest: syntax.List<syntax.Word> = syntax.List { at: words.at + assigns, n: words.n - assigns }
+    let lead: u32 = 0
+    if sh.env.options.posix && !sh.env.functions.has("command") {
+        while lead < rest.n && tree.raw(tree.word(rest, lead)) == b"command" { lead += 1 }
+    }
+    let argv: Vec<Vec<u8>> = []
+    if lead < rest.n && is_declaration(tree.raw(tree.word(rest, lead))) && !sh.env.functions.has(tree.raw(tree.word(rest, lead))) {
+        argv = sh.fields(tree, subs, syntax.List { at: rest.at, n: lead }, true)?
+        sh.declaration_args(tree, subs, syntax.List { at: rest.at + lead, n: rest.n - lead }, mut argv)?
+    } else if !rest.is_empty() && sh.reads_arrays(tree, rest, lead) {
+        let mark = tree.mark()
+        let operands = sh.alias_arrays(mut tree, subs, rest)?
+        let done = try sh.fields(tree, subs, operands, true)
+        tree.cut(mark)
+        argv = done?
+    } else {
+        argv = sh.fields(tree, subs, rest, true)?
+    }
+    if argv.is_empty() {
+        sh.execs[x].expanded = true
+        return sh.assign_only(x, tree, subs, syntax.List { at: words.at, n: assigns })?
+    }
+    if sh.env.options.xtrace {
+        for k in 0u32..assigns { sh.trace_assign(subs, tree.word(words, k), tree)? }
+        sh.trace(argv)?
+    }
+    sh.execs[x].called = argv[0].clone()
+    sh.execs[x].argv = argv
+    sh.execs[x].expanded = true
+}
+
+/// Whether the command takes `NAME=( .. )` operands though it is no declaration: `alias`, or a
+/// function with the name of a declaration builtin.
+priv fn Shell.reads_arrays(sh: Shell, tree: syntax.Tree, rest: syntax.List<syntax.Word>, lead: u32) -> bool {
+    let first = tree.raw(tree.word(rest, 0))
+    lead == 0 && is_declaration(first) || first == b"alias" && !sh.env.functions.has("alias")
+}
+
+/// Runs the compound assignments among the operands and leaves their names.
+priv fn Shell.alias_arrays(mut sh: Shell, mut tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>) -> syntax.List<syntax.Word> needs { files.Host } fails { Error } {
+    let at = tree.words.len().to_u32()
+    for k in 0u32..words.n {
+        let w = tree.word(words, k)
+        let raw = tree.raw(w)
+        if k > 0 && assign_eq(raw) is .Some(eq) {
+            let value = raw[eq.to_u64() + 1..]
+            if value.len() >= 2 && value[0] == '(' && value[value.len() - 1] == ')' {
+                sh.assign_word(w.raw.at, subs, raw, AssignMode {})?
+                w.raw.n = trim_right(raw[..eq.to_u64()], "+").len().to_u32()
+            }
+        }
+        tree.words.push(w)
+    }
+    syntax.List { at, n: words.n }
+}
+
+/// A command of assignments alone.
+priv fn Shell.assign_only(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>) needs { files.Host } fails { Error } {
+    for k in 0u32..words.n {
+        let w = tree.word(words, k)
+        if sh.env.options.xtrace { sh.trace_assign(subs, w, tree)? }
+        match try sh.assign_word(w.raw.at, subs, tree.raw(w), AssignMode {}) {
+            .Ok(_) => {}
+            .Err(.Readonly) => fail if sh.env.options.posix { Error.Fatal } else if sh.env.options.errexit { Error.Expansion } else { Error.Discard }
+            .Err(e) => fail e
+        }
+    }
+    if sh.execs[x].pending.is_empty() { sh.status = 0 }
+}
+
+/// Runs a simple command: its assignments for the command only, then the command.
+fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syntax.Word>, subs: [Sub]) needs { files.Host } fails { Error } {
+    let argv = std.mem.take(mut sh.execs[x].argv)
+    if argv.is_empty() {
+        sh.execs[x].last = .Some([])
+        return sh.pop()
+    }
+    let assigns = leading_assigns(tree, words)
+    let declares = assigns < words.n && is_declaration(tree.raw(tree.word(words, assigns))) && !sh.env.functions.has(tree.raw(tree.word(words, assigns)))
+    let last = if declares {
+        let w = tree.word(words, words.n - 1)
+        sh.declaration_last(w, tree.raw(w), subs)?
+    } else {
+        argv[argv.len() - 1].clone()
+    }
+    sh.execs[x].last = .Some(last)
+    if assigns > 0 {
+        sh.env.vars.enter_temp()
+        sh.execs[x].scoped = true
+    }
+    for k in 0u32..assigns {
+        let w = tree.word(words, k)
+        let raw = tree.raw(w)
+        let name = raw[..(assign_eq(raw) ?? 0).to_u64()]
+        if has_byte(name, '[') {
+            sh.report(["`", trim_right(name, "+"), "': not a valid identifier"])
+            continue
+        }
+        let done = try sh.assign_word(w.raw.at, subs, raw, AssignMode { local: true, exported: true })
+        if done is .Err(e) && (!(e is .Readonly) || sh.env.options.posix) { fail e }
+    }
+    sh.dispatch(x, tree, subs, argv, Lookup {})?
+}

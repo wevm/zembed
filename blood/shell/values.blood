@@ -450,7 +450,7 @@ pub struct SetOptions {
 }
 
 /// The value of a variable or element as text, empty if unset.
-priv fn Shell.current(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Vec<u8> needs { files.Host } fails { Error } {
+fn Shell.current(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Vec<u8> needs { files.Host } fails { Error } {
     let v = sh.lookup_var(name, key)?
     if v.list.is_empty() { [] } else { std.mem.take(mut v.list[0]) }
 }

@@ -191,6 +191,13 @@ const NO_END: u32 = 0xFFFFFFFF
 /// A parser of `src`, a span of the tree every call takes.
 pub fn Parser.new(src: Text) -> Parser { Parser { lex: Lexer.new(src) } }
 
+/// Forgets the last command, whose nodes left the tree.
+pub fn Parser.restart(mut p: Parser) {
+    p.blocks.truncate(1)
+    p.lex.pending.clear()
+    p.active.clear()
+}
+
 priv fn take(mut p: Parser, mut tree: Tree) -> Token fails { shell.Error } {
     if p.peeked is .Some(t) {
         p.peeked = .None
@@ -311,7 +318,7 @@ priv fn parse_all(mut sub: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>
     }
 }
 
-priv fn feed(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
+fn feed(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
     if p.blocks[top(p)].building {
         if feed_simple(mut p, mut tree, aliases, tok)? { return .More }
         finish_simple(mut p, mut tree)

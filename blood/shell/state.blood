@@ -134,6 +134,9 @@ pub struct Function {
     line: u32
     source: syntax.Text
     file: syntax.Text
+    /// The body is a loop, or a command with a `PIPESTATUS` of its own.
+    repeats: bool = false
+    single: bool = false
     exported: bool = false
     trace: bool = false
     readonly: bool = false
@@ -326,7 +329,7 @@ pub struct Pipeline {
 /// Work a tool left to go on with after a wait. `tag` is the tool's own name for the wait.
 pub struct Resume {
     argv: Vec<Vec<u8>> = []
-    tool: Tool = .Cat
+    tool: Tool = .CoreutilsCat
     item: u64 = 0
     offset: u64 = 0
     status: u8 = 0
@@ -345,12 +348,17 @@ pub enum Refused { Script { name: Vec<u8>, args: Vec<Vec<u8>> }, Missing }
 pub struct SavedFd { fd: u32, open: Open }
 
 /// The output of a `>(..)`, whose text runs when the command ends.
-@derive(Copy)
-pub struct OutSub { text: syntax.Text, out: u32 }
+pub struct OutSub { text: Vec<u8>, out: u32 }
 
 /// A command. `phase` counts its steps: collect, substitute, wait, run, and resume.
 pub struct Exec {
     cmd: u32
+    /// A loop, which `break` ends.
+    repeats: bool = false
+    /// The status of the command is a `PIPESTATUS` of its own.
+    single: bool = false
+    /// The first word after expansion, or empty.
+    called: Vec<u8> = []
     phase: u8 = 0
     subs: Vec<Sub> = []
     /// The substitutions to run, as spans of the tree's text. The redirections' come first.
@@ -501,7 +509,8 @@ pub struct Kernel {
     ins: Vec<In> = []
     free_ins: Vec<u32> = []
     pipes: Vec<Pipe> = []
-    trees: Vec<syntax.Tree> = []
+    /// Each tree in a vector of its own, which a step takes out and puts back.
+    trees: Vec<Vec<syntax.Tree>> = []
     free_trees: Vec<u32> = []
     next_pid: u32 = 4243
     pending: Vec<Pending> = []
@@ -540,6 +549,8 @@ pub struct Shell {
     calls: Vec<Call> = []
     captures: Vec<Capture> = []
     subshells: Vec<Subshell> = []
+    /// The tree of the frame that runs, which new frames share.
+    tree: u32 = 0
     /// The frames below this one belong to the parent of a pipeline stage.
     base: u64 = 0
     unwind: Option<Unwind> = Option.None
@@ -592,6 +603,8 @@ pub struct Shell {
     resuming: Option<Resume> = Option.None
     parking: Option<Resume> = Option.None
     expander: Expander = Expander {}
+    /// The builtins that `enable -n` turned off.
+    disabled: Vec<Vec<u8>> = []
 }
 
 pub fn Shell.new() -> Shell { Shell { env: Env.new() } }
@@ -610,7 +623,7 @@ pub fn Shell.free_out(mut sh: Shell, id: u32) {
     sh.drop_out(id)
 }
 
-priv fn Shell.drop_out(mut sh: Shell, id: u32) {
+fn Shell.drop_out(mut sh: Shell, id: u32) {
     sh.k.outs[id] = Out {}
     sh.k.free_outs.push(id)
 }
@@ -629,7 +642,7 @@ pub fn Shell.free_in(mut sh: Shell, id: u32) {
     sh.drop_in(id)
 }
 
-priv fn Shell.drop_in(mut sh: Shell, id: u32) {
+fn Shell.drop_in(mut sh: Shell, id: u32) {
     sh.k.ins[id] = In {}
     sh.k.free_ins.push(id)
 }
@@ -641,15 +654,6 @@ pub fn Shell.free_open(mut sh: Shell, open: Open) {
         .Both { in: i, out: o } => { sh.free_out(o); sh.free_in(i) }
         .Closed => {}
     }
-}
-
-pub fn Shell.new_tree(mut sh: Shell, move t: syntax.Tree) -> u32 {
-    if sh.k.free_trees.try_pop() is .Some(id) {
-        sh.k.trees[id] = t
-        return id
-    }
-    sh.k.trees.push(t)
-    sh.k.trees.len().to_u32() - 1
 }
 
 /// The bytes an input holds, read or not.
@@ -677,3 +681,15 @@ pub fn Shell.top_exec(sh: Shell) -> Option<u64> {
 /// Whether the shell runs under the processes of a kernel, as `$PPID` commands do.
 @inline
 pub fn Shell.steps_left(sh: Shell) -> bool { !(sh.k.steps is .Some(0)) }
+
+pub fn Kernel.new_pid(mut k: Kernel) -> u32 {
+    k.next_pid += 1
+    k.next_pid - 1
+}
+
+/// The highest free descriptor from 63 down, which process substitutions and coprocesses take.
+pub fn Env.high_fd(e: Env) -> u32 {
+    let fd: u32 = 63
+    while fd > 10 && !(e.fd(fd) is .Closed) { fd -= 1 }
+    fd
+}

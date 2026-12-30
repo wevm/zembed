@@ -1,0 +1,282 @@
+// Ports `stepPipeline` and its parts of src/shell/interp.zig at 6818f0cd.
+//
+// A stage of a simple command runs to its end before the next one starts, and its output is the
+// next stage's input. A compound stage, and a command that reads and writes as it goes, runs as a
+// process of its own beside the later stages.
+namespace shell
+
+/// Bytes a reader may leave in a pipe before its writer counts as killed by SIGPIPE.
+const UNREAD_LIMIT: u64 = 64 << 10
+const STREAMING: [[u8]; 6] = [b"cat", b"tee", b"tr", b"cut", b"grep", b"sed"]
+
+fn Shell.end_pipeline_frame(mut sh: Shell, move p: Pipeline) needs { files.Host } {
+    if p.out is .Some(o) { sh.free_out(o) }
+    if p.input is .Some(i) { sh.free_in(i) }
+    for st in p.stages { if st.pid != 0 { sh.kill_stage(st.pid) } }
+    sh.drop_stages(mut p.stages)
+}
+
+priv fn Shell.drop_stages(mut sh: Shell, mut stages: Vec<Stage>) {
+    for st in stages { if st.input is .Some(i) { sh.free_in(i) } }
+    for st in stages { sh.close_pipe(st.pipe) }
+    stages.clear()
+}
+
+priv fn simple_words(tree: syntax.Tree, cmd: syntax.Command) -> syntax.List<syntax.Word> {
+    if cmd.kind is .Simple(words) { words } else { syntax.List {} }
+}
+
+/// Marks the writer of a pipe as killed by SIGPIPE if its reader left much of the text.
+priv fn Shell.broken_pipe(mut sh: Shell, at: u64, input: u32, tree: syntax.Tree) {
+    let writer = sh.pipelines[at].statuses.len() - 2
+    if sh.pipelines[at].statuses[writer] != 0 { return }
+    let unread = sh.in_rest(input).len()
+    if unread <= UNREAD_LIMIT && !sh.left_early(at, input, tree) { return }
+    let p = sh.pipelines[at]
+    let cmd = tree.command(p.cmds, p.k - 2)
+    if !(cmd.kind is .Simple(_)) { return }
+    let words = simple_words(tree, cmd)
+    if !words.is_empty() && tree.raw(tree.word(words, 0)) == b"rg" { return }
+    if sh.ignores(13) || sh.env.traps.at(13) is .Some(t) && t.is_empty() { return }
+    sh.pipelines[at].statuses[writer] = 141
+}
+
+/// Whether the reader is `true` or `:`, which ends before it reads.
+priv fn Shell.left_early(sh: Shell, at: u64, input: u32, tree: syntax.Tree) -> bool {
+    let len = sh.in_data(input).len()
+    if sh.k.ins[input].pos != 0 || len == 0 { return false }
+    let p = sh.pipelines[at]
+    let reader = tree.command(p.cmds, p.k - 1)
+    if !(reader.kind is .Simple(_)) { return false }
+    let words = simple_words(tree, reader)
+    for k in 0u32..words.n {
+        let raw = tree.raw(tree.word(words, k))
+        if index_of(raw, '=') is .Some(eq) && syntax.is_assignment(raw[..eq + 1]) { continue }
+        if raw != b"true" && raw != b":" { return false }
+        break
+    }
+    let writer = simple_words(tree, tree.command(p.cmds, p.k - 2))
+    if writer.is_empty() { return false }
+    let name = tree.raw(tree.word(writer, 0))
+    len >= 4096 || !is_builtin(name) && !sh.env.functions.has(name)
+}
+
+/// Fails if a pipe ran over its limit, unless the reader is one that would have kept up.
+priv fn Shell.check_overflow(sh: Shell, at: u64, input: u32, tree: syntax.Tree) fails { Error } {
+    if !sh.pipe_overflowed(input) || sh.k.ins[input].pos < sh.in_data(input).len() { return }
+    let p = sh.pipelines[at]
+    if p.statuses[p.statuses.len() - 1] == 141 {
+        let words = simple_words(tree, tree.command(p.cmds, p.k - 1))
+        if !words.is_empty() && among(tree.raw(tree.word(words, 0)), STREAMING) { return }
+    }
+    fail .OutOfMemory
+}
+
+/// Whether the text of an input is cut short, because its writer passed the limit of its pipe.
+priv fn Shell.pipe_overflowed(sh: Shell, input: u32) -> bool {
+    let pipe = sh.k.ins[input].pipe_id
+    if pipe == NO_ID { sh.k.ins[input].overflowed } else { sh.k.outs[sh.k.pipes[pipe].out].overflowed }
+}
+
+@inline
+priv fn Shell.pipe_cap(sh: Shell) -> u64 { std.num.max(sh.memory / 8, 4096) }
+
+/// Has the output stop where the `head -n N` or `head -c N` that reads it stops.
+priv fn head_reader(mut o: Out, tree: syntax.Tree, reader: syntax.Command) {
+    let words = simple_words(tree, reader)
+    if words.n < 2 || words.n > 3 || tree.raw(tree.word(words, 0)) != b"head" { return }
+    let opt = tree.raw(tree.word(words, 1))
+    if opt.len() < 2 || opt[0] != '-' { return }
+    let bytes = opt[1] == 'c'
+    let lines = opt[1] == 'n'
+    if words.n == 3 && (opt.len() != 2 || !bytes && !lines) { return }
+    let value = if words.n == 3 { tree.raw(tree.word(words, 2)) } else { opt[if bytes || lines { 2 } else { 1 }..] }
+    if parse_u64(value) is .Some(n) {
+        o.stop_count = .Some(n)
+        o.stop_bytes = bytes
+    }
+}
+
+/// The status of the stage that just ran in this shell.
+priv fn Shell.stage_status(mut sh: Shell, at: u64, tree: syntax.Tree) -> u8 {
+    let p = sh.pipelines[at]
+    let simple = tree.command(p.cmds, p.k - 1).kind is .Simple(_)
+    let forked = simple && !(p.k == p.cmds.n && sh.env.options.lastpipe)
+    let bad = sh.bad_assign && forked && sh.status == 1
+    sh.bad_assign = false
+    if bad { 4 } else { sh.status }
+}
+
+fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { files.Host } fails { Error } {
+    if sh.pipelines[at].k > 0 && !sh.pipelines[at].debugged && !sh.pipelines[at].ending {
+        if sh.pipelines[at].spawned {
+            sh.pipelines[at].spawned = false
+            sh.pipelines[at].statuses.push(0)
+            let last = sh.pipelines[at].stages.len() - 1
+            sh.pipelines[at].input = .Some(sh.k.pipes[sh.pipelines[at].stages[last].pipe].in)
+        } else {
+            if sh.pipelines[at].out is .Some(o) && sh.hold(o) { return }
+            let status = sh.stage_status(at, tree)
+            sh.pipelines[at].statuses.push(status)
+            if sh.pipelines[at].input is .Some(i) {
+                sh.close_reader(i)
+                sh.check_overflow(at, i, tree)?
+                sh.broken_pipe(at, i, tree)
+                sh.free_in(i)
+            }
+            sh.pipelines[at].input = .None
+            if sh.pipelines[at].out is .Some(o) {
+                let data = std.mem.take(mut sh.k.outs[o].data)
+                let overflowed = sh.k.outs[o].overflowed
+                sh.pipelines[at].out = .None
+                sh.drop_out(o)
+                let i = sh.new_in(In { data, pipe: true, overflowed })
+                sh.pipelines[at].input = .Some(i)
+            }
+        }
+    }
+    let k = sh.pipelines[at].k
+    let cmds = sh.pipelines[at].cmds
+    if k == cmds.n { return sh.finish_pipeline(at)? }
+    let cmd = tree.command(cmds, k)
+    let last = k + 1 == cmds.n
+    let forks = !(last && sh.env.options.lastpipe)
+    let simple = cmd.kind is .Simple(_)
+    if forks && simple && !sh.pipelines[at].debugged {
+        sh.pipelines[at].debugged = true
+        if sh.debug_trap(tree, cmds.at + k)? { return }
+    }
+    sh.pipelines[at].debugged = false
+    sh.pipelines[at].k = k + 1
+    if !last && (!simple || sh.parks_mid_stream(tree, cmd)) && sh.spawn_piped(at, tree)? { return }
+    let out: Option<u32> = .None
+    if !last {
+        let limit = std.num.min(sh.pipe_cap(), if simple { PIPE_LIMIT } else { LOOP_PIPE_LIMIT })
+        let o = Out { pipe: true, limit }
+        head_reader(mut o, tree, tree.command(cmds, k + 1))
+        out = .Some(sh.new_out(o))
+        sh.pipelines[at].out = out
+    }
+    let input = sh.pipelines[at].input
+    if forks {
+        let sig = sh.pipelines[at].group_sig
+        let saved = sh.enter_subshell()
+        sh.set_signal(sig)
+        sh.debug_ran = simple && sh.env.traps.has(TRAP_DEBUG)
+        let uncounted = cmd.kind is .Subshell(_) && cmd.redirects.is_empty()
+        if uncounted { sh.subshell -= 1 }
+        sh.subshells.push(Subshell { saved, uncounted })
+        sh.push(.Subshell, sh.subshells.len() - 1)?
+    } else {
+        sh.pipelines[at].saved = .Some([sh.env.fd(0), sh.env.fd(1), sh.env.fd(2)])
+    }
+    if input is .Some(i) { sh.env.set_fd(0, .In(i)) }
+    if out is .Some(o) {
+        sh.env.set_fd(1, .Out(o))
+        if cmd.next is .PipeBoth { sh.env.set_fd(2, .Out(o)) }
+    }
+    sh.bad_assign = false
+    sh.push_exec(tree, cmds.at + k)?
+}
+
+/// Waits for the stages that ran as processes, then sets the status of the pipeline.
+priv fn Shell.finish_pipeline(mut sh: Shell, at: u64) needs { files.Host } fails { Error } {
+    sh.pipelines[at].ending = true
+    if sh.reap_stages(at)? { return }
+    if sh.pipelines[at].saved is .Some(fds) { for fd in 0u32..3 { sh.env.set_fd(fd, fds[fd]) } }
+    sh.pipestatus = sh.pipelines[at].statuses.clone()
+    let status = sh.pipestatus[sh.pipestatus.len() - 1]
+    if sh.env.options.pipefail { for st in sh.pipestatus { if st != 0 { status = st } } }
+    sh.status = status
+    sh.pop()
+}
+
+/// Starts the stage before `k` as a process. Returns false where the run has no more of them.
+priv fn Shell.spawn_piped(mut sh: Shell, at: u64, tree: syntax.Tree) -> bool needs { files.Host } fails { Error } {
+    let k = sh.pipelines[at].k
+    let cmds = sh.pipelines[at].cmds
+    let cmd = tree.command(cmds, k - 1)
+    let .Some(pipe) = sh.open_pipe(std.num.min(sh.pipe_cap(), PIPE_LIMIT)) else { return false }
+    let out = sh.k.pipes[pipe].out
+    head_reader(mut sh.k.outs[out], tree, tree.command(cmds, k))
+    let input = sh.pipelines[at].input
+    let debug = cmd.kind is .Simple(_)
+    let .Some(pid) = sh.spawn_stage(tree, cmds.at + k - 1, input, pipe, sh.pipelines[at].group_sig, debug)? else {
+        sh.close_pipe(pipe)
+        return false
+    }
+    sh.pipelines[at].stages.push(Stage { pid, slot: k.to_u64() - 1, pipe, input })
+    sh.pipelines[at].input = .None
+    sh.pipelines[at].spawned = true
+    let _ = sh.feed(pipe)
+    true
+}
+
+/// Whether a simple command writes while it still reads, so its reader can end it early.
+priv fn Shell.parks_mid_stream(sh: Shell, tree: syntax.Tree, cmd: syntax.Command) -> bool {
+    let words = simple_words(tree, cmd)
+    for k in 0u32..words.n {
+        let raw = tree.raw(tree.word(words, k))
+        if assign_eq(raw) is .Some(_) { continue }
+        if sh.env.functions.has(raw) { return false }
+        if among(raw, ["cat", "seq", "yes"]) { return true }
+        let greps = among(raw, ["grep", "egrep", "fgrep"])
+        let ends = raw == b"head" || raw == b"tail"
+        let valued: [u8] = if greps { "efmABCdD" } else if ends { "ncs" } else if raw == b"wc" { "" } else { return false }
+        return reads_input_alone(tree, syntax.List { at: words.at + k + 1, n: words.n - k - 1 }, valued, greps)
+    }
+    false
+}
+
+/// Whether the words name no file, so the command reads its standard input. `valued` are the
+/// options that take a value.
+priv fn reads_input_alone(tree: syntax.Tree, words: syntax.List<syntax.Word>, valued: [u8], greps: bool) -> bool {
+    let operands: u32 = 0
+    let pattern = !greps
+    let skip = false
+    let done = false
+    for k in 0u32..words.n {
+        let raw = tree.raw(tree.word(words, k))
+        if skip { skip = false; continue }
+        if done || raw.len() < 2 || raw[0] != '-' {
+            if raw != b"-" { operands += 1 }
+            continue
+        }
+        if raw == b"--" { done = true; continue }
+        if raw[1] == '-' {
+            if !has_byte(raw, '=') || starts(raw, "--files0") { return false }
+            continue
+        }
+        for i in 1..raw.len() {
+            let c = raw[i]
+            if greps && (c == 'r' || c == 'R') { return false }
+            if !has_byte(valued, c) { continue }
+            pattern = pattern || c == 'e' || c == 'f'
+            skip = i + 1 == raw.len()
+            break
+        }
+    }
+    operands <= if pattern { 0 } else { 1 }
+}
+
+/// Takes the status of each stage that ended. Returns true if one still runs.
+priv fn Shell.reap_stages(mut sh: Shell, at: u64) -> bool needs { files.Host } fails { Error } {
+    for i in 0..sh.pipelines[at].stages.len() {
+        let pid = sh.pipelines[at].stages[i].pid
+        if pid == 0 { continue }
+        let .Some(status) = sh.reap_stage(pid) else { return true }
+        let slot = sh.pipelines[at].stages[i].slot
+        sh.pipelines[at].statuses[slot] = status
+        sh.pipelines[at].stages[i].pid = 0
+    }
+    let overflowed = false
+    let stages = std.mem.take(mut sh.pipelines[at].stages)
+    for st in stages {
+        let .Some(i) = st.input else { continue }
+        sh.close_reader(i)
+        if sh.pipe_overflowed(i) && sh.k.ins[i].pos >= sh.in_data(i).len() { overflowed = true }
+    }
+    sh.drop_stages(mut stages)
+    if overflowed { fail .OutOfMemory }
+    false
+}

@@ -1,11 +1,50 @@
-// Temporary.
+// temporary
 namespace shell
-pub enum Tool { Cat }
-pub fn Shell.runtime_string(mut sh: Shell, raw: [u8], mode: Mode) -> Vec<u8> needs { files.Host } fails { Error } { raw.to_vec() }
-pub fn Shell.prompt_text(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { raw.to_vec() }
-pub fn Shell.read_proc(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { [] }
-pub fn Shell.provides(sh: Shell, name: [u8]) -> bool { false }
-pub fn Shell.shopt(sh: Shell, name: [u8]) -> bool { false }
-pub fn Shell.shell_opts(sh: Shell) -> Vec<u8> { [] }
-pub fn Shell.bash_opts(sh: Shell) -> Vec<u8> { [] }
+pub fn Shell.builtin_echo(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_exit(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_shift(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_eval(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_cd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_pwd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_unset(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_set(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_shopt(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_read(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_type(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_command(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_let(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_trap(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_alias(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_unalias(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_exec(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_times(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_jobs(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_disown(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_kill(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_caller(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_suspend(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_logout(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_return(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_loop(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_declare(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_test(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_builtin(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.builtin_foreground(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(not_ported(mut sh, argv)?) }
+pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.kill_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.pwd_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.echo_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.test_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.ps(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } { not_ported(mut sh, argv)? }
+pub fn Shell.run_stream(mut sh: Shell, x: u64, argv: [Vec<u8>]) needs { files.Host } fails { Error } { let s = not_ported(mut sh, argv)?; sh.finish(s) }
+pub fn Shell.is_disabled(sh: Shell, name: [u8]) -> bool { for d in sh.disabled { if d[..] == name { return true } }; false }
+pub fn Shell.condition(mut sh: Shell, tree: syntax.Tree, subs: [Sub], tokens: syntax.List<syntax.CondToken>) -> u8 needs { files.Host } fails { Error } { 2 }
+pub fn Shell.step_select(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For) needs { files.Host } fails { Error } { sh.finish(1) }
+pub fn Shell.declaration_args(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, mut argv: Vec<Vec<u8>>) needs { files.Host } fails { Error } { }
 pub fn Shell.declaration(sh: Shell, name: [u8], v: Var) -> Vec<u8> { [] }
+pub fn Shell.prompt_text(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { raw.to_vec() }
+pub fn Shell.read_proc(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { fail .File(.NotFound) }
