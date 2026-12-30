@@ -255,8 +255,11 @@ fn findBytes(hay: []const u8, pin: []const u8, from: u32) ?u32 {
         }
         return null;
     }
+    // Without vectors a needle's first byte is common, so its last byte is compared too.
+    const tail = hay[m - 1 ..];
     while (pos < end) : (pos += 1) {
-        if (hay[pos] == pin[0] and std.mem.eql(u8, hay[pos..][0..m], pin)) return pos;
+        if (hay[pos] != pin[0] or tail[pos] != pin[m - 1]) continue;
+        if (std.mem.eql(u8, hay[pos..][0..m], pin)) return pos;
     }
     return null;
 }

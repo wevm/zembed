@@ -1695,7 +1695,7 @@ fn weakMapSet(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn weakMapGet(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const m = try thisWeak(vm, this, .weakmap);
-    const i = find(vm, m, arg(args, 0)) orelse return .undefined;
+    const i = try find(vm, m, arg(args, 0)) orelse return .undefined;
     assert(vm.obj(m).a != 0);
     return vm.heap.raw(Value, vm.obj(m).a)[i * 2 + 1];
 }
@@ -1711,7 +1711,7 @@ fn weakHas(comptime class: heap_mod.Class) builtins.Fn {
     return struct {
         fn f(vm: *Vm, this: Value, args: []const Value) Error!Value {
             const c = try thisWeak(vm, this, class);
-            return Value.boolean(find(vm, c, arg(args, 0)) != null);
+            return Value.boolean(try find(vm, c, arg(args, 0)) != null);
         }
     }.f;
 }
@@ -1805,9 +1805,10 @@ fn keyHash(vm: *Vm, k: Value) u32 {
 }
 
 /// The index of collection `c`, built if it has none, or null when it is small or the heap
-/// has no room for one, where a lookup scans the entries instead. The checks on `d` keep a
-/// snapshot's bytes from naming another cell as an index.
-fn indexOf(vm: *Vm, c: Value) ?[]u32 {
+/// has no room for one, where a lookup scans the entries instead. A heap that can still grow
+/// grows first: until it did, each lookup would scan. The checks on `d` keep a snapshot's
+/// bytes from naming another cell as an index.
+fn indexOf(vm: *Vm, c: Value) Error!?[]u32 {
     const o = vm.obj(c);
     if (o.b < index_min) return null;
     const slots = (vm.heap.header(o.a).size - 16) / 16 * 2;
@@ -1819,7 +1820,10 @@ fn indexOf(vm: *Vm, c: Value) ?[]u32 {
             return vm.heap.rawMut(u32, o.d)[0..slots];
         }
     }
-    const cell = vm.heap.rawCell(.bytes, slots * 4) catch return null;
+    const cell = vm.heap.rawCell(.bytes, slots * 4) catch |err| {
+        if (vm.gc_retry or !vm.heap.growable()) return null;
+        return err;
+    };
     const index = vm.heap.rawMut(u32, cell)[0..slots];
     @memset(index, 0);
     const fresh = vm.objMut(c);
@@ -1845,15 +1849,15 @@ fn indexAdd(vm: *Vm, index: []u32, k: Value, i: u32) void {
     index[at] = i + 1;
 }
 
-fn find(vm: *Vm, c: Value, k: Value) ?u32 {
+fn find(vm: *Vm, c: Value, k: Value) Error!?u32 {
     return probe(vm, c, k, null);
 }
 
 /// A miss leaves the insertion slot valid until the collection grows or moves.
-fn probe(vm: *Vm, c: Value, k: Value, vacant: ?*?*u32) ?u32 {
+fn probe(vm: *Vm, c: Value, k: Value, vacant: ?*?*u32) Error!?u32 {
     const o = vm.obj(c);
     if (o.a == 0) return null;
-    if (indexOf(vm, c)) |index| {
+    if (try indexOf(vm, c)) |index| {
         const fresh = vm.obj(c);
         const entries = vm.heap.raw(Value, fresh.a);
         const mask: u32 = @intCast(index.len - 1);
@@ -1882,7 +1886,7 @@ fn probe(vm: *Vm, c: Value, k: Value, vacant: ?*?*u32) ?u32 {
 fn put(vm: *Vm, c: Value, k: Value, v: Value) Error!void {
     const key = if (k.isNumber() and k.asNumber() == 0) num(0) else k;
     var vacant: ?*u32 = null;
-    if (probe(vm, c, key, &vacant)) |i| {
+    if (try probe(vm, c, key, &vacant)) |i| {
         vm.heap.rawMut(Value, vm.obj(c).a)[i * 2 + 1] = v;
         return;
     }
@@ -1910,7 +1914,7 @@ fn put(vm: *Vm, c: Value, k: Value, v: Value) Error!void {
 
 fn mapGet(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const m = try thisCollection(vm, this, .map);
-    const i = find(vm, m, arg(args, 0)) orelse return .undefined;
+    const i = try find(vm, m, arg(args, 0)) orelse return .undefined;
     return vm.heap.raw(Value, vm.obj(m).a)[i * 2 + 1];
 }
 
@@ -1928,7 +1932,7 @@ fn setAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 /// Deletes key `k` from collection `c`, leaving a hole that iteration skips.
 fn removeEntry(vm: *Vm, c: Value, k: Value) Error!Value {
-    const i = find(vm, c, k) orelse return .false;
+    const i = try find(vm, c, k) orelse return .false;
     const o = vm.objMut(c);
     vm.heap.rawMut(Value, o.a)[i * 2] = .hole;
     vm.heap.rawMut(Value, o.a)[i * 2 + 1] = .undefined;
@@ -1940,7 +1944,7 @@ fn Collection(comptime class: heap_mod.Class) type {
     return struct {
         fn has(vm: *Vm, this: Value, args: []const Value) Error!Value {
             const c = try thisCollection(vm, this, class);
-            return Value.boolean(find(vm, c, arg(args, 0)) != null);
+            return Value.boolean(try find(vm, c, arg(args, 0)) != null);
         }
 
         fn delete(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -2615,10 +2619,9 @@ fn sortStep(vm: *Vm, this: Value, args: []const Value) Error!Value {
     var src = if (from == 0) items else buffer;
     var dst = if (from == 0) buffer else items;
     var pending = sortReg(cells, .pending) == 1;
-    const native = !@import("builtin").cpu.arch.isWasm();
     // Below sort_head the last comparison's registers survive past the new length, in
     // snapshot bytes. Leave short sorts and the rest of a declined sort to mergeSort.
-    const cmp = if (native and !pending and n >= sort_head) SortCompare.init(vm) else null;
+    const cmp = if (!pending and n >= sort_head) SortCompare.init(vm) else null;
     while (width < n) {
         while (i < mid and j < hi) : (k += 1) {
             const before = if (cmp) |*c| blk: {
