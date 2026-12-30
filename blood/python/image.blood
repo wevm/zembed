@@ -15,7 +15,7 @@
 namespace python.image
 
 /// The image format's version, bumped with each change to its layout or the heap's encoding.
-const VERSION: u32 = 4
+const VERSION: u32 = 5
 const MAGIC: u32 = 0x4950_595A
 
 /// Fuel the prelude may spend when a machine boots without an image.
@@ -26,13 +26,13 @@ pub const PRELUDE_FUEL: u64 = 50_000_000
 const HEADER: u32 = 48
 
 /// The count of 64-bit words the roots encode to, one per `u32` or `Value` slot.
-const ROOT_WORDS: u32 = 381
+const ROOT_WORDS: u32 = 382
 
 /// The bytes before the heap: the header and the roots.
 const PREFIX: u32 = HEADER + ROOT_WORDS * 8
 
 /// The shape of the machine the image assumes, as `src/python/image.zig` hashes it.
-pub const KEY: u64 = 0x48c22e11bd6c2079
+pub const KEY: u64 = 0x697721d362143da2
 
 /// Why a machine did not start.
 @derive(Copy, Eq, Show)
@@ -139,7 +139,9 @@ priv fn push_word(mut out: Vec<u8>, x: u64) {
 
 /// The roots in the order of `Roots`.
 priv fn push_roots(mut out: Vec<u8>, r: python.Roots) {
-    for x in [r.frame, r.builtins, r.modules, r.interned] { push_word(mut out, x.to_u64()) }
+    for x in [r.frame, r.builtins, r.modules] { push_word(mut out, x.to_u64()) }
+    push_word(mut out, r.native.bits)
+    push_word(mut out, r.interned.to_u64())
     for v in [
         r.exc, r.handled, r.tail_callee, r.tail_args, r.tail_kwargs, r.switch_save, r.switch_load,
         r.preempt_fn, r.preempt_globals, r.alarm_fn,
@@ -180,6 +182,7 @@ priv fn read_roots(mut to: python.Roots, image: [u8]) fails { StartError } {
     to.frame = r.offset(image)?
     to.builtins = r.offset(image)?
     to.modules = r.offset(image)?
+    to.native = r.value(image)
     to.interned = r.offset(image)?
     to.exc = r.value(image)
     to.handled = r.value(image)
