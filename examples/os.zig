@@ -398,10 +398,14 @@ fn bytes(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
 }
 
 fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    if (call.id > 16) return .{ .message = "Unbounded depth" };
-    return call.runtime.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
+    // The input counts the levels above this call.
+    const level = if (call.omitted) 1 else std.fmt.parseUnsigned(u32, call.input, 10) catch unreachable;
+    if (level > 16) return .{ .message = "Unbounded depth" };
+    var digits: [2]u8 = undefined;
+    const next = std.fmt.bufPrint(&digits, "{d}", .{level + 1}) catch unreachable;
+    return call.runtime.invoke(.{ .name = call.name, .input = next }) catch |err| {
         if (err == error.Canceled) return error.Canceled;
-        if (err == error.Limit and call.id == 16) return .{ .value = "16" };
+        if (err == error.Limit and level == 16) return .{ .value = "16" };
         return .{ .message = @errorName(err) };
     };
 }

@@ -1,6 +1,6 @@
-//! A live mount over one serialized in-memory worker. Requests borrow static literals for the
-//! whole run. The worker applies `live.decide` within each effect, so the transcript checks
-//! fencing, exact replay, uncertain intents and appends retried against a peer's write.
+//! A live mount over one serialized in-memory worker. The worker applies `live.decide` within
+//! each effect, so the transcript checks fencing, exact replay, uncertain intents and appends
+//! retried against a peer's write.
 const std = @import("std");
 const sdk = @import("sdk");
 const L = sdk.live;
@@ -210,7 +210,31 @@ const File = struct {
     }
 };
 
-const Entry = struct { request: L.Request, result: File, saved: bool = true };
+// A journal entry keeps the request after its call, so it holds copies.
+const Entry = struct {
+    id: Text,
+    bytes: Text,
+    op: L.Op,
+    expected_revision: ?u32,
+    result: File,
+    saved: bool = true,
+
+    const Text = struct {
+        data: [16]u8 = undefined,
+        len: u32 = 0,
+
+        fn of(bytes: []const u8) L.Error!Text {
+            var text: Text = .{ .len = @intCast(bytes.len) };
+            if (bytes.len > text.data.len) return error.Limit;
+            @memcpy(text.data[0..bytes.len], bytes);
+            return text;
+        }
+
+        fn is(self: *const Text, bytes: []const u8) bool {
+            return std.mem.eql(u8, self.data[0..self.len], bytes);
+        }
+    };
+};
 const Worker = struct {
     actual: L.Binding = original,
     transaction_binding: bool = true,
@@ -261,12 +285,11 @@ const Worker = struct {
                 self.peer('B') catch return error.Limit;
             }
             const prior = for (self.journal[0..self.used]) |entry| {
-                if (std.mem.eql(u8, entry.request.id, r.id)) break entry;
+                if (entry.id.is(r.id)) break entry;
             } else null;
             const record: L.Record = if (prior) |p| (if (p.saved) .saved else .intent) else .vacant;
-            const exact = if (prior) |p| p.request.op == r.op and
-                std.mem.eql(u8, p.request.bytes, r.bytes) and
-                p.request.expected_revision == r.expected_revision else false;
+            const exact = if (prior) |p| p.op == r.op and p.bytes.is(r.bytes) and
+                p.expected_revision == r.expected_revision else false;
             switch (L.decide(.{
                 .binding = self.transaction_binding,
                 .epoch = epoch == self.epoch,
@@ -288,7 +311,7 @@ const Worker = struct {
             }
             if (r.op != .read and prior == null) {
                 for (self.journal[0..self.used]) |entry| {
-                    if (!entry.saved and entry.request.op != .read) return error.Uncertain;
+                    if (!entry.saved and entry.op != .read) return error.Uncertain;
                 }
             }
             if (self.used == self.journal.len) return error.Limit;
@@ -299,8 +322,13 @@ const Worker = struct {
             next.len += @intCast(r.bytes.len);
             if (r.op != .read) next.revision += 1;
             self.file = next;
-            // The journal keeps the request after the call, so it holds static literals.
-            self.journal[self.used] = .{ .request = r, .result = next };
+            self.journal[self.used] = .{
+                .id = try .of(r.id),
+                .bytes = try .of(r.bytes),
+                .op = r.op,
+                .expected_revision = r.expected_revision,
+                .result = next,
+            };
             self.used += 1;
             return next.deliver(arena);
         }

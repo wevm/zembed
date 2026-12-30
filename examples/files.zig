@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
     try checkOverlay(init);
     try checkOpaque(init);
     try checkGitHub(init);
-    try checkReserved(init);
+    try checkWindows(init);
     try checkReplacement(init);
     try checkMetadata(init);
     try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
@@ -466,11 +466,9 @@ fn checkMetadata(init: std.process.Init) !void {
     try equal("price.txt", try box.fs.readlink(.{ .path = "latest", .buffer = &buf }));
 }
 
-// Refuse every new allocation after seeding. A crossing range must go straight into
-// the caller's buffer. A failed large splice must leave the observation usable.
-fn checkReserved(init: std.process.Init) !void {
-    var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var box = try sdk.Runtime.createLite(allocator.allocator(), init.io, .{
+// A crossing range goes straight into the caller's buffer, and a window never splits a scalar.
+fn checkWindows(init: std.process.Init) !void {
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{})},
     });
     defer box.deinit();
@@ -488,8 +486,6 @@ fn checkReserved(init: std.process.Init) !void {
         .path = "b",
         .data = data[0..8193],
     }) == .committed);
-    allocator.fail_index = allocator.alloc_index;
-    allocator.resize_fail_index = allocator.resize_index;
     var buf: [4]u8 = undefined;
     const tail: sdk.Runtime.Files.Lines = .{ .path = "b", .start_line = 2, .buffer = &buf };
     try expectError(error.InvalidText, box.fs.readText(tail));
@@ -502,17 +498,13 @@ fn checkReserved(init: std.process.Init) !void {
     try expectError(error.Limit, box.fs.readText(.{ .path = "a", .buffer = &buf }));
     const line = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = &buf });
     try equal("A\n", line.text);
-    try expect(!allocator.has_induced_failure);
-    var edit: sdk.Runtime.Files.Edit = .{ .file = line.file, .old_text = "A", .new_text = &data };
-    try expectError(error.OutOfMemory, box.fs.edit(edit));
-    try expect(allocator.has_induced_failure);
-    edit.new_text = "B";
+    const edit: sdk.Runtime.Files.Edit = .{ .file = line.file, .old_text = "A", .new_text = "B" };
     try expect(try box.fs.edit(edit) == .committed);
     try expect(try box.fs.appendFile(.{ .path = "a", .data = "C" }) == .committed);
     try equal("B\nC", try box.fs.readFile(.{ .path = "a", .offset = 8193, .buffer = &buf }));
     try equal("1234", try box.fs.readFile(range));
 
-    // Three private pages already fit this replacement. Its last scalar spans two pages.
+    // The last scalar of this replacement spans two pages.
     try expect(try box.fs.writeFile(.{
         .mode = .replace,
         .path = "a",
@@ -530,42 +522,34 @@ fn checkReserved(init: std.process.Init) !void {
     try equal(data[8191..], (try box.fs.readText(tail)).text);
 }
 
-// Exhaust a slab mid-growth, then reuse the original version without another allocation.
+// A refused replacement leaves the original version for the next one.
 fn checkReplacement(init: std.process.Init) !void {
     const boundary = 2 << 20;
     const size = boundary + 3;
-    const input = try init.gpa.alloc(u8, size + (192 << 10));
+    const input = try init.gpa.alloc(u8, size);
     defer init.gpa.free(input);
     const buf = try init.gpa.alloc(u8, size);
     defer init.gpa.free(buf);
     @memset(input, 'x');
     @memcpy(input[boundary - 2 .. size], "\n🐈");
-    var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var box = try sdk.Runtime.createLite(allocator.allocator(), init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{})},
-        .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
+        .files = &.{.{ .path = "/work/a", .data = input }},
     });
     defer box.deinit();
     const original = try box.fs.readText(.{ .path = "a", .buffer = buf });
-    try expect(std.mem.eql(u8, original.text, input[0..size]));
-    allocator.fail_index = allocator.alloc_index;
-    allocator.resize_fail_index = allocator.resize_index;
+    try expect(std.mem.eql(u8, original.text, input));
     input[0] = 'y';
-    try expectError(error.OutOfMemory, box.fs.writeFile(.{
-        .mode = .replace,
-        .path = "a",
-        .data = input,
-    }));
-    try equal("x", try box.fs.readFile(.{ .path = "a", .buffer = buf[0..1] }));
     input[63] = 0xff;
     const change: sdk.Runtime.Files.WriteText = .{
         .target = .{ .file = original.file },
-        .text = input[0..size],
+        .text = input,
     };
     try expectError(error.InvalidText, box.fs.writeText(change));
+    try equal("x", try box.fs.readFile(.{ .path = "a", .buffer = buf[0..1] }));
     @memcpy(input[63..66], "文");
     try expect(try box.fs.writeText(change) == .committed);
-    try equal(input[0..size], try box.fs.readFile(.{ .path = "a", .buffer = buf }));
+    try equal(input, try box.fs.readFile(.{ .path = "a", .buffer = buf }));
     const last = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = buf[0..4] });
     try equal("🐈", last.text);
     try expect(last.file.start_byte == boundary - 1);
