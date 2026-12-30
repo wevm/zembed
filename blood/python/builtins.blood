@@ -134,9 +134,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     let type_cls = vm.class(.Type)
     for i in 0..python.CLASS_COUNT { vm.heap.set_cls(vm.roots.classes[i], type_cls) }
     // Hashing and lookups read layouts, so they precede the first string.
-    for c in python.CLS_ALL {
-        vm.heap.set(vm.class(c), python.K_LAYOUT, python.int(layout_of(spec(c))))
-    }
+    for c in python.CLS_ALL { vm.heap.set(vm.class(c), python.K_LAYOUT, python.int(layout_of(spec(c)))) }
     vm.roots.interned = python.coll.new_dict(mut vm, 64)?.as_ref()
     vm.roots.empty_str = vm.heap.new_str(vm.class(.Str), b"", 0)?
     for i: u32 in 0..128 {
@@ -149,9 +147,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
         vm.roots.names[i] = python.text.intern(mut vm, n.name())?.as_ref()
     }
     let builtins_name = python.text.intern(mut vm, b"builtins")?
-    for c in python.CLS_ALL {
-        fill_class(mut vm, c, builtins_name)?
-    }
+    for c in python.CLS_ALL { fill_class(mut vm, c, builtins_name)? }
     vm.roots.builtins = python.coll.new_dict(mut vm, 256)?.as_ref()
     vm.roots.sys = python.coll.new_dict(mut vm, 64)?.as_ref()
     vm.roots.prelude = python.coll.new_dict(mut vm, 512)?.as_ref()
@@ -229,9 +225,7 @@ priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails
 
 priv fn layout_of(s: Spec) -> i64 {
     let layout: i64 = s.kind.tag().to_u32().to_i64() | python.BUILTIN_CLASS
-    if s.final {
-        layout |= python.FINAL_CLASS
-    }
+    if s.final { layout |= python.FINAL_CLASS }
     // Exceptions and modules keep instance dicts, and sets accept weak references, so a
     // subclass's `__slots__` may not name them again.
     match s.kind {
@@ -294,9 +288,7 @@ priv fn install_natives(mut vm: python.Vm, native_dict: u32) fails { python.Erro
                 let p = vm.heap.alloc_values(.Property, vm.class(.GetsetDescriptor), 5, python.NONE)?
                 vm.heap.set(p, 0, cell)
                 vm.heap.set(p, 4, name)
-                if e.owner is .Class(_) {
-                    vm.heap.set(p, 3, python.ref(vm.class(e.owner.as_class())))
-                }
+                if e.owner is .Class(_) { vm.heap.set(p, 3, python.ref(vm.class(e.owner.as_class()))) }
                 python.ref(p)
             },
             .Setter => {

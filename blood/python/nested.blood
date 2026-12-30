@@ -11,11 +11,14 @@ namespace python.nested
 
 /// The deepest chain of nested runs.
 const MAX_NEST: u8 = 4
+
 /// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const MAX_LEVEL: u8 = 16
+
 /// The most fuel a child spends after its prelude. A child runs inside one call of its parent, where
 /// no alarm interrupts it, so a child that never ends stops here as if killed.
 const CHILD_FUEL: u64 = 100_000_000
+
 /// The smallest heap a child starts in. Its realm image alone takes about a megabyte.
 const MIN_HEAP: u32 = 1 << 20
 

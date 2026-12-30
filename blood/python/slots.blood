@@ -9,6 +9,7 @@ namespace python.slots
 // Member descriptor fields. Field 0 is the dict cell of the instance layout, always empty.
 pub const M_NAME: u32 = 1
 pub const M_OBJCLASS: u32 = 2
+
 /// The value cell of the slot in an instance, or 0 for a slot kept in a dict.
 pub const M_INDEX: u32 = 3
 pub const M_DOC: u32 = 4
@@ -338,12 +339,8 @@ priv fn solid_base(vm: python.Vm, cls: u32) -> u32 {
 
 priv fn flags_of(dict: bool, weak: bool, count: u32) -> i64 {
     let flags: i64 = count.to_i64() << python.SLOT_SHIFT.to_i64()
-    if dict {
-        flags |= python.INSTANCE_DICT
-    }
-    if weak {
-        flags |= python.WEAKREFABLE
-    }
+    if dict { flags |= python.INSTANCE_DICT }
+    if weak { flags |= python.WEAKREFABLE }
     assert flags >= 0
     flags
 }
@@ -400,9 +397,7 @@ pub fn class_layout(
             real += 1
         }
     }
-    if real > 0 {
-        check_var_sized(mut vm, bases)?
-    }
+    if real > 0 { check_var_sized(mut vm, bases)? }
     let first: u32 = if kind == .Instance { 1 + info.count } else { 0 }
     let added = install(mut vm, Install { cls, d, name, names, first })?
     let count = info.count + (if kind == .Instance { added } else { 0 })
@@ -526,8 +521,8 @@ pub struct Install {
 priv fn install(mut vm: python.Vm, options: Install) -> u32 fails { python.Error } {
     let mangled: [python.Value; 256] = [python.NONE; 256]
     let n: u32 = 0
-    for i1 in 0..options.names.n {
-        let raw = vm.heap.at(options.names, i1)
+    for i in 0..options.names.n {
+        let raw = vm.heap.at(options.names, i)
         let s = python.text.slice(vm, raw)
         if vm.heap.view(s) == b"__dict__" || vm.heap.view(s) == b"__weakref__" { continue }
         let key = mangle(mut vm, options.name, raw)?

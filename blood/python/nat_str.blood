@@ -1116,9 +1116,7 @@ priv fn bytearray_append(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.natives.method_arity(mut vm, a, b"append", 1, 1)?
     let ba = a.at(vm, 0)
     let item = a.at(vm, 1)
-    if !python.num.is_int(vm, item) {
-        fail vm.prelude_tail(b"_ba_append", vm.vals([ba, item]))
-    }
+    if !python.num.is_int(vm, item) { fail vm.prelude_tail(b"_ba_append", vm.vals([ba, item])) }
     let b = python.seq.byte_value(mut vm, item)?
     let n = python.seq.bytes_of(vm, ba).n
     python.seq.bytearray_reserve(mut vm, ba.as_ref(), n.to_u64() + 1)?
@@ -1131,9 +1129,7 @@ priv fn bytearray_extend(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.natives.method_arity(mut vm, a, b"extend", 1, 1)?
     let ba = a.at(vm, 0)
     let other = a.at(vm, 1)
-    if !is_bytes(vm, other) {
-        fail vm.prelude_tail(b"_bytearray_extend", vm.vals([ba, other]))
-    }
+    if !is_bytes(vm, other) { fail vm.prelude_tail(b"_bytearray_extend", vm.vals([ba, other])) }
     python.seq.bytearray_extend(mut vm, ba.as_ref(), other)?
     python.NONE
 }

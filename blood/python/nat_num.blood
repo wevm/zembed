@@ -128,9 +128,7 @@ priv fn int_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let base = if n >= 2 { a.at(vm, 2) } else { python.EMPTY }
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-        if key != b"base" {
-            fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"])
-        }
+        if key != b"base" { fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"]) }
         base = vm.heap.at(a.kw, i)
     }
     if n > 2 { fail refuse(mut vm, [b"int() takes at most 2 arguments (", python.dec(n), b" given)"]) }
@@ -164,9 +162,7 @@ priv fn num_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let wanted = kept(vm, python.text.slice(vm, spec))
     let v = python.ops.unbox(vm, a.at(vm, 0))
     // An empty spec formats a subclass's instance as `str` does, through its own `__str__`.
-    if wanted.is_empty() && v != a.at(vm, 0) {
-        fail vm.prelude_tail(b"str", vm.vals([a.at(vm, 0)]))
-    }
+    if wanted.is_empty() && v != a.at(vm, 0) { fail vm.prelude_tail(b"str", vm.vals([a.at(vm, 0)])) }
     if wanted.is_empty() && v == python.TRUE { return python.text.new_str(mut vm, b"True")? }
     if wanted.is_empty() && v == python.FALSE { return python.text.new_str(mut vm, b"False")? }
     if python.num.format(mut vm, plain(v), wanted)? is .Some(s) { return s }
@@ -357,9 +353,7 @@ priv fn to_bytes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     }
     // The sign bit must equal the sign. A negative power of two such as -128 fits exactly.
     let wrong_sign = signed && d.n > 0 && bits != 0 && (top & 0x80 != 0) != i.neg
-    if bits > 8 * d.n.to_u64() || wrong_sign {
-        fail vm.raise_msg(.OverflowError, b"int too big to convert")
-    }
+    if bits > 8 * d.n.to_u64() || wrong_sign { fail vm.raise_msg(.OverflowError, b"int too big to convert") }
     out
 }
 
@@ -582,6 +576,7 @@ priv fn complex_format(mut vm: python.Vm, a: python.call.Args) -> python.Value f
 const INT_OPS: [python.code.BinOp; 12] = [
     .Add, .Sub, .Mul, .Truediv, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .And, .Or, .Xor,
 ]
+
 const COMPLEX_OPS: [python.code.BinOp; 5] = [.Add, .Sub, .Mul, .Truediv, .Pow]
 
 /// The operator method of `op`, or its reflection such as `__radd__`.
@@ -748,9 +743,7 @@ priv fn pow(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     let base = a.at(vm, 0)
     let exp = a.at(vm, 1)
     let mod = python.natives.opt(vm, a, 2, b"mod", python.NONE)
-    if mod != python.NONE {
-        fail vm.prelude_tail(b"_pow3", vm.vals([base, exp, mod]))
-    }
+    if mod != python.NONE { fail vm.prelude_tail(b"_pow3", vm.vals([base, exp, mod])) }
     if python.ops.is_builtin(vm, base) && python.ops.is_builtin(vm, exp) {
         if python.ops.native_binary(mut vm, .Pow, base, exp)? is .Some(r) { return r }
     }

@@ -12,9 +12,7 @@ namespace python.imports
 
 /// The index of the library module `name`.
 priv fn library(name: [u8]) -> Option<u32> {
-    for i: u32 in 0..pylib.NAMES.len().to_u32() {
-        if std.bytes.eq(pylib.NAMES[i], name) { return .Some(i) }
-    }
+    for i: u32 in 0..pylib.NAMES.len().to_u32() { if std.bytes.eq(pylib.NAMES[i], name) { return .Some(i) } }
     .None
 }
 
@@ -64,12 +62,8 @@ pub fn compile_mode(
 /// Raises the SyntaxError or IndentationError that `failure` describes.
 pub fn syntax_error(mut vm: python.Vm, source: [u8], filename: [u8], failure: python.compiler.Failure) -> python.Error {
     // Source nested past the parser's or the compiler's bound raises as CPython's limits do.
-    if failure.message == python.ast.TOO_COMPLEX {
-        return vm.raise_msg(.MemoryError, python.ast.TOO_COMPLEX)
-    }
-    if failure.message == python.ast.TOO_DEEP {
-        return vm.raise_msg(.RecursionError, python.ast.TOO_DEEP)
-    }
+    if failure.message == python.ast.TOO_COMPLEX { return vm.raise_msg(.MemoryError, python.ast.TOO_COMPLEX) }
+    if failure.message == python.ast.TOO_DEEP { return vm.raise_msg(.RecursionError, python.ast.TOO_DEEP) }
     match try syntax_exception(mut vm, source, filename, failure) {
         .Ok(e) => vm.throw(e),
         .Err(e) => e,
@@ -176,12 +170,11 @@ priv fn line_of(source: [u8], line: u32) -> [u8] from { source } {
 }
 
 pub const MAX_NESTING: u32 = 200
+
 pub fn materialize(
     mut vm: python.Vm, a: python.Arena, unit: u32, filename: python.Value, depth: u32,
 ) -> u32 fails { python.Error } {
-    if depth > MAX_NESTING {
-        fail vm.raise_msg(.RecursionError, b"too many nested scopes")
-    }
+    if depth > MAX_NESTING { fail vm.raise_msg(.RecursionError, b"too many nested scopes") }
     let u = a.units[unit]
     let c = vm.heap.alloc_values(.Code, vm.class(.Code), python.C_COUNT, python.NONE)?
     let bc = vm.heap.new_raw(.Raw, 0, u.bytecode.n)?
@@ -278,9 +271,7 @@ priv fn const_value(
         .Code(u) => python.ref(materialize(mut vm, a, u, filename, depth + 1)?),
         .Tuple(items) => loop {
             // Every empty tuple constant is the shared empty tuple, as in CPython.
-            if items.n == 0 {
-                break python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })?
-            }
+            if items.n == 0 { break python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })? }
             let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), items.n, python.NONE)?
             for i in 0..items.n {
                 let item = a.consts[items.at + i]
@@ -362,9 +353,7 @@ priv fn loaded(mut vm: python.Vm, name: [u8]) -> Option<python.Value> fails { py
     let key = python.text.new_str(mut vm, name)?
     let .Some(found) = python.coll.dict_get(mut vm, modules(vm), key)? else { return .None }
     // A None entry blocks the import, which test helpers use to hide accelerator modules.
-    if found == python.NONE {
-        fail halted(mut vm, name)
-    }
+    if found == python.NONE { fail halted(mut vm, name) }
     .Some(found)
 }
 
@@ -430,9 +419,7 @@ priv fn resolve(
         }
         // Another object in `sys.modules` takes importlib's own fromlist handling, which
         // reads its `__path__` as an attribute. Only an installed bootstrap runs it.
-        if !is_module(vm, module) && loaded(mut vm, b"_frozen_importlib")?.is_some() {
-            return .Missing(abs)
-        }
+        if !is_module(vm, module) && loaded(mut vm, b"_frozen_importlib")?.is_some() { return .Missing(abs) }
         return .Value(module)
     }
     if level > 0 && name.len() == 0 { return .Value(module) }
@@ -450,9 +437,7 @@ priv fn has(
 ) -> bool fails { python.Error } { python.coll.dict_get(mut vm, d, key)?.is_some() }
 
 priv fn from_items(vm: python.Vm, fromlist: python.Value) -> python.Vals {
-    if fromlist == python.NONE || !fromlist.is_ref() {
-        return python.Vals { at: 0, n: 0 }
-    }
+    if fromlist == python.NONE || !fromlist.is_ref() { return python.Vals { at: 0, n: 0 } }
     match vm.heap.kind(fromlist.as_ref()) {
         .Tuple => python.object.tuple_items(vm, fromlist.as_ref()),
         .List => python.coll.list_items(vm, fromlist.as_ref()),
@@ -525,9 +510,7 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     }
     // A C extension the build links loads by its init, then the import resolves again.
     let .Some(found) = find(mut vm, missing)? else { fail not_found(mut vm, missing) }
-    if found.stored is .Some(p) {
-        found = Found { source: unpack(mut vm, p)?, package: p.package }
-    }
+    if found.stored is .Some(p) { found = Found { source: unpack(mut vm, p)?, package: p.package } }
     let name = python.text.new_str(mut vm, missing)?
     let d = python.coll.new_dict(mut vm, 16)?.as_ref()
     let m = vm.heap.alloc_values(.Module, vm.class(.Module), 1, python.NONE)?
@@ -643,9 +626,7 @@ pub struct Found {
 /// library on `sys.path` after the directories that hold only portions.
 priv fn find(mut vm: python.Vm, name: [u8]) -> Option<Found> fails { python.Error } {
     // A stand-in for a pure-Python standard module gives way to the real module on the path.
-    if is_stand_in(name) {
-        if find_on_path(mut vm, name)? is .Some(found) { return .Some(found) }
-    }
+    if is_stand_in(name) { if find_on_path(mut vm, name)? is .Some(found) { return .Some(found) } }
     if library(name) is .Some(i) {
         return .Some(Found { source: python.cat([pylib.SOURCES[i]]), package: is_package(name) })
     }
@@ -708,9 +689,7 @@ priv fn unpack(mut vm: python.Vm, p: Packed) -> Vec<u8> fails { python.Error } {
     } else {
         js.lzma.decompress(pylib.STDLIB_REST[p.at - first..p.at - first + p.len], mut out)
     }
-    if !read {
-        fail vm.raise_msg(.ImportError, b"corrupt packed module")
-    }
+    if !read { fail vm.raise_msg(.ImportError, b"corrupt packed module") }
     if p.extra { out.push_bytes(pylib.URLLIB_HTTPS) }
     out
 }
@@ -743,9 +722,7 @@ pub fn stdlib_code(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 pub fn importable(mut vm: python.Vm, name: [u8]) -> bool fails { python.Error } {
     assert name.len() > 0
     assert std.bytes.find_byte_opt(name, '.').is_none()
-    if loaded(mut vm, name)?.is_some() {
-        return true
-    }
+    if loaded(mut vm, name)?.is_some() { return true }
     find(mut vm, name)?.is_some()
 }
 
@@ -894,6 +871,7 @@ const STAND_INS: [str; 32] = [
     "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "ctypes",
     "asyncio", "traceback", "weakref", "pydoc",
 ]
+
 priv fn find_on_path(mut vm: python.Vm, name: [u8]) -> Option<Found> fails { python.Error } {
     if !vm.host.serves.files { return .None }
     let leaf: [u8] = name
@@ -977,9 +955,7 @@ pub fn import_from(
     mut vm: python.Vm, module: python.Value, name: python.Value,
 ) -> python.Outcome fails { python.Error } {
     if !is_module(vm, module) {
-        if vm.is_lazy_import(module)? {
-            return vm.prelude_call(b"_lazy_from", vm.vals([module, name]))?
-        }
+        if vm.is_lazy_import(module)? { return vm.prelude_call(b"_lazy_from", vm.vals([module, name]))? }
         return vm.prelude_call(b"_import_from", vm.vals([module, name]))?
     }
     let d = python.object.module_dict(vm, module.as_ref())
@@ -997,20 +973,14 @@ pub fn import_from(
             let full = python.cat([
                 vm.heap.view(python.text.slice(vm, mname)), b".", vm.heap.view(python.text.slice(vm, name)),
             ])
-        if full.len() <= MAX_NAME {
-            if loaded(mut vm, full)? is .Some(v) {
-                return .Value(v)
-            }
-        }
+        if full.len() <= MAX_NAME { if loaded(mut vm, full)? is .Some(v) { return .Value(v) } }
     }
     vm.prelude_call(b"_import_from", vm.vals([module, name]))?
 }
 
 /// `from m import *`: the names `__all__` lists, or every public name.
 pub fn import_star(mut vm: python.Vm, ns: u32, module: python.Value) -> python.Outcome fails { python.Error } {
-    if !is_module(vm, module) {
-        return vm.prelude_call(b"_import_star", vm.vals([python.ref(ns), module]))?
-    }
+    if !is_module(vm, module) { return vm.prelude_call(b"_import_star", vm.vals([python.ref(ns), module]))? }
     let d = python.object.module_dict(vm, module.as_ref())
     // An `__all__` or a module `__getattr__` that may supply one decides the names.
     if python.coll.dict_get(
@@ -1025,9 +995,7 @@ pub fn import_star(mut vm: python.Vm, ns: u32, module: python.Value) -> python.O
             return vm.prelude_call(b"_import_star", vm.vals([python.ref(ns), module]))?
         }
         let k = python.text.slice(vm, entry.key)
-        if k.n > 0 && vm.heap.byte(k, 0) == '_' {
-            continue
-        }
+        if k.n > 0 && vm.heap.byte(k, 0) == '_' { continue }
         python.coll.dict_set(mut vm, ns, entry.key, entry.value)?
     }
     .None

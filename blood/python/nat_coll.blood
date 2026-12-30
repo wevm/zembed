@@ -117,9 +117,7 @@ priv fn container_iter(mut vm: python.Vm, a: python.call.Args) -> python.Value f
 
 priv fn container_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = a.at(vm, 0)
-    if python.ops.is_builtin(vm, v) {
-        if python.ops.native_repr(mut vm, v)? is .Some(r) { return r }
-    }
+    if python.ops.is_builtin(vm, v) { if python.ops.native_repr(mut vm, v)? is .Some(r) { return r } }
     fail slow(mut vm, b"_repr_container", [v])
 }
 
@@ -691,9 +689,7 @@ priv fn dict_update(
         }
         let _ = python.coll.dict_update_value(mut vm, python.ref(d), other)?
     }
-    for i in 0..a.names.n {
-        python.coll.dict_set(mut vm, d, vm.heap.at(a.names, i), vm.heap.at(a.kw, i))?
-    }
+    for i in 0..a.names.n { python.coll.dict_set(mut vm, d, vm.heap.at(a.names, i), vm.heap.at(a.kw, i))? }
     python.NONE
 }
 
@@ -834,9 +830,7 @@ priv fn dict_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 
 priv fn dict_popitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = dict_self(mut vm, a, b"popitem")?
-    if python.coll.dict_len(vm, d) == 0 {
-        fail vm.raise_msg(.KeyError, b"popitem(): dictionary is empty")
-    }
+    if python.coll.dict_len(vm, d) == 0 { fail vm.raise_msg(.KeyError, b"popitem(): dictionary is empty") }
     let last = python.must(python.coll.dict_last_entry(vm, d))
     let items = vm.vals([last.key, last.value])
     let pair = python.object.new_tuple(mut vm, items)?
@@ -1112,9 +1106,7 @@ priv fn slice_indices(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 priv fn keyword_is(mut vm: python.Vm, a: python.call.Args, i: u32, name: [u8]) fails { python.Error } {
     assert i < a.names.n
     let k = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-    if k != name {
-        fail refuse(mut vm, [b"'", k, b"' is an invalid keyword argument for enumerate()"])
-    }
+    if k != name { fail refuse(mut vm, [b"'", k, b"' is an invalid keyword argument for enumerate()"]) }
 }
 
 /// The iterable and the start `enumerate` was called with, by position or keyword.

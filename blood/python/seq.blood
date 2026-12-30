@@ -34,9 +34,7 @@ pub fn new_bytearray(mut vm: python.Vm, cls: u32, data: [u8]) -> python.Value fa
     let ba = vm.heap.alloc_values(.Bytearray, cls, if extra_dict { 4 } else { 3 }, python.NONE)?
     vm.heap.set(ba, 0, python.int(data.len().to_i64()))
     vm.heap.set(ba, 1, buf)
-    if extra_dict {
-        vm.heap.set_flags(ba, vm.heap.flags(ba) | python.HAS_DICT)
-    }
+    if extra_dict { vm.heap.set_flags(ba, vm.heap.flags(ba) | python.HAS_DICT) }
     assert vm.heap.values(ba).n >= 3
     python.ref(ba)
 }
@@ -98,9 +96,7 @@ pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Va
     }
     let is_array = kind_of(vm, a) == .Some(.Bytearray)
     let out = if is_array { new_bytearray(mut vm, vm.class(.Bytearray), b"")? } else { new_bytes_len(mut vm, total)? }
-    if is_array {
-        bytearray_reserve(mut vm, out.as_ref(), total)?
-    }
+    if is_array { bytearray_reserve(mut vm, out.as_ref(), total)? }
     let d = if is_array {
         if total == 0 { python.NO_BYTES } else { vm.heap.data(vm.heap.get(out.as_ref(), 1).as_ref()) }
     } else {
@@ -112,9 +108,7 @@ pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Va
         vm.heap.copy_span(d.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), src)
         i += 1
     }
-    if is_array {
-        bytearray_set_len(mut vm, out.as_ref(), total)
-    }
+    if is_array { bytearray_set_len(mut vm, out.as_ref(), total) }
     out
 }
 
@@ -122,12 +116,8 @@ pub fn write_bytes_repr(mut b: python.text.Buf, data: [u8]) {
     let has_single = false
     let has_double = false
     for c in data {
-        if c == '\'' {
-            has_single = true
-        }
-        if c == '"' {
-            has_double = true
-        }
+        if c == '\'' { has_single = true }
+        if c == '"' { has_double = true }
     }
     let q: u8 = if has_single && !has_double { '"' } else { '\'' }
     b.byte('b')
@@ -353,9 +343,7 @@ pub fn adjust_indices(start_bound: Option<i64>, stop_bound: Option<i64>, step: i
         start = s
         if start < 0 {
             start += length
-            if start < 0 {
-                start = if step < 0 { -1 } else { 0 }
-            }
+            if start < 0 { start = if step < 0 { -1 } else { 0 } }
         } else if start >= length {
             start = if step < 0 { length - 1 } else { length }
         }
@@ -366,9 +354,7 @@ pub fn adjust_indices(start_bound: Option<i64>, stop_bound: Option<i64>, step: i
         stop = s
         if stop < 0 {
             stop += length
-            if stop < 0 {
-                stop = if step < 0 { -1 } else { 0 }
-            }
+            if stop < 0 { stop = if step < 0 { -1 } else { 0 } }
         } else if stop >= length {
             stop = if step < 0 { length - 1 } else { length }
         }
@@ -377,9 +363,7 @@ pub fn adjust_indices(start_bound: Option<i64>, stop_bound: Option<i64>, step: i
     }
     let count: i64 = 0
     if step < 0 {
-        if stop < start {
-            count = (start - stop - 1) / -step + 1
-        }
+        if stop < start { count = (start - stop - 1) / -step + 1 }
     } else if start < stop {
         count = (stop - start - 1) / step + 1
     }
@@ -394,9 +378,7 @@ priv fn is_slice(vm: python.Vm, k: python.Value) -> bool {
 priv fn normalize(mut vm: python.Vm, i: i64, n: u64, what: [u8]) -> u64 fails { python.Error } {
     let length: i64 = n.to_i64()
     let j = if i < 0 { i + length } else { i }
-    if j < 0 || j >= length {
-        fail vm.raise_fmt(.IndexError, python.cat([what, b" index out of range"]))
-    }
+    if j < 0 || j >= length { fail vm.raise_fmt(.IndexError, python.cat([what, b" index out of range"])) }
     j.to_u64()
 }
 
@@ -531,9 +513,7 @@ priv fn slice_bytes(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value 
     let r = slice_indices(mut vm, s, n.to_u64())?
     let b = python.text.Buf {}
     for j: u64 in 0..r.len { b.byte(vm.heap.byte(bytes_of(vm, o), (r.start + j.to_i64() * r.step).to_u32())) }
-    if kind_of(vm, o) == .Some(.Bytearray) {
-        return new_bytearray(mut vm, vm.class(.Bytearray), b.items())?
-    }
+    if kind_of(vm, o) == .Some(.Bytearray) { return new_bytearray(mut vm, vm.class(.Bytearray), b.items())? }
     new_bytes(mut vm, b.items())?
 }
 
@@ -726,9 +706,7 @@ priv fn list_set_slice(mut vm: python.Vm, l: u32, s: u32, v: python.Value) -> bo
         vm.heap.copy_vals(arr.sub(lo + m, new_len), arr.sub(hi, n))
     }
     vm.heap.copy_vals(arr.sub(lo, lo + m), python.object.tuple_items(vm, copy_.as_ref()))
-    if new_len < n {
-        vm.heap.fill_vals(arr.sub(new_len, n), python.NONE)
-    }
+    if new_len < n { vm.heap.fill_vals(arr.sub(new_len, n), python.NONE) }
     vm.heap.set(l, python.coll.L_LEN, python.int(new_len.to_i64()))
     true
 }
@@ -996,9 +974,7 @@ pub fn set_op(
         .Or => {
             let out = new_like(mut vm, a)?
             python.coll.set_merge(mut vm, out.as_ref(), a.as_ref())?
-            if a != b {
-                python.coll.set_merge(mut vm, out.as_ref(), b.as_ref())?
-            }
+            if a != b { python.coll.set_merge(mut vm, out.as_ref(), b.as_ref())? }
             return .Some(out)
         },
         .And => {

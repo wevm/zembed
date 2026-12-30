@@ -685,9 +685,7 @@ priv fn property_call(
     mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], args: python.Vals,
 ) -> python.Value fails { python.Error } {
     let f = vm.heap.get(a.at(vm, 0).as_ref(), slot)
-    if f == python.NONE {
-        fail vm.raise_msg(.AttributeError, python.cat([b"property has no ", what]))
-    }
+    if f == python.NONE { fail vm.raise_msg(.AttributeError, python.cat([b"property has no ", what])) }
     fail vm.tail_call(f, args, python.NONE)
 }
 

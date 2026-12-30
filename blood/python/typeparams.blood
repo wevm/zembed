@@ -9,6 +9,7 @@ namespace python.typeparams
 
 /// The name of an annotation scope starts with this, which `Compiler.qualify` skips.
 pub const SCOPE_PREFIX: [u8; 23] = b"<generic parameters of "
+
 pub struct Builder {
     a: python.Arena
     line: u32
@@ -169,8 +170,8 @@ pub fn wrap(
     let text = b.a.text(b".tp")
     body.push(b.assign(b.name(text)?, import)?)
     let names: Vec<u32> = []
-    for i7 in 0..params.n {
-        let param = b.a.type_params[params.at + i7]
+    for i in 0..params.n {
+        let param = b.a.type_params[params.at + i]
         make_param(mut b, mut body, param)?
         names.push(b.name(param.name)?)
     }

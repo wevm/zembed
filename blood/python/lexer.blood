@@ -62,9 +62,7 @@ pub fn Lexer.init(a: python.Arena, src: python.Text) -> Lexer {
     let l = Lexer { src }
     l.indents[0] = 0
     // A UTF-8 byte order mark starts no token.
-    if std.bytes.starts_with(a.view(src), b"\xEF\xBB\xBF") {
-        l.pos = 3
-    }
+    if std.bytes.starts_with(a.view(src), b"\xEF\xBB\xBF") { l.pos = 3 }
     l
 }
 
@@ -102,15 +100,9 @@ pub fn Lexer.next(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Err
         l.pending_dedents -= 1
         return l.token(.Dedent, l.pos)
     }
-    if l.at_line_start && l.depth == 0 {
-        if l.indentation(mut a)? is .Some(t) {
-            return t
-        }
-    }
+    if l.at_line_start && l.depth == 0 { if l.indentation(mut a)? is .Some(t) { return t } }
     l.skip_space(mut a)?
-    if l.pos >= l.src.n {
-        return l.finish(mut a)?
-    }
+    if l.pos >= l.src.n { return l.finish(mut a)? }
     let c = a.byte(l.src, l.pos)
     if c == '\n' || c == '\r' {
         let start = l.pos
@@ -126,22 +118,14 @@ pub fn Lexer.next(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Err
         l.line_start = l.pos
         return t
     }
-    if Lexer.is_name_start(c) {
-        return l.name_or_string(mut a)?
-    }
-    if python.is_digit(c) || c == '.' && python.is_digit(l.peek_byte(a, 1)) {
-        return l.number(mut a)?
-    }
-    if c == '"' || c == '\'' {
-        return l.string(mut a, l.pos)?
-    }
+    if Lexer.is_name_start(c) { return l.name_or_string(mut a)? }
+    if python.is_digit(c) || c == '.' && python.is_digit(l.peek_byte(a, 1)) { return l.number(mut a)? }
+    if c == '"' || c == '\'' { return l.string(mut a, l.pos)? }
     l.operator(mut a)?
 }
 
 priv fn Lexer.newline_chars(mut l: Lexer, a: python.Arena) {
-    if a.byte(l.src, l.pos) == '\r' && l.peek_byte(a, 1) == '\n' {
-        l.pos += 1
-    }
+    if a.byte(l.src, l.pos) == '\r' && l.peek_byte(a, 1) == '\n' { l.pos += 1 }
     l.pos += 1
 }
 
@@ -150,9 +134,7 @@ priv fn Lexer.finish(mut l: Lexer, mut a: python.Arena) -> Token fails { python.
         l.at_line_start = true
         return l.token(.Newline, l.pos)
     }
-    if l.depth > 0 {
-        fail l.fail_(mut a, b"unexpected EOF while parsing")
-    }
+    if l.depth > 0 { fail l.fail_(mut a, b"unexpected EOF while parsing") }
     if l.levels > 1 {
         l.levels -= 1
         return l.token(.Dedent, l.pos)
@@ -175,9 +157,7 @@ priv fn Lexer.skip_space(mut l: Lexer, mut a: python.Arena) fails { python.Error
             l.line += 1
             l.line_start = l.pos
             // A continuation must continue into more source, as CPython's tokenizer requires.
-            if l.pos >= l.src.n {
-                fail l.fail_(mut a, b"unexpected EOF while parsing")
-            }
+            if l.pos >= l.src.n { fail l.fail_(mut a, b"unexpected EOF while parsing") }
         } else if c == '\\' && l.pos + 1 == l.src.n {
             // A source ends in a newline, so a final backslash continues past the end.
             fail l.fail_(mut a, b"unexpected EOF while parsing")
@@ -226,9 +206,7 @@ priv fn Lexer.indentation(mut l: Lexer, mut a: python.Arena) -> Option<Token> fa
             l.at_line_start = false
             return .None
         }
-        if l.pos >= l.src.n {
-            return .None
-        }
+        if l.pos >= l.src.n { return .None }
         l.at_line_start = false
         return l.indent_to(mut a, col)?
     }
@@ -236,13 +214,9 @@ priv fn Lexer.indentation(mut l: Lexer, mut a: python.Arena) -> Option<Token> fa
 
 priv fn Lexer.indent_to(mut l: Lexer, mut a: python.Arena, col: u32) -> Option<Token> fails { python.Error } {
     let current = l.indents[l.levels - 1]
-    if col == current {
-        return .None
-    }
+    if col == current { return .None }
     if col > current {
-        if l.levels == 100 {
-            fail l.fail_(mut a, b"too many levels of indentation")
-        }
+        if l.levels == 100 { fail l.fail_(mut a, b"too many levels of indentation") }
         l.indents[l.levels] = col
         l.levels += 1
         return .Some(l.token(.Indent, l.pos))
@@ -273,18 +247,12 @@ priv fn Lexer.is_name_char(c: u8) -> bool {
 
 priv fn Lexer.name_or_string(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Error } {
     let start = l.pos
-    while l.pos < l.src.n && Lexer.is_name_char(a.byte(l.src, l.pos)) {
-        l.pos += 1
-    }
+    while l.pos < l.src.n && Lexer.is_name_char(a.byte(l.src, l.pos)) { l.pos += 1 }
     let word = l.src.sub(start, l.pos)
     let q = l.peek_byte(a, 0)
-    if (q == '"' || q == '\'') && word.n <= 3 && Lexer.is_prefix(a, word) {
-        return l.string(mut a, start)?
-    }
+    if (q == '"' || q == '\'') && word.n <= 3 && Lexer.is_prefix(a, word) { return l.string(mut a, start)? }
     if q == '"' || q == '\'' {
-        if Lexer.incompatible(mut a, word) is .Some(message) {
-            fail l.fail_(mut a, message)
-        }
+        if Lexer.incompatible(mut a, word) is .Some(message) { fail l.fail_(mut a, message) }
     }
     l.token(.Name, start)
 }
@@ -292,19 +260,13 @@ priv fn Lexer.name_or_string(mut l: Lexer, mut a: python.Arena) -> Token fails {
 /// The error for prefix letters that cannot combine before a quote, as CPython's
 /// `maybe_raise_syntax_error_for_string_prefixes` names the first such pair.
 priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec<u8>> {
-    if word.n < 2 || word.n > 5 {
-        return .None
-    }
+    if word.n < 2 || word.n > 5 { return .None }
     let seen: [bool; 26] = [false; 26]
     for i in 0..word.n {
         let c = a.byte(word, i)
         let lower = python.ascii_lower(c)
-        if std.bytes.find_byte_opt(b"rbfut", lower).is_none() {
-            return .None
-        }
-        if seen[lower - 'a'] {
-            return .None
-        }
+        if std.bytes.find_byte_opt(b"rbfut", lower).is_none() { return .None }
+        if seen[lower - 'a'] { return .None }
         seen[lower - 'a'] = true
     }
     let pairs: [[u8; 2]; 7] = [['u', 'b'], ['u', 'r'], ['u', 'f'], ['u', 't'], ['b', 'f'], ['b', 't'], ['f', 't']]
@@ -318,9 +280,7 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
     for i: u64 in 0..pairs.len() {
         let pair = pairs[i]
         let message = messages[i]
-        if seen[pair[0] - 'a'] && seen[pair[1] - 'a'] {
-            return .Some(a.view(message).to_vec())
-        }
+        if seen[pair[0] - 'a'] && seen[pair[1] - 'a'] { return .Some(a.view(message).to_vec()) }
     }
     assert word.n >= 2
     .None
@@ -338,14 +298,10 @@ priv fn Lexer.is_prefix(a: python.Arena, word: python.Text) -> bool {
             't' => 4,
             _ => return false,
         }
-        if seen[i] {
-            return false
-        }
+        if seen[i] { return false }
         seen[i] = true
     }
-    if seen[3] && word.n > 1 {
-        return false
-    }
+    if seen[3] && word.n > 1 { return false }
     // At most one of `b`, `f` and `t`.
     let kinds = python.bit(seen[1]) + python.bit(seen[2]) + python.bit(seen[4])
     kinds <= 1
@@ -408,9 +364,7 @@ priv fn Lexer.string_body(
             while l.pos < l.src.n && a.byte(l.src, l.pos) != '\n' && a.byte(l.src, l.pos) != '\r' {
                 l.pos += 1
             }
-            if !triple && l.pos >= l.src.n {
-                fail l.fail_(mut a, b"'{' was never closed")
-            }
+            if !triple && l.pos >= l.src.n { fail l.fail_(mut a, b"'{' was never closed") }
             continue
         }
         if braces > 0 && (c == '"' || c == '\'') {
@@ -423,9 +377,7 @@ priv fn Lexer.string_body(
                     // An unterminated string that opens with the outer quotes means the field
                     // lacks its `}`, as CPython's tokenizer reports.
                     if c == q && inner_triple == triple && std.bytes.starts_with(a.view(l.message), b"unterminated") {
-                        l.message = if kind == 't' { let text = a.text(b"t-string: expecting '}'")
-                            text } else { let text = a.text(b"f-string: expecting '}'")
-                            text }
+                        l.message = if kind == 't' { a.text(b"t-string: expecting '}'") } else { a.text(b"f-string: expecting '}'") }
                     }
                     fail e
                 },
@@ -471,9 +423,7 @@ priv fn Lexer.string_body(
             continue
         }
         if c == '\n' || c == '\r' {
-            if !triple && braces == 0 {
-                fail l.fail_(mut a, b"unterminated string literal")
-            }
+            if !triple && braces == 0 { fail l.fail_(mut a, b"unterminated string literal") }
             l.newline_chars(a)
             l.line += 1
             l.line_start = l.pos
@@ -529,9 +479,7 @@ priv fn Lexer.number(mut l: Lexer, mut a: python.Arena) -> Token fails { python.
         }
     }
     let j = l.peek_byte(a, 0)
-    if j == 'j' || j == 'J' {
-        l.pos += 1
-    }
+    if j == 'j' || j == 'J' { l.pos += 1 }
     if Lexer.is_name_char(l.peek_byte(a, 0)) && !l.keyword_follows(mut a) {
         fail l.fail_(mut a, b"invalid decimal literal")
     }
@@ -546,11 +494,7 @@ priv fn Lexer.keyword_follows(l: Lexer, mut a: python.Arena) -> bool {
     let s1 = a.text(b"and")
     let s2 = a.text(b"else")
     let words = [s1, s2, a.text(b"for"), a.text(b"if"), a.text(b"in"), a.text(b"is"), a.text(b"or"), a.text(b"not")]
-    for w in words {
-        if std.bytes.starts_with(a.view(rest), a.view(w)) {
-            return true
-        }
-    }
+    for w in words { if std.bytes.starts_with(a.view(rest), a.view(w)) { return true } }
     assert rest.n > 0
     false
 }
@@ -566,6 +510,7 @@ pub const LEXER_TWO: [[u8]; 19] = [
     b"**", b"//", b">>", b"<<", b"<=", b">=", b"==", b"!=", b"->", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=",
     b"^=", b"@=", b":=",
 ]
+
 priv fn Lexer.operator(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Error } {
     let start = l.pos
     let rest = l.src.from(l.pos)
@@ -588,15 +533,11 @@ priv fn Lexer.operator(mut l: Lexer, mut a: python.Arena) -> Token fails { pytho
     match c {
         '(' | '[' | '{' => {
             // CPython's tokenizer stops at 200 open brackets (MAXLEVEL).
-            if l.depth >= 200 {
-                fail l.fail_(mut a, b"too many nested parentheses")
-            }
+            if l.depth >= 200 { fail l.fail_(mut a, b"too many nested parentheses") }
             l.depth += 1
         },
         ')' | ']' | '}' => {
-            if l.depth == 0 {
-                fail l.fail_(mut a, b"unmatched ')'")
-            }
+            if l.depth == 0 { fail l.fail_(mut a, b"unmatched ')'") }
             l.depth -= 1
         },
         _ => {},
