@@ -198,10 +198,15 @@ priv fn byte_classes() -> [u8; 256] {
 }
 
 /// The bytes of the whitespace code point at `i`, or 0 when it is not whitespace.
-@inline
+@inline(always)
 priv fn space_at(bytes: [u8], i: u64) -> u64 {
     let class = BYTES[bytes[i]]
-    if class != WIDE { return if class == SPACE { 1 } else { 0 } }
+    if class == WIDE { return wide_space_at(bytes, i) }
+    if class == SPACE { 1 } else { 0 }
+}
+
+@inline(never)
+priv fn wide_space_at(bytes: [u8], i: u64) -> u64 {
     let j = i
     if !python.text.is_space(python.text.next_cp(bytes, mut j)) { return 0 }
     j - i

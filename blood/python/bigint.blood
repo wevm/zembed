@@ -380,10 +380,46 @@ priv fn store(mut mem: [u8], at: u64, i: u64, x: u64) {
     std.bytes.store_u64_le_slice(mut mem[from..from + 8], 0, x)
 }
 
+/// Limbs `i` to `i + 3` of the run at `at`, under one check. The long loops run four limbs a round.
+@inline(always)
+priv fn load_four(mem: [u8], at: u64, i: u64) -> [u64; 4] {
+    let from = at.wrapping_add(i << 3)
+    let four = mem[from..from + 32]
+    [
+        std.bytes.load_u64_le(four, 0), std.bytes.load_u64_le(four, 8), std.bytes.load_u64_le(four, 16),
+        std.bytes.load_u64_le(four, 24),
+    ]
+}
+
+@inline(always)
+priv fn store_four(mut mem: [u8], at: u64, i: u64, x: [u64; 4]) {
+    let from = at.wrapping_add(i << 3)
+    std.bytes.store_u64_le_slice(mut mem[from..from + 32], 0, x[0])
+    std.bytes.store_u64_le_slice(mut mem[from..from + 32], 8, x[1])
+    std.bytes.store_u64_le_slice(mut mem[from..from + 32], 16, x[2])
+    std.bytes.store_u64_le_slice(mut mem[from..from + 32], 24, x[3])
+}
+
+/// How many of `n` limbs the rounds of four cover.
+@inline(always)
+priv fn in_fours(n: u64) -> u64 { n - n % 4 }
+
 /// out = a + b. Returns the carry.
 priv fn add_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
     let carry = false
-    for i in 0..n {
+    let i: u64 = 0
+    while i < in_fours(n) {
+        let x = load_four(mem, a, i)
+        let y = load_four(mem, b, i)
+        let (r0, c0) = x[0].carrying_add(y[0], carry)
+        let (r1, c1) = x[1].carrying_add(y[1], c0)
+        let (r2, c2) = x[2].carrying_add(y[2], c1)
+        let (r3, c3) = x[3].carrying_add(y[3], c2)
+        store_four(mut mem, out, i, [r0, r1, r2, r3])
+        carry = c3
+        i += 4
+    }
+    for i in in_fours(n)..n {
         let (sum, over) = load(mem, a, i).carrying_add(load(mem, b, i), carry)
         store(mut mem, out, i, sum)
         carry = over
@@ -405,7 +441,19 @@ priv fn carry_row(mut mem: [u8], out: u64, a: u64, n: u64, carry: u64) -> u64 {
 /// out = a - b. Returns the borrow.
 priv fn sub_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
     let borrow = false
-    for i in 0..n {
+    let i: u64 = 0
+    while i < in_fours(n) {
+        let x = load_four(mem, a, i)
+        let y = load_four(mem, b, i)
+        let (r0, c0) = x[0].borrowing_sub(y[0], borrow)
+        let (r1, c1) = x[1].borrowing_sub(y[1], c0)
+        let (r2, c2) = x[2].borrowing_sub(y[2], c1)
+        let (r3, c3) = x[3].borrowing_sub(y[3], c2)
+        store_four(mut mem, out, i, [r0, r1, r2, r3])
+        borrow = c3
+        i += 4
+    }
+    for i in in_fours(n)..n {
         let (rest, under) = load(mem, a, i).borrowing_sub(load(mem, b, i), borrow)
         store(mut mem, out, i, rest)
         borrow = under
@@ -427,7 +475,18 @@ priv fn borrow_row(mut mem: [u8], out: u64, a: u64, n: u64, borrow: u64) -> u64 
 /// out = a * f + term. Returns the limb that carries out.
 priv fn mul_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64, term: u64) -> u64 {
     let carry = term
-    for i in 0..n {
+    let i: u64 = 0
+    while i < in_fours(n) {
+        let x = load_four(mem, a, i)
+        let t0 = mul_add(x[0], f, carry, 0)
+        let t1 = mul_add(x[1], f, t0.hi, 0)
+        let t2 = mul_add(x[2], f, t1.hi, 0)
+        let t3 = mul_add(x[3], f, t2.hi, 0)
+        store_four(mut mem, out, i, [t0.lo, t1.lo, t2.lo, t3.lo])
+        carry = t3.hi
+        i += 4
+    }
+    for i in in_fours(n)..n {
         let t = mul_add(load(mem, a, i), f, carry, 0)
         store(mut mem, out, i, t.lo)
         carry = t.hi
@@ -438,7 +497,19 @@ priv fn mul_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64, term: u64) -> u
 /// out += a * f. Returns the limb that carries out.
 priv fn mul_add_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64) -> u64 {
     let carry: u64 = 0
-    for i in 0..n {
+    let i: u64 = 0
+    while i < in_fours(n) {
+        let x = load_four(mem, a, i)
+        let o = load_four(mem, out, i)
+        let t0 = mul_add(x[0], f, o[0], carry)
+        let t1 = mul_add(x[1], f, o[1], t0.hi)
+        let t2 = mul_add(x[2], f, o[2], t1.hi)
+        let t3 = mul_add(x[3], f, o[3], t2.hi)
+        store_four(mut mem, out, i, [t0.lo, t1.lo, t2.lo, t3.lo])
+        carry = t3.hi
+        i += 4
+    }
+    for i in in_fours(n)..n {
         let t = mul_add(load(mem, a, i), f, load(mem, out, i), carry)
         store(mut mem, out, i, t.lo)
         carry = t.hi
@@ -450,13 +521,32 @@ priv fn mul_add_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64) -> u64 {
 /// 2^64 (2^64 - 1), so its high limb plus a borrow never passes one limb.
 priv fn sub_mul_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64, f: u64) -> u64 {
     let carry: u64 = 0
-    for i in 0..n {
-        let p = mul_add(load(mem, b, i), f, carry, 0)
-        let (rest, under) = load(mem, a, i).borrowing_sub(p.lo, false)
+    let i: u64 = 0
+    while i < in_fours(n) {
+        let x = load_four(mem, a, i)
+        let y = load_four(mem, b, i)
+        let (r0, c0) = sub_mul(x[0], y[0], f, carry)
+        let (r1, c1) = sub_mul(x[1], y[1], f, c0)
+        let (r2, c2) = sub_mul(x[2], y[2], f, c1)
+        let (r3, c3) = sub_mul(x[3], y[3], f, c2)
+        store_four(mut mem, out, i, [r0, r1, r2, r3])
+        carry = c3
+        i += 4
+    }
+    for i in in_fours(n)..n {
+        let (rest, owed) = sub_mul(load(mem, a, i), load(mem, b, i), f, carry)
         store(mut mem, out, i, rest)
-        carry = p.hi + one(under)
+        carry = owed
     }
     carry
+}
+
+/// `a - (b * f + owed)`, and what the next limb owes.
+@inline(always)
+priv fn sub_mul(a: u64, b: u64, f: u64, owed: u64) -> (u64, u64) {
+    let p = mul_add(b, f, owed, 0)
+    let (rest, under) = a.borrowing_sub(p.lo, false)
+    (rest, p.hi + one(under))
 }
 
 /// m = (m << s) / d for a normalized divisor `d`, whose quotient fits `m`. Returns the remainder.
