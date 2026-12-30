@@ -466,6 +466,9 @@ pub const HostCall = struct {
     memory: u32,
     /// Set by a host whose command leaves its standard input to the next reader.
     unread: *bool,
+    /// The run may wait for the answer. A shell inside a tool, such as awk's `system`, may not,
+    /// since the tool keeps no frames.
+    waits: bool,
 };
 
 const Program = struct {
@@ -3426,6 +3429,8 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         var access = sh.access;
         access.cwd = sh.env.phys orelse sh.env.cwd;
+        var host = sh.host;
+        if (host) |*h| h.waiting = null;
         const r = try process(sh.gpa, .{
             .argv = &.{ "-c", cmd },
             .name = "sh",
@@ -3437,7 +3442,7 @@ pub const Shell = struct {
             .hidden = sh.hidden,
             .fuel = sh.fuel.*,
             .memory = sh.memory / 2,
-            .host = sh.host,
+            .host = host,
         });
         // The nested shell spent the caller's fuel, so the caller keeps only what it left.
         assert(r.fuel_left <= sh.fuel.*);
@@ -6217,6 +6222,7 @@ pub const Shell = struct {
             .gpa = sh.gpa,
             .memory = sh.memory / 2,
             .unread = &unread,
+            .waits = host.waiting != null,
         };
         const status = host.command(host.context, call, &out.writer, &err.writer);
         const waits = if (host.waiting) |waiting| waiting.* else false;
