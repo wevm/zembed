@@ -30,7 +30,6 @@ pub fn Shell.is_disabled(sh: Shell, name: [u8]) -> bool {
 fn Shell.is_alias(sh: Shell, name: [u8]) -> bool { sh.env.options.expand_aliases && sh.env.aliases.has(name) }
 
 fn Shell.name_kind(mut sh: Shell, name: [u8], functions: bool) -> NameKind needs { Host } {
-    if name.is_empty() { return .None }
     if sh.is_alias(name) { return .Alias }
     if among(name, KEYWORDS) { return .Keyword }
     let special = sh.env.options.posix && is_special(name) && !sh.is_disabled(name)
@@ -81,7 +80,6 @@ pub fn Shell.builtin_type(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
 
 /// `type -a`: everything a name could run.
 priv fn Shell.type_all(mut sh: Shell, tree: syntax.Tree, name: [u8], mode: u8, functions: bool) -> bool needs { Host } fails { Error } {
-    if name.is_empty() { return false }
     let found = false
     let kinds: Vec<NameKind> = []
     if sh.is_alias(name) { kinds.push(.Alias) }

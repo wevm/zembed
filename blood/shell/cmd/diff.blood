@@ -155,7 +155,9 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
         _ => return refuse(mut sh, ["extra operand '", c.files[2], "'"]) ?? 2
     }
     let names = [c.files[0].clone(), c.files[1].clone()]
-    let dirs = [names[0][..] != b"-" && sh.is_dir(names[0]), names[1][..] != b"-" && sh.is_dir(names[1])]
+    let dirs = [false, false]
+    // No file has an empty name.
+    for k in 0u64..2 { dirs[k] = !names[k].is_empty() && names[k][..] != b"-" && sh.is_dir(names[k]) }
     let out: Vec<u8> = []
     let differ = if dirs[0] && dirs[1] {
         c.push_tree(mut sh, mut out, names)?
@@ -179,7 +181,7 @@ priv fn Command.contents(
     if name == b"-" { return .Some(sh.take_input()) }
     let read = try sh.read_path(name)
     if read is .Ok(data) { return .Some(data.clone()) }
-    if read is .Err(.File(.NotFound)) && c.new_file && sh.exists(other) { return .Some([]) }
+    if read is .Err(.File(.NotFound)) && c.new_file && !other.is_empty() && sh.exists(other) { return .Some([]) }
     sh.usage(["diff: ", name, ": No such file or directory"])
     .None
 }
