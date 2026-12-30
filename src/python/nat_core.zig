@@ -1197,7 +1197,13 @@ fn typeSubclasses(vm: *Vm, a: Args) Err!Value {
 /// `sys._getframe(depth=0)`: the frame `depth` calls above the caller. A native runs in its
 /// caller's frame, so depth 0 is the current frame. The frame escapes its return.
 fn getframe(vm: *Vm, a: Args) Err!Value {
-    var depth: i64 = if (a.count() > 0) a.at(0).asSmall() else 0;
+    try natives.arity(vm, a, "_getframe", 0, 1);
+    const n = if (a.count() > 0) a.at(0) else Value.small(0).?;
+    if (!n.isBool() and !num.isInt(vm, n)) {
+        const got = object.typeName(vm, n);
+        return vm.typeError("'{s}' object cannot be interpreted as an integer", .{got});
+    }
+    var depth = try seq.indexArg(vm, n) orelse 0;
     var f: Value = .ref(vm.roots.frame);
     while (depth > 0 and f != .none) : (depth -= 1) f = vm.heap.field(f.asRef(), F.back).*;
     if (f == .none) return vm.raiseMsg(.ValueError, "call stack is not deep enough");
