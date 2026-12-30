@@ -10,10 +10,11 @@
 # A `core` is a module for JavaScript hosts, and a `lib` a static library for a wasm32 program.
 #
 # Run it from anywhere after `blood/tools/images.sh realm IMAGE`, which selects the image the output
-# holds, and for Python `blood/tools/images.sh python`, with BLOOD_CC, zig and wasm-opt 133 on the
-# machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes about two minutes.
-# ZEMBED_RAW names a file that receives the linked module with its symbol names, before wasm-opt and
-# the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
+# holds, and for Python `blood/tools/images.sh python`. An Intl image takes `english`, since a host
+# supplies the other locales. The script needs BLOOD_CC, zig and wasm-opt 133 on the machine, and
+# LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes about two minutes. ZEMBED_RAW
+# names a file that receives the linked module with its symbol names, before wasm-opt and the
+# packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
