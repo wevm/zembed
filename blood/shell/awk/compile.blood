@@ -1,0 +1,435 @@
+// Ports the statements of src/shell/awk/compile.zig at 540b43a6, which follow the grammar of
+// POSIX.1-2024 awk. A stack of open constructs (blocks, `if`, loops) stands in for recursion, and
+// the jumps of each resolve when its body ends.
+namespace shell.awk
+
+@derive(Copy, Eq)
+enum OpenKind { Block, If, Else, While, Do, For, ForIn }
+
+/// A construct whose body is still open.
+@derive(Copy)
+struct Open {
+    kind: OpenKind
+    /// The jump to patch when the construct ends, and where a loop starts again.
+    fix: u32 = 0
+    again: u32 = 0
+    /// The loop's first jump in `jumps`.
+    first: u64 = 0
+}
+
+/// A `break` or `continue` that waits for the end of its loop.
+@derive(Copy)
+struct Escape { at: u32, again: bool }
+
+struct Compiler {
+    tokens: Vec<Token>
+    i: u64 = 0
+    p: Program = Program {}
+    /// The last position that a jump can target, where `emit` joins no two instructions.
+    anchor: u32 = 0
+    opens: Vec<Open> = []
+    jumps: Vec<Escape> = []
+    entries: Vec<Entry> = []
+    params: Vec<Vec<u8>> = []
+    in_function: bool = false
+    /// The number of values that a print list in parentheses left.
+    list: u32 = 0
+}
+
+/// Compiles the text of a program.
+pub fn compile(src: [u8]) -> Program fails { Failure } {
+    let c = Compiler { tokens: tokenize(src)? }
+    for s in SPECIALS { c.p.globals.push(s.to_vec()) }
+    while true {
+        while c.peek() == .Newline || c.peek() == .Semicolon { c.advance() }
+        if c.peek() == .Eof { break }
+        c.item()?
+    }
+    for f in c.p.functions { if !f.defined { fail .Syntax } }
+    c.p
+}
+
+@inline
+fn Compiler.peek(c: Compiler) -> Tag { c.tokens[c.i].tag }
+
+fn Compiler.peek_at(c: Compiler, k: u64) -> Tag { c.tokens[std.num.min(c.i + k, c.tokens.len() - 1)].tag }
+
+/// Moves past a token. The last one stays.
+fn Compiler.advance(mut c: Compiler) { if c.i + 1 < c.tokens.len() { c.i += 1 } }
+
+/// Moves past a token and returns its index.
+fn Compiler.take(mut c: Compiler) -> u64 {
+    let at = c.i
+    c.advance()
+    at
+}
+
+fn Compiler.expect(mut c: Compiler, t: Tag) fails { Failure } {
+    if c.peek() != t { fail .Syntax }
+    c.advance()
+}
+
+fn Compiler.skip_newlines(mut c: Compiler) { while c.peek() == .Newline { c.advance() } }
+
+priv fn Compiler.skip_ends(mut c: Compiler) { while c.peek() == .Newline || c.peek() == .Semicolon { c.advance() } }
+
+fn Compiler.emit(mut c: Compiler, op: Op, a: u32, b: u32) {
+    let at = c.p.code.len()
+    // A field that the program names by a whole number takes one instruction.
+    if op == .Field && at > 0 && c.anchor.to_u64() != at && c.p.code[at - 1].op == .PushNum {
+        let n = c.p.nums[c.p.code[at - 1].a]
+        if n >= 0.0 && n <= 1048576.0 && n == n.trunc() {
+            c.p.code[at - 1] = Inst { op: .FieldAt, a: n.to_u32() }
+            return
+        }
+    }
+    c.p.code.push(Inst { op, a, b })
+}
+
+/// Emits a jump whose target is not known yet, and returns its position.
+fn Compiler.jump(mut c: Compiler, op: Op) -> u32 {
+    c.p.code.push(Inst { op })
+    c.p.code.len().to_u32() - 1
+}
+
+/// The position of the next instruction, for a jump.
+fn Compiler.here(mut c: Compiler) -> u32 {
+    c.anchor = c.p.code.len().to_u32()
+    c.anchor
+}
+
+fn Compiler.patch(mut c: Compiler, at: u32, target: u32) { c.p.code[at].a = target }
+
+fn Compiler.push_num(mut c: Compiler, v: f64) {
+    c.p.nums.push(v)
+    c.emit(.PushNum, c.p.nums.len().to_u32() - 1, 0)
+}
+
+/// Where a name lives: a parameter of the function in hand, or a global, which its first use adds.
+@derive(Copy)
+struct Place { local: bool, index: u32 }
+
+fn Compiler.place(mut c: Compiler, name: [u8]) -> Place {
+    for k in 0..c.params.len() { if c.params[k][..] == name { return Place { local: true, index: k.to_u32() } } }
+    for k in 0..c.p.globals.len() { if c.p.globals[k][..] == name { return Place { local: false, index: k.to_u32() } } }
+    c.p.globals.push(name.to_vec())
+    Place { local: false, index: c.p.globals.len().to_u32() - 1 }
+}
+
+/// Emits a reference to the variable that token `t` names.
+fn Compiler.variable(mut c: Compiler, t: u64) {
+    let v = c.place(c.tokens[t].text.clone())
+    c.emit(if v.local { .Local } else { .Global }, v.index, 0)
+}
+
+/// The number of a user's function, which its first use adds.
+fn Compiler.function_index(mut c: Compiler, name: [u8]) -> u32 {
+    for k in 0..c.p.functions.len() { if c.p.functions[k].name[..] == name { return k.to_u32() } }
+    c.p.functions.push(Function { name: name.to_vec() })
+    c.p.functions.len().to_u32() - 1
+}
+
+/// Compiles a rule or a function.
+priv fn Compiler.item(mut c: Compiler) fails { Failure } {
+    let t = c.peek()
+    if t == .KwFunction { return c.function()? }
+    if t == .KwBegin || t == .KwEnd {
+        c.advance()
+        c.skip_newlines()
+        let entry = c.here()
+        c.action()?
+        if t == .KwBegin { c.p.begins.push(entry) } else { c.p.ends.push(entry); c.p.reads = true }
+        return
+    }
+    let rule = Rule { kind: .Always }
+    if t != .LeftBrace {
+        rule.kind = .Pattern
+        rule.first = c.here()
+        c.expression(false, false)?
+        c.emit(.Done, 0, 0)
+        if c.peek() == .Comma {
+            c.advance()
+            c.skip_newlines()
+            rule.kind = .Range
+            rule.last = c.here()
+            c.expression(false, false)?
+            c.emit(.Done, 0, 0)
+        }
+    }
+    rule.action = c.here()
+    if c.peek() == .LeftBrace { c.action()? } else { c.emit(.Print, 0, TO_OUTPUT); c.emit(.Done, 0, 0) }
+    c.p.rules.push(rule)
+    c.p.reads = true
+}
+
+priv fn Compiler.function(mut c: Compiler) fails { Failure } {
+    c.advance()
+    let name = c.take()
+    if c.tokens[name].tag != .Name && c.tokens[name].tag != .Function { fail .Syntax }
+    c.expect(.LeftParen)?
+    let params: Vec<Vec<u8>> = []
+    while c.peek() != .RightParen {
+        c.skip_newlines()
+        let p = c.take()
+        if c.tokens[p].tag != .Name { fail .Syntax }
+        params.push(c.tokens[p].text.clone())
+        c.skip_newlines()
+        if c.peek() == .Comma { c.advance() } else if c.peek() != .RightParen { fail .Syntax }
+    }
+    c.advance()
+    c.skip_newlines()
+    let index = c.function_index(c.tokens[name].text.clone())
+    if c.p.functions[index].defined { fail .Syntax }
+    c.p.functions[index].params = params.len().to_u32()
+    c.p.functions[index].entry = c.here()
+    c.p.functions[index].defined = true
+    c.params = params
+    c.in_function = true
+    c.action()?
+    c.params = []
+    c.in_function = false
+    c.p.code[c.p.code.len() - 1].op = .ReturnNothing
+}
+
+/// Compiles statements in braces and ends them with `Done`.
+priv fn Compiler.action(mut c: Compiler) fails { Failure } {
+    if c.peek() != .LeftBrace { fail .Syntax }
+    while true {
+        while c.opens.len() > 0 && (c.peek() == .Newline || c.peek() == .Semicolon) { c.advance() }
+        let t = c.peek()
+        if t == .LeftBrace {
+            c.advance()
+            c.opens.push(Open { kind: .Block })
+            continue
+        }
+        if t == .RightBrace {
+            if c.opens.is_empty() || c.opens[c.opens.len() - 1].kind != .Block { fail .Syntax }
+            c.advance()
+            c.opens.truncate(c.opens.len() - 1)
+            if c.opens.is_empty() { break }
+            c.finish()?
+            continue
+        }
+        if c.opens.is_empty() || t == .Eof { fail .Syntax }
+        if c.opener()? { continue }
+        c.simple()?
+        c.finish()?
+    }
+    c.emit(.Done, 0, 0)
+}
+
+/// Closes the constructs that a finished statement completes, innermost first.
+priv fn Compiler.finish(mut c: Compiler) fails { Failure } {
+    while c.opens.len() > 0 {
+        let last = c.opens.len() - 1
+        let top = c.opens[last]
+        match top.kind {
+            .Block => return
+            .If => {
+                let from = c.i
+                c.skip_ends()
+                if c.peek() == .KwElse {
+                    c.advance()
+                    c.skip_newlines()
+                    let j = c.jump(.Jump)
+                    let to = c.here()
+                    c.patch(top.fix, to)
+                    c.opens[last] = Open { kind: .Else, fix: j }
+                    return
+                }
+                c.i = from
+                let to = c.here()
+                c.patch(top.fix, to)
+            }
+            .Else => { let to = c.here(); c.patch(top.fix, to) }
+            .While | .For | .ForIn => {
+                c.emit(.Jump, top.again, 0)
+                let to = c.here()
+                c.patch(top.fix, to)
+                c.resolve(top.first, to, top.again)
+                if top.kind == .ForIn { c.emit(.ForInEnd, 0, 0) }
+            }
+            .Do => {
+                c.skip_ends()
+                c.expect(.KwWhile)?
+                let probe = c.here()
+                c.condition()?
+                c.emit(.JumpTrue, top.again, 0)
+                let to = c.here()
+                c.resolve(top.first, to, probe)
+                c.terminator()?
+            }
+        }
+        c.opens.truncate(last)
+    }
+}
+
+/// Points the breaks and continues since `from` at their targets.
+priv fn Compiler.resolve(mut c: Compiler, from: u64, end: u32, again: u32) {
+    for k in from..c.jumps.len() { let j = c.jumps[k]; c.patch(j.at, if j.again { again } else { end }) }
+    c.jumps.truncate(from)
+}
+
+priv fn Compiler.condition(mut c: Compiler) fails { Failure } {
+    c.expect(.LeftParen)?
+    c.expression(false, false)?
+    c.expect(.RightParen)?
+}
+
+/// Compiles the head of a compound statement. Returns false for a simple one.
+priv fn Compiler.opener(mut c: Compiler) -> bool fails { Failure } {
+    match c.peek() {
+        .KwIf => {
+            c.advance()
+            c.condition()?
+            let j = c.jump(.JumpFalse)
+            c.opens.push(Open { kind: .If, fix: j })
+        }
+        .KwWhile => {
+            c.advance()
+            let again = c.here()
+            c.condition()?
+            if c.peek() == .Semicolon || c.peek() == .Newline {
+                // A `while` without a body loops on its condition.
+                c.emit(.JumpTrue, again, 0)
+                return true
+            }
+            let j = c.jump(.JumpFalse)
+            c.open_loop(.While, j, again)
+        }
+        .KwDo => { c.advance(); let again = c.here(); c.open_loop(.Do, 0, again) }
+        .KwFor => c.for_head()?
+        _ => return false
+    }
+    c.skip_newlines()
+    true
+}
+
+priv fn Compiler.open_loop(mut c: Compiler, kind: OpenKind, fix: u32, again: u32) {
+    c.opens.push(Open { kind, fix, again, first: c.jumps.len() })
+}
+
+priv fn Compiler.for_head(mut c: Compiler) fails { Failure } {
+    c.advance()
+    c.expect(.LeftParen)?
+    if c.peek() == .Name && c.peek_at(1) == .KwIn && c.peek_at(2) == .Name && c.peek_at(3) == .RightParen {
+        let at = c.i
+        c.i += 4
+        c.variable(at + 2)
+        c.emit(.ForInStart, 0, 0)
+        let again = c.here()
+        c.variable(at)
+        let j = c.jump(.ForInNext)
+        c.open_loop(.ForIn, j, again)
+        return
+    }
+    if c.peek() != .Semicolon { c.effect()? }
+    c.expect(.Semicolon)?
+    c.skip_newlines()
+    let probe = c.here()
+    // A loop without a condition tests a true constant, so that its end has a jump to patch.
+    if c.peek() != .Semicolon { c.expression(false, false)? } else { c.push_num(1.0) }
+    let leave = c.jump(.JumpFalse)
+    c.expect(.Semicolon)?
+    c.skip_newlines()
+    let enter = c.jump(.Jump)
+    let step = c.here()
+    if c.peek() != .RightParen { c.effect()? }
+    c.expect(.RightParen)?
+    c.emit(.Jump, probe, 0)
+    let body = c.here()
+    c.patch(enter, body)
+    c.open_loop(.For, leave, step)
+}
+
+/// Compiles an expression whose value nothing reads.
+priv fn Compiler.effect(mut c: Compiler) fails { Failure } {
+    c.expression(false, false)?
+    c.emit(.Pop, 0, 0)
+}
+
+/// Moves past the end of a simple statement, which can also stop before a brace.
+priv fn Compiler.terminator(mut c: Compiler) fails { Failure } {
+    match c.peek() {
+        .Semicolon | .Newline => c.advance()
+        .RightBrace | .Eof => {}
+        _ => fail .Syntax
+    }
+}
+
+fn ends_statement(t: Tag) -> bool { t == .Newline || t == .Semicolon || t == .RightBrace || t == .Eof }
+
+priv fn Compiler.simple(mut c: Compiler) fails { Failure } {
+    let t = c.peek()
+    match t {
+        .KwPrint | .KwPrintf => c.print(t == .KwPrintf)?
+        .KwNext | .KwNextfile => {
+            c.advance()
+            c.emit(if t == .KwNext { .Next } else { .NextFile }, 0, 0)
+        }
+        .KwExit | .KwReturn => {
+            c.advance()
+            if t == .KwReturn && !c.in_function { fail .Syntax }
+            if ends_statement(c.peek()) {
+                c.emit(if t == .KwExit { .ExitNothing } else { .ReturnNothing }, 0, 0)
+            } else {
+                c.expression(false, false)?
+                c.emit(if t == .KwExit { .Exit } else { .Return }, 0, 0)
+            }
+        }
+        .KwBreak | .KwContinue => {
+            c.advance()
+            let inside = false
+            for o in c.opens { inside = inside || !(o.kind == .Block || o.kind == .If || o.kind == .Else) }
+            if !inside { fail .Syntax }
+            let at = c.jump(.Jump)
+            c.jumps.push(Escape { at, again: t == .KwContinue })
+        }
+        .KwDelete => {
+            c.advance()
+            if c.peek() != .Name { fail .Syntax }
+            if c.peek_at(1) == .LeftBracket {
+                c.expression(false, false)?
+                c.emit(.DeleteElement, 0, 0)
+            } else {
+                let name = c.take()
+                c.variable(name)
+                c.emit(.DeleteAll, 0, 0)
+            }
+        }
+        .Semicolon => {}
+        _ => c.effect()?
+    }
+    c.terminator()?
+}
+
+priv fn Compiler.print(mut c: Compiler, formatted: bool) fails { Failure } {
+    c.advance()
+    let n: u32 = 0
+    if !ends_statement(c.peek()) && redirect_of(c.peek()) == TO_OUTPUT {
+        while true {
+            c.list = 0
+            c.expression(true, n == 0)?
+            n += if c.list > 0 { c.list } else { 1 }
+            if c.peek() != .Comma { break }
+            c.advance()
+            c.skip_newlines()
+        }
+    }
+    if formatted && n == 0 { fail .Syntax }
+    let redirect = redirect_of(c.peek())
+    if redirect != TO_OUTPUT {
+        c.advance()
+        c.expression(true, false)?
+    }
+    c.emit(if formatted { .Printf } else { .Print }, n, redirect)
+}
+
+fn redirect_of(t: Tag) -> u32 {
+    match t {
+        .Gt => TO_FILE
+        .Append => TO_APPEND
+        .Pipe => TO_PIPE
+        _ => TO_OUTPUT
+    }
+}

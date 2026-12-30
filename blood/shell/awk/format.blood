@@ -1,0 +1,195 @@
+// Ports src/shell/awk/format.zig at 540b43a6: the formats of `printf` and `sprintf` as gawk 5.3
+// prints them. A conversion takes its value from the arguments in order, and a missing one is empty.
+namespace shell.awk
+
+const MAX_FIELD: u64 = 4096
+
+@derive(Copy)
+priv struct Spec {
+    left: bool = false
+    plus: bool = false
+    space: bool = false
+    alt: bool = false
+    zero: bool = false
+    width: u64 = 0
+    precision: Option<u64> = Option.None
+}
+
+/// Appends `args`, whose text is in `s`, in the format `fmt`. A number that `%s` prints takes
+/// `convfmt`.
+fn sprintf(mut out: Vec<u8>, fmt: [u8], args: [Value], s: Store, convfmt: [u8]) {
+    let next: u64 = 0
+    let i: u64 = 0
+    while i < fmt.len() {
+        if fmt[i] != '%' { out.push(fmt[i]); i += 1; continue }
+        if i + 1 < fmt.len() && fmt[i + 1] == '%' { out.push('%'); i += 2; continue }
+        let at = i
+        let spec = read_spec(fmt, mut i, args, mut next, s)
+        if i == fmt.len() { out.push_bytes(fmt[at..]); return }
+        let conv = fmt[i]
+        i += 1
+        if !shell.has_byte("cdiouxXeEfFgGs", conv) { out.push_bytes(fmt[at..i]); continue }
+        let v = take(args, mut next)
+        let body: Vec<u8> = []
+        match conv {
+            's' => {
+                s.push_plain(mut body, v, convfmt)
+                if spec.precision is .Some(p) { body.truncate(char_offset(body, p)) }
+            }
+            'c' if v.kind == .Number || v.kind == .Numeric => push_char(mut body, v.n)
+            'c' => {
+                s.push_plain(mut body, v, convfmt)
+                body.truncate(char_offset(body, 1))
+            }
+            _ => push_converted(mut body, spec, conv, s.number(v))
+        }
+        push_field(mut out, spec, conv, body)
+    }
+}
+
+priv fn Store.push_plain(s: Store, mut out: Vec<u8>, v: Value, convfmt: [u8]) {
+    if v.kind == .Number { push_number(mut out, v.n, convfmt) } else { out.push_bytes(s.bytes(v.s)) }
+}
+
+priv fn take(args: [Value], mut next: u64) -> Value {
+    next += 1
+    if next <= args.len() { args[next - 1] } else { Value {} }
+}
+
+/// Reads the flags, the width, the precision and the size letters after the `%` at `i`, which moves to
+/// the conversion.
+priv fn read_spec(fmt: [u8], mut i: u64, args: [Value], mut next: u64, s: Store) -> Spec {
+    let spec = Spec {}
+    i += 1
+    while i < fmt.len() {
+        match fmt[i] {
+            '-' => spec.left = true
+            '+' => spec.plus = true
+            ' ' => spec.space = true
+            '#' => spec.alt = true
+            '0' => spec.zero = true
+            '\'' => {}
+            _ => break
+        }
+        i += 1
+    }
+    if i < fmt.len() && fmt[i] == '*' {
+        let w = s.number(take(args, mut next))
+        if w < 0.0 { spec.left = true }
+        spec.width = w.abs().min(MAX_FIELD.to_f64()).to_u64()
+        i += 1
+    } else {
+        spec.width = read_size(fmt, mut i)
+    }
+    if i < fmt.len() && fmt[i] == '.' {
+        i += 1
+        if i < fmt.len() && fmt[i] == '*' {
+            spec.precision = .Some(s.number(take(args, mut next)).min(MAX_FIELD.to_f64()).to_u64())
+            i += 1
+        } else {
+            spec.precision = .Some(read_size(fmt, mut i))
+        }
+    }
+    while i < fmt.len() && shell.has_byte("hlLqjzt", fmt[i]) { i += 1 }
+    spec
+}
+
+priv fn read_size(fmt: [u8], mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < fmt.len() && shell.is_digit(fmt[i]) {
+        n = std.num.min(n * 10 + (fmt[i] - '0').to_u64(), MAX_FIELD)
+        i += 1
+    }
+    n
+}
+
+/// Appends the character whose code is `n`, or `?` for a surrogate.
+priv fn push_char(mut out: Vec<u8>, n: f64) {
+    let c = n.trunc().max(0.0).min(1114111.0).to_u32()
+    if c >= 0xd800 && c < 0xe000 { out.push('?') } else { shell.push_utf8(mut out, c) }
+}
+
+/// The offset of character `k` of `s`, whose characters are as long as their first bytes say.
+fn char_offset(s: [u8], k: u64) -> u64 {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < s.len() && n < k { i = std.num.min(i + shell.announced_len(s, i), s.len()); n += 1 }
+    i
+}
+
+/// The number of characters of `s`, or of its bytes if it is no UTF-8.
+fn char_count(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in s { if c & 0xc0 != 0x80 { n += 1 } }
+    if n == s.len() || !std.bytes.is_valid_utf8(s) { s.len() } else { n }
+}
+
+/// Appends a number in any conversion but `%c`.
+priv fn push_converted(mut out: Vec<u8>, spec: Spec, conv: u8, n: f64) {
+    let whole = shell.has_byte("diouxX", conv)
+    if n.is_nan() {
+        if spec.plus { out.push('+') } else if spec.space { out.push(' ') }
+        out.push_bytes(if shell.is_upper(conv) && !whole { "NAN" } else { "nan" })
+        return
+    }
+    let signed = conv == 'd' || conv == 'i' || !whole || n.is_infinite()
+    let t = if whole { n.trunc() } else { n }
+    if signed {
+        let negative = if whole && !n.is_infinite() { t < 0.0 } else { t.to_bits() >> 63 != 0 }
+        if negative { out.push('-') } else if spec.plus { out.push('+') } else if spec.space { out.push(' ') }
+    }
+    if !whole || n.is_infinite() {
+        out.push_bytes(shell.format_float(t.abs(), if whole { 'f' } else { conv }, spec.precision ?? 6, spec.alt))
+        return
+    }
+    let digits: Vec<u8> = []
+    if signed {
+        if t.abs() < 1e18 { digits.push_u64(t.abs().to_u64()) } else { push_whole(mut digits, t.abs()) }
+    } else {
+        // A negative number prints as its two's complement in 64 bits, as in gawk.
+        let bits = if t < 0.0 { t.max(-9.2e18).to_i64().to_u64() } else if t >= 1.8e19 { std.u64.MAX } else { t.to_u64() }
+        push_radix(mut digits, bits, conv)
+        if spec.alt && bits != 0 {
+            let zeros = spec.precision is .Some(p) && p > digits.len()
+            if conv == 'x' { out.push_bytes("0x") } else if conv == 'X' { out.push_bytes("0X") } else if conv == 'o' && !zeros { out.push('0') }
+        }
+    }
+    if spec.precision is .Some(p) {
+        if p == 0 && digits[..] == b"0" { return }
+        for _ in digits.len()..std.num.max(p, digits.len()) { out.push('0') }
+    }
+    out.push_bytes(digits)
+}
+
+priv fn push_radix(mut out: Vec<u8>, bits: u64, conv: u8) {
+    if conv == 'u' { out.push_u64(bits); return }
+    let shift: u64 = if conv == 'o' { 3 } else { 4 }
+    let top = shift
+    while top < 64 && bits >> top != 0 { top += shift }
+    while top > 0 {
+        top -= shift
+        let digit = (if conv == 'X' { "0123456789ABCDEF" } else { "0123456789abcdef" }).byte(bits >> top & ((1 << shift) - 1))
+        out.push(digit)
+    }
+}
+
+/// Appends a converted value with the padding of its width.
+priv fn push_field(mut out: Vec<u8>, spec: Spec, conv: u8, body: [u8]) {
+    let number = conv != 's' && conv != 'c'
+    let len = if number { body.len() } else { char_count(body) }
+    let fill = if spec.width > len { spec.width - len } else { 0 }
+    let whole = spec.precision is .Some(_) && shell.has_byte("diouxX", conv)
+    let zeros = fill > 0 && !spec.left && spec.zero && number && !whole && (conv == 'x' || !shell.has_any(body, "ni"))
+    if !zeros {
+        if !spec.left { for _ in 0..fill { out.push(' ') } }
+        out.push_bytes(body)
+        if spec.left { for _ in 0..fill { out.push(' ') } }
+        return
+    }
+    // The zeros go after the sign and the `0x`.
+    let lead: u64 = if body.len() > 0 && shell.has_byte("-+ ", body[0]) { 1 } else { 0 }
+    if body.len() > lead + 1 && body[lead] == '0' && (body[lead + 1] | 32) == 'x' { lead += 2 }
+    out.push_bytes(body[..lead])
+    for _ in 0..fill { out.push('0') }
+    out.push_bytes(body[lead..])
+}

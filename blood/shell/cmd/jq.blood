@@ -1,4 +1,202 @@
-// A stub of src/shell/jq/ at 6818f0cd, which has yet to be ported.
+// Ports the command of src/shell/jq/jq.zig at 540b43a6: `jq` as jq 1.7.1 behaves, with its options and
+// its statuses (src/main.c). `shell.jq` has the language.
 namespace shell.cmd.jq
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// What the words after `--args` and `--jsonargs` are.
+@derive(Copy, Eq)
+priv enum Rest { Files, Texts, Values }
+
+priv struct Line {
+    o: shell.jq.Settings = shell.jq.Settings {}
+    h: shell.jq.Heap = shell.jq.Heap {}
+    filter: Option<Vec<u8>> = Option.None
+    from_file: Option<Vec<u8>> = Option.None
+    rest: Rest = Rest.Files
+    files: Vec<Vec<u8>> = []
+    named: Vec<shell.jq.Pair> = []
+    positional: Vec<shell.jq.Value> = []
+    is_compact: bool = false
+}
+
+priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } {
+    sh.usage([
+        shell.concat(parts), "\nUse jq --help for help with command-line options,\n",
+        "or see the jq manpage, or online docs  at https://jqlang.github.io/jq",
+    ])
+    .Some(2)
+}
+
+priv fn cannot_open(mut sh: shell.Shell, path: [u8]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    sh.print(2, ["jq: error: Could not open ", path, ": No such file or directory\n"])?
+    .Some(2)
+}
+
+priv fn Line.put(mut l: Line, bytes: [u8]) -> shell.jq.Value fails { shell.Error } {
+    let made = try l.h.put_text(bytes)
+    match made { .Ok(v) => v, .Err(_) => fail .OutOfMemory }
+}
+
+/// The first value of a JSON text, or none if the text is wrong or empty.
+priv fn Line.read_value(mut l: Line, text: [u8]) -> Option<Option<shell.jq.Value>> fails { shell.Error } {
+    let .Text(source) = l.put(text)? else { return .None }
+    let reader = shell.jq.Reader { source }
+    let read = try reader.next(mut l.h)
+    if read is .Ok(v) { .Some(v) } else { .None }
+}
+
+/// Reads the command line. Returns a status if it ends the command.
+priv fn Line.read(mut l: Line, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: [u8] = argv[i]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' {
+            if l.filter is .None && l.from_file is .None { l.filter = .Some(arg.to_vec()); continue }
+            match l.rest {
+                .Files => l.files.push(arg.to_vec())
+                .Texts => { let v = l.put(arg)?; l.positional.push(v) }
+                .Values => {
+                    let .Some(v) = l.read_value(arg)? else { return refuse(mut sh, ["jq: Invalid JSON text passed to --jsonargs"]) }
+                    l.positional.push(v ?? .Null)
+                }
+            }
+            continue
+        }
+        if arg[1] == '-' {
+            if l.read_long(mut sh, argv, arg, mut i)? is .Some(status) { return .Some(status) }
+            continue
+        }
+        for c in arg[1..] {
+            match c {
+                'n' => l.o.null_input = true
+                'r' => l.o.raw = true
+                'j' => { l.o.raw = true; l.o.join = true }
+                'a' => l.o.style.ascii = true
+                'c' => l.is_compact = true
+                's' => l.o.slurp = true
+                'R' => l.o.raw_input = true
+                'e' => l.o.exit_status = true
+                'S' => l.o.style.sort = true
+                'C' => l.o.style.color = true
+                'M' => l.o.style.color = false
+                'h' => { sh.write(1, "Usage:\tjq [OPTIONS] FILTER [FILES...]\n")?; return .Some(0) }
+                'f' => {
+                    if i >= argv.len() { return refuse(mut sh, ["jq: -f takes a parameter"]) }
+                    l.from_file = .Some(argv[i].clone())
+                    i += 1
+                }
+                'L' => i += 1
+                _ => return refuse(mut sh, ["jq: Unknown option: ", arg])
+            }
+        }
+    }
+    if l.from_file is .Some(path) {
+        // A filter before `-f` is the first file.
+        if l.filter is .Some(first) { let _ = try l.files.insert(0, first.clone()) }
+        let .Ok(text) = try sh.read_path(path) else { return cannot_open(mut sh, path)? }
+        l.filter = .Some(text.clone())
+    }
+    if l.filter is .None { return refuse(mut sh, ["Usage:\tjq [OPTIONS] FILTER [FILES...]"]) }
+    if l.is_compact { l.o.style.indent = 0; l.o.style.tab = false }
+    .None
+}
+
+/// Reads a long option, whose parameters start at `i`.
+priv fn Line.read_long(mut l: Line, mut sh: shell.Shell, argv: [Vec<u8>], arg: [u8], mut i: u64) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    if l.set_flag(arg) { return .None }
+    if arg == b"--version" { sh.write(1, "jq-1.7.1\n")?; return .Some(0) }
+    if arg == b"--from-file" {
+        if i >= argv.len() { return refuse(mut sh, ["jq: --from-file takes a parameter"]) }
+        l.from_file = .Some(argv[i].clone())
+        i += 1
+        return .None
+    }
+    if arg == b"--indent" {
+        if i >= argv.len() { return refuse(mut sh, ["jq: --indent takes one parameter"]) }
+        let n = shell.parse_i64(argv[i]) ?? -2
+        i += 1
+        if n < -1 || n > 7 { return refuse(mut sh, ["jq: --indent takes a number between -1 and 7"]) }
+        l.o.style.indent = std.num.max(n, 0).to_u64()
+        return .None
+    }
+    if arg != b"--arg" && arg != b"--argjson" && arg != b"--slurpfile" && arg != b"--rawfile" { return refuse(mut sh, ["jq: Unknown option: ", arg]) }
+    if i + 1 >= argv.len() { return refuse(mut sh, ["jq: ", arg, " takes two parameters (e.g. ", arg, " varname value)"]) }
+    let text: [u8] = argv[i + 1]
+    let value = shell.jq.Value.Null
+    if arg == b"--arg" {
+        value = l.put(text)?
+    } else if arg == b"--argjson" {
+        let .Some(.Some(v)) = l.read_value(text)? else { return refuse(mut sh, ["jq: Invalid JSON text passed to --argjson"]) }
+        value = v
+    } else {
+        let .Ok(data) = try sh.read_path(text) else { return cannot_open(mut sh, text)? }
+        value = l.put(data)?
+        if arg == b"--slurpfile" && value is .Text(source) {
+            let reader = shell.jq.Reader { source }
+            let all: Vec<shell.jq.Value> = []
+            while true {
+                let read = try reader.next(mut l.h)
+                let .Ok(.Some(v)) = read else { break }
+                all.push(v)
+            }
+            let made = try l.h.put_list(all)
+            value = match made { .Ok(list) => .Array(list), .Err(_) => fail .OutOfMemory }
+        }
+    }
+    let .Text(key) = l.put(argv[i])? else { return .None }
+    l.named.push(shell.jq.Pair { key, value })
+    i += 2
+    .None
+}
+
+/// Applies a long option without a parameter. Returns false if `arg` is none.
+priv fn Line.set_flag(mut l: Line, arg: [u8]) -> bool {
+    let is_known = true
+    if arg == b"--null-input" { l.o.null_input = true }
+    else if arg == b"--raw-output" { l.o.raw = true }
+    else if arg == b"--join-output" { l.o.raw = true; l.o.join = true }
+    else if arg == b"--raw-output0" { l.o.raw = true; l.o.nul = true }
+    else if arg == b"--ascii-output" { l.o.style.ascii = true }
+    else if arg == b"--compact-output" { l.is_compact = true }
+    else if arg == b"--slurp" { l.o.slurp = true }
+    else if arg == b"--raw-input" { l.o.raw_input = true }
+    else if arg == b"--exit-status" { l.o.exit_status = true }
+    else if arg == b"--sort-keys" { l.o.style.sort = true }
+    else if arg == b"--color-output" { l.o.style.color = true }
+    else if arg == b"--monochrome-output" { l.o.style.color = false }
+    else if arg == b"--tab" { l.o.style.tab = true }
+    else if arg == b"--seq" { l.o.seq = true }
+    else if arg == b"--stream" { l.o.stream = true }
+    else if arg == b"--args" { l.rest = .Texts }
+    else if arg == b"--jsonargs" { l.rest = .Values }
+    else { is_known = false }
+    is_known
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let l = Line {}
+    l.h.limit = std.num.min(sh.memory / 2, 0xffff_ffff)
+    if l.read(mut sh, argv)? is .Some(status) { return status }
+    let filter = l.filter ?? []
+    let .Text(source) = l.put(shell.jq.with_prelude(filter))? else { return 3 }
+    let parsed = try shell.jq.parse(mut l.h, source)
+    let .Ok(tree) = parsed else {
+        sh.print(2, [
+            "jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:\n",
+            filter, "\njq: 1 compile error\n",
+        ])?
+        return 3
+    }
+    let m = shell.jq.machine(l.h.clone(), tree.clone())
+    let r = shell.jq.Runner { o: l.o.clone(), sources: l.files.clone() }
+    let bound = try m.bind_options(sh, l.named, l.positional)
+    if bound is .Err(_) { fail .OutOfMemory }
+    match try r.drive(mut m, mut sh) {
+        .Ok(has_halted) => {
+            r.flush(mut sh)
+            if has_halted { m.halt_status } else if r.has_failed_open { 2 } else { r.status }
+        }
+        .Err(.Unknown) => { r.flush(mut sh); 3 }
+        .Err(_) => if sh.k.fuel == 0 { fail .Limit } else { fail .OutOfMemory }
+    }
+}

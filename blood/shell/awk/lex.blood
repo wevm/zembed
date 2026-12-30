@@ -1,0 +1,340 @@
+// Ports src/shell/awk/lex.zig at 540b43a6: the tokens of an awk program as gawk 5.3 reads them
+// (POSIX.1-2024, awk, "Lexical Conventions"), and the numbers that strings read as.
+//
+// A `/` starts a regular expression unless the token before it ends an operand. Strings decode
+// their escapes here. Newlines are tokens, since they end statements.
+namespace shell.awk
+
+@derive(Copy, Eq)
+enum Tag {
+    Eof, Newline, LeftBrace, RightBrace, LeftParen, RightParen, LeftBracket, RightBracket, Semicolon, Comma, Number
+    Text, Ere, Name
+    /// A name with a parenthesis right after it.
+    Function
+    Builtin
+    KwBegin, KwEnd, KwFunction, KwIf, KwElse, KwWhile, KwFor, KwDo, KwBreak, KwContinue, KwNext, KwNextfile, KwExit
+    KwReturn, KwDelete, KwIn, KwGetline, KwPrint, KwPrintf
+    Add, Sub, Mul, Div, Mod, Pow, Not, Gt, Lt, Ge, Le, Eq, Ne, Match, NoMatch, And, Or, Question, Colon, Assign
+    AddAssign, SubAssign, MulAssign, DivAssign, ModAssign, PowAssign, Incr, Decr, Dollar, Pipe, Append
+}
+
+struct Token { tag: Tag, text: Vec<u8> = [], num: f64 = 0.0 }
+
+/// Why a program does not compile.
+@derive(Copy, Eq)
+pub enum Failure { Syntax, DivZero, ModZero }
+
+const KEYWORDS: [([u8], Tag); 20] = [
+    (b"BEGIN", .KwBegin), (b"END", .KwEnd), (b"function", .KwFunction), (b"func", .KwFunction), (b"if", .KwIf),
+    (b"else", .KwElse), (b"while", .KwWhile), (b"for", .KwFor), (b"do", .KwDo), (b"break", .KwBreak),
+    (b"continue", .KwContinue), (b"next", .KwNext), (b"nextfile", .KwNextfile), (b"exit", .KwExit),
+    (b"return", .KwReturn), (b"delete", .KwDelete), (b"in", .KwIn), (b"getline", .KwGetline), (b"print", .KwPrint),
+    (b"printf", .KwPrintf),
+]
+
+/// Reads a program into tokens, of which the last is `Eof`.
+fn tokenize(src: [u8]) -> Vec<Token> fails { Failure } {
+    let out: Vec<Token> = []
+    let i = skip_blank(src, 0)
+    while i < src.len() {
+        let c = src[i]
+        let next = if i + 1 < src.len() { src[i + 1] } else { 0 }
+        if c == '\n' {
+            out.push(Token { tag: .Newline })
+            i += 1
+        } else if c == '"' {
+            out.push(Token { tag: .Text, text: read_string(src, mut i)? })
+        } else if c == '/' && !(out.len() > 0 && ends_operand(out[out.len() - 1].tag)) {
+            out.push(Token { tag: .Ere, text: read_ere(src, mut i)? })
+        } else if shell.is_digit(c) || c == '.' && shell.is_digit(next) {
+            out.push(Token { tag: .Number, num: read_number(src, mut i) })
+        } else if shell.is_alpha(c) || c == '_' {
+            out.push(read_word(src, mut i))
+        } else {
+            out.push(Token { tag: read_operator(src, mut i)? })
+        }
+        i = skip_blank(src, i)
+    }
+    out.push(Token { tag: .Eof })
+    out
+}
+
+/// The offset after blanks, comments and joined lines.
+priv fn skip_blank(src: [u8], from: u64) -> u64 {
+    let i = from
+    while i < src.len() {
+        let c = src[i]
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+        } else if c == '\\' && i + 1 < src.len() && src[i + 1] == '\n' {
+            i += 2
+        } else if c == '\\' && i + 2 < src.len() && src[i + 1] == '\r' && src[i + 2] == '\n' {
+            i += 3
+        } else if c == '#' {
+            i = shell.find_or_end(src, i, '\n')
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Whether a `/` after a token divides.
+priv fn ends_operand(t: Tag) -> bool {
+    match t {
+        .Number | .Text | .Ere | .Name | .RightParen | .RightBracket | .Incr | .Decr | .Builtin => true
+        _ => false
+    }
+}
+
+priv fn read_word(src: [u8], mut i: u64) -> Token {
+    let start = i
+    while i < src.len() && (shell.is_alnum(src[i]) || src[i] == '_') { i += 1 }
+    let text = src[start..i]
+    for k in KEYWORDS { if k.0 == text { return Token { tag: k.1, text: text.to_vec() } } }
+    let tag: Tag = if builtin_index(text) is .Some(_) {
+        .Builtin
+    } else if i < src.len() && src[i] == '(' {
+        .Function
+    } else {
+        .Name
+    }
+    Token { tag, text: text.to_vec() }
+}
+
+priv fn read_number(src: [u8], mut i: u64) -> f64 {
+    let start = i
+    if i + 2 < src.len() && src[i] == '0' && (src[i + 1] | 32) == 'x' && is_hex(src[i + 2]) {
+        i += 2
+        while i < src.len() && is_hex(src[i]) { i += 1 }
+        return (shell.parse_u64_base(src[start + 2..i], 16) ?? 0).to_f64()
+    }
+    while i < src.len() && (shell.is_digit(src[i]) || src[i] == '.') { i += 1 }
+    if i < src.len() && (src[i] | 32) == 'e' {
+        let k = i + 1
+        if k < src.len() && (src[k] == '+' || src[k] == '-') { k += 1 }
+        if k < src.len() && shell.is_digit(src[k]) {
+            i = k
+            while i < src.len() && shell.is_digit(src[i]) { i += 1 }
+        }
+    }
+    prefix_number(src[start..i])
+}
+
+priv fn is_hex(c: u8) -> bool { shell.is_digit(c) || (c | 32) >= 'a' && (c | 32) <= 'f' }
+
+priv fn read_string(src: [u8], mut i: u64) -> Vec<u8> fails { Failure } {
+    let out: Vec<u8> = []
+    i += 1
+    while i < src.len() && src[i] != '"' {
+        let c = src[i]
+        if c == '\n' { fail .Syntax }
+        i += 1
+        if c != '\\' { out.push(c); continue }
+        if i == src.len() { fail .Syntax }
+        if src[i] == '\n' { i += 1 } else { i += push_escape(mut out, src[i..]) }
+    }
+    if i == src.len() { fail .Syntax }
+    i += 1
+    out
+}
+
+/// Reads a regular expression literal. Its escapes stay for the compiler of expressions, but `\/`
+/// only hides the slash.
+priv fn read_ere(src: [u8], mut i: u64) -> Vec<u8> fails { Failure } {
+    let out: Vec<u8> = []
+    let bracket = false
+    i += 1
+    while i < src.len() {
+        let c = src[i]
+        if c == '\n' { fail .Syntax }
+        if c == '/' && !bracket { break }
+        if c == '\\' && i + 1 < src.len() {
+            if src[i + 1] != '/' { out.push(c) }
+            out.push(src[i + 1])
+            i += 2
+            continue
+        }
+        out.push(c)
+        i += 1
+        if c == '[' && !bracket {
+            bracket = true
+            if i < src.len() && src[i] == '^' { out.push('^'); i += 1 }
+            if i < src.len() && src[i] == ']' { out.push(']'); i += 1 }
+        } else if c == ']' {
+            bracket = false
+        }
+    }
+    if i == src.len() { fail .Syntax }
+    i += 1
+    out
+}
+
+priv fn read_operator(src: [u8], mut i: u64) -> Tag fails { Failure } {
+    let c = src[i]
+    let d = if i + 1 < src.len() { src[i + 1] } else { 0 }
+    let two: Option<Tag> = match c {
+        '+' if d == '+' => .Some(.Incr)
+        '+' if d == '=' => .Some(.AddAssign)
+        '-' if d == '-' => .Some(.Decr)
+        '-' if d == '=' => .Some(.SubAssign)
+        '*' if d == '*' => .Some(.Pow)
+        '*' if d == '=' => .Some(.MulAssign)
+        '/' if d == '=' => .Some(.DivAssign)
+        '%' if d == '=' => .Some(.ModAssign)
+        '^' if d == '=' => .Some(.PowAssign)
+        '=' if d == '=' => .Some(.Eq)
+        '!' if d == '=' => .Some(.Ne)
+        '!' if d == '~' => .Some(.NoMatch)
+        '<' if d == '=' => .Some(.Le)
+        '>' if d == '=' => .Some(.Ge)
+        '>' if d == '>' => .Some(.Append)
+        '&' if d == '&' => .Some(.And)
+        '|' if d == '|' => .Some(.Or)
+        _ => .None
+    }
+    if two is .Some(t) {
+        i += 2
+        // `**=` is gawk's spelling of `^=`.
+        if t == .Pow && i < src.len() && src[i] == '=' { i += 1; return .PowAssign }
+        return t
+    }
+    i += 1
+    match c {
+        '{' => .LeftBrace
+        '}' => .RightBrace
+        '(' => .LeftParen
+        ')' => .RightParen
+        '[' => .LeftBracket
+        ']' => .RightBracket
+        ';' => .Semicolon
+        ',' => .Comma
+        '+' => .Add
+        '-' => .Sub
+        '*' => .Mul
+        '/' => .Div
+        '%' => .Mod
+        '^' => .Pow
+        '!' => .Not
+        '>' => .Gt
+        '<' => .Lt
+        '~' => .Match
+        '?' => .Question
+        ':' => .Colon
+        '=' => .Assign
+        '$' => .Dollar
+        '|' => .Pipe
+        _ => fail .Syntax
+    }
+}
+
+/// Appends the character that the escape at the start of `rest` names, and returns its length. An
+/// unknown escape keeps its backslash.
+fn push_escape(mut out: Vec<u8>, rest: [u8]) -> u64 {
+    let c = rest[0]
+    if c >= '0' && c <= '7' {
+        let v: u32 = 0
+        let k: u64 = 0
+        while k < 3 && k < rest.len() && rest[k] >= '0' && rest[k] <= '7' { v = v * 8 + (rest[k] - '0').to_u32(); k += 1 }
+        out.push(v.to_u8())
+        return k
+    }
+    match c {
+        'n' => out.push('\n')
+        't' => out.push('\t')
+        'r' => out.push('\r')
+        'f' => out.push(12)
+        'v' => out.push(11)
+        'a' => out.push(7)
+        'b' => out.push(8)
+        '\\' | '"' | '/' => out.push(c)
+        _ => { out.push('\\'); out.push(c) }
+    }
+    1
+}
+
+/// `text` with its escapes decoded, as `-F` and assignments on the command line take them.
+fn unescape(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        i += 1
+        if text[i - 1] == '\\' && i < text.len() { i += push_escape(mut out, text[i..]) } else { out.push(text[i - 1]) }
+    }
+    out
+}
+
+/// A number at the start of a text: where it ends, and what its digits add up to. The sum wraps, and
+/// only a number of at most 15 digits uses it.
+@derive(Copy)
+priv struct Scan { end: u64, digits: bool, count: u64, places: u64, mantissa: u64, exponent: bool }
+
+@inline
+@overflow(wrap)
+priv fn scan_number(s: [u8], from: u64) -> Scan {
+    let i = from
+    if i < s.len() && (s[i] == '+' || s[i] == '-') { i += 1 }
+    let r = Scan { end: i, digits: false, count: 0, places: 0, mantissa: 0, exponent: false }
+    let point = false
+    while i < s.len() {
+        let d = s[i] - '0'
+        if d <= 9 {
+            r.digits = true
+            r.mantissa = r.mantissa * 10 + d.to_u64()
+            if r.mantissa != 0 || r.count > 0 { r.count += 1 }
+            if point { r.places += 1 }
+        } else if s[i] == '.' && !point {
+            point = true
+        } else {
+            break
+        }
+        i += 1
+    }
+    r.end = i
+    if !r.digits || i == s.len() || (s[i] | 32) != 'e' { return r }
+    i += 1
+    if i < s.len() && (s[i] == '+' || s[i] == '-') { i += 1 }
+    if i == s.len() || !shell.is_digit(s[i]) { return r }
+    while i < s.len() && shell.is_digit(s[i]) { i += 1 }
+    r.end = i
+    r.exponent = true
+    r
+}
+
+const POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+    1e20, 1e21, 1e22,
+]
+
+/// The value of a scanned number. A mantissa of at most 15 digits over an exact power of ten rounds
+/// once, as the full parse does (W. Clinger, "How to Read Floating Point Numbers Accurately", 1990).
+@inline
+priv fn Scan.value(r: Scan, s: [u8], from: u64) -> f64 {
+    if r.exponent || r.count > 15 || r.places > 22 { return shell.parse_float(s[from..r.end]) ?? 0.0 }
+    let v = r.mantissa.to_f64() / POWERS[r.places]
+    if s[from] == '-' { -v } else { v }
+}
+
+/// The number that the longest numeric prefix of `s` reads as after blanks, as strtod has it.
+fn prefix_number(s: [u8]) -> f64 {
+    let i: u64 = 0
+    while i < s.len() && is_blank(s[i]) { i += 1 }
+    let r = scan_number(s, i)
+    if r.digits { r.value(s, i) } else { 0.0 }
+}
+
+/// The number that the whole of `s` reads as between blanks, or nothing for any other text.
+fn whole_number(s: [u8]) -> Option<f64> {
+    let i: u64 = 0
+    while i < s.len() && is_blank(s[i]) { i += 1 }
+    // Most fields that are text end here.
+    if i == s.len() || s[i] > '9' { return .None }
+    let r = scan_number(s, i)
+    if !r.digits { return .None }
+    let k = r.end
+    while k < s.len() && is_blank(s[k]) { k += 1 }
+    if k < s.len() { .None } else { .Some(r.value(s, i)) }
+}
+
+@inline
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' }

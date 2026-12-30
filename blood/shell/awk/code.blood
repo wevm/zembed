@@ -1,0 +1,107 @@
+// Ports src/shell/awk/code.zig at 540b43a6: the compiled form of an awk program. It is a list of
+// stack instructions with their constants, the entry points of the rules, and the user's functions.
+//
+// Operands are values or references. A name compiles to a reference, and an operator that needs a
+// value reads through it, so assignment, `++`, `getline var` and array arguments share one form.
+namespace shell.awk
+
+@derive(Copy, Eq)
+enum Op {
+    PushNum, PushText, PushRegex, PushNothing, Global, Local, GlobalElement, LocalElement
+    /// A field whose number is on the stack.
+    Field
+    /// Field `a`, a whole number that the program names.
+    FieldAt
+    /// Joins `b` subscripts into one key.
+    Join
+    Pop, Assign
+    /// Assigns the result of the operator that `a` indexes in `ARITHMETIC`.
+    AssignOp
+    PreIncr, PreDecr, PostIncr, PostDecr, Add, Sub, Mul, Div, Mod, Pow, Negate, Plus, Not, Concat, Lt, Le, Gt, Ge, Eq
+    Ne, Match, NoMatch, InArray, AndJump, OrJump, ToBool, Jump, JumpFalse, JumpTrue, Call, Builtin, Return, ReturnNothing
+    Print, Printf, GetlineMain, GetlineFile, GetlineCommand, Next, NextFile, Exit, ExitNothing, DeleteElement
+    DeleteAll, ForInStart, ForInNext, ForInEnd, Done
+}
+
+/// An instruction. `a` and `b` are an index, a count, a jump target or an operator.
+@derive(Copy)
+struct Inst { op: Op, a: u32 = 0, b: u32 = 0 }
+
+/// The operators of compound assignments.
+const ARITHMETIC: [Op; 6] = [.Add, .Sub, .Mul, .Div, .Mod, .Pow]
+
+// Where `print` and `printf` write.
+const TO_OUTPUT: u32 = 0
+const TO_FILE: u32 = 1
+const TO_APPEND: u32 = 2
+const TO_PIPE: u32 = 3
+
+@derive(Copy, Eq)
+enum RuleKind { Always, Pattern, Range }
+
+/// A rule: the code of its patterns, which leaves a value, and of its action. Each ends in `Done`.
+@derive(Copy)
+struct Rule { kind: RuleKind, first: u32 = 0, last: u32 = 0, action: u32 = 0 }
+
+struct Function { name: Vec<u8>, params: u32 = 0, entry: u32 = 0, defined: bool = false }
+
+pub struct Program {
+    code: Vec<Inst> = []
+    nums: Vec<f64> = []
+    texts: Vec<Vec<u8>> = []
+    regexes: Vec<Vec<u8>> = []
+    globals: Vec<Vec<u8>> = []
+    begins: Vec<u32> = []
+    ends: Vec<u32> = []
+    rules: Vec<Rule> = []
+    functions: Vec<Function> = []
+    /// Whether a rule reads input: a rule with a pattern or an END rule.
+    reads: bool = false
+}
+
+/// The special variables, whose globals have these numbers.
+const SPECIALS: [[u8]; 18] = [
+    b"NF", b"NR", b"FNR", b"FS", b"OFS", b"ORS", b"RS", b"SUBSEP", b"CONVFMT", b"OFMT", b"RSTART", b"RLENGTH",
+    b"FILENAME", b"ENVIRON", b"ARGC", b"ARGV", b"RT", b"IGNORECASE",
+]
+const NF: u32 = 0
+const NR: u32 = 1
+const FNR: u32 = 2
+const FS: u32 = 3
+const OFS: u32 = 4
+const ORS: u32 = 5
+const RS: u32 = 6
+const SUBSEP: u32 = 7
+const CONVFMT: u32 = 8
+const OFMT: u32 = 9
+const RSTART: u32 = 10
+const RLENGTH: u32 = 11
+const FILENAME: u32 = 12
+const ENVIRON: u32 = 13
+const ARGC: u32 = 14
+const ARGV: u32 = 15
+const RT: u32 = 16
+const IGNORECASE: u32 = 17
+
+@derive(Copy, Eq)
+enum Builtin {
+    Length, Substr, Index, Split, Sub, Gsub, Match, Sprintf, Sin, Cos, Atan2, Exp, Log, Sqrt, Int, Rand, Srand, ToLower
+    ToUpper, System, Close, Fflush, Strftime, Systime, Gensub, Mktime, And, Or, Xor, Lshift, Rshift, Compl, Strtonum
+    Asort, Asorti, Typeof, IsArray
+}
+
+/// The builtin functions by name. An instruction names one by its index here.
+const BUILTINS: [([u8], Builtin); 37] = [
+    (b"length", .Length), (b"substr", .Substr), (b"index", .Index), (b"split", .Split), (b"sub", .Sub),
+    (b"gsub", .Gsub), (b"match", .Match), (b"sprintf", .Sprintf), (b"sin", .Sin), (b"cos", .Cos), (b"atan2", .Atan2),
+    (b"exp", .Exp), (b"log", .Log), (b"sqrt", .Sqrt), (b"int", .Int), (b"rand", .Rand), (b"srand", .Srand),
+    (b"tolower", .ToLower), (b"toupper", .ToUpper), (b"system", .System), (b"close", .Close), (b"fflush", .Fflush),
+    (b"strftime", .Strftime), (b"systime", .Systime), (b"gensub", .Gensub), (b"mktime", .Mktime), (b"and", .And),
+    (b"or", .Or), (b"xor", .Xor), (b"lshift", .Lshift), (b"rshift", .Rshift), (b"compl", .Compl),
+    (b"strtonum", .Strtonum), (b"asort", .Asort), (b"asorti", .Asorti), (b"typeof", .Typeof), (b"isarray", .IsArray),
+]
+
+fn builtin_index(name: [u8]) -> Option<u32> {
+    for i in 0..BUILTINS.len() { if BUILTINS[i].0 == name { return .Some(i.to_u32()) } }
+    .None
+}

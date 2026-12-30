@@ -1,0 +1,145 @@
+// Ports the regular expressions of src/shell/jq/strings.zig at 540b43a6: `_match_impl`, on which the
+// prelude builds `test`, `match`, `capture`, `scan`, `split/2`, `sub` and `gsub`.
+namespace shell.jq
+
+/// A group of an expression: without a name, with one at a place of the pattern, or one that no match
+/// shows.
+@derive(Copy)
+enum Group { Plain, Named(Span), Hidden }
+
+/// An expression that ran before, with the pattern and the flags that made it.
+struct Expression { source: Vec<u8>, is_folded: bool, is_extended: bool, groups: Vec<Group>, re: shell.regex.Regex }
+
+/// The most expressions that a run keeps.
+const MAX_KEPT: u64 = 32
+
+/// Rewrites a pattern of Oniguruma for the shell's engine, and lists its groups. Returns none if the name
+/// of a group has no end.
+priv fn translate(s: [u8], is_extended: bool) -> Option<(Vec<u8>, Vec<Group>)> {
+    let out: Vec<u8> = []
+    let groups: Vec<Group> = []
+    let in_set = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if is_extended && !in_set && (c == ' ' || c == '\t' || c == '\n') { continue }
+        if c == '\\' && i < s.len() {
+            let d = s[i]
+            i += 1
+            match d {
+                'd' => out.push_bytes(if in_set { "0-9" } else { "[0-9]" })
+                'D' => out.push_bytes("[^0-9]")
+                'h' => out.push_bytes("[0-9a-fA-F]")
+                'n' => out.push('\n')
+                't' => out.push('\t')
+                _ => { out.push('\\'); out.push(d) }
+            }
+            continue
+        }
+        if in_set { in_set = c != ']'; out.push(c); continue }
+        if c == '[' {
+            in_set = true
+            out.push(c)
+            if i < s.len() && s[i] == '^' { out.push('^'); i += 1 }
+            if i < s.len() && s[i] == ']' { out.push(']'); i += 1 }
+            continue
+        }
+        if c == '(' && i + 1 < s.len() && s[i] == '?' {
+            if s[i + 1] == ':' {
+                groups.push(.Hidden)
+                i += 2
+            } else if s[i + 1] == '<' || s[i + 1] == 'P' {
+                let open = shell.find_or_end(s, i, '<')
+                let close = shell.find_or_end(s, open, '>')
+                if close == s.len() { return .None }
+                // A group with an empty name shows in no match.
+                groups.push(if close == open + 1 { .Hidden } else { .Named(Span {}.part(open + 1, close)) })
+                i = close + 1
+            } else {
+                groups.push(.Plain)
+            }
+            out.push('(')
+            continue
+        }
+        if c == '(' { groups.push(.Plain) }
+        // A lazy or a possessive quantifier acts as the greedy one.
+        if (c == '?' || c == '+') && i > 1 && shell.has_byte("*+?}", s[i - 2]) && out.len() > 0 { continue }
+        out.push(c)
+    }
+    .Some((out, groups))
+}
+
+/// Matches a string and returns whether it matches, or a list of its matches.
+fn Machine.match_all(mut m: Machine, v: Value, args: Span) -> Value fails { Stop } {
+    let pattern = m.h.values[args.at]
+    let why = "cannot be matched, as it is not a string"
+    let .Text(s) = v else { fail m.h.refuse_type(v, why) }
+    let .Text(source) = pattern else { fail m.h.refuse_type(pattern, why) }
+    let flags = if m.h.values[args.at + 1] is .Text(f) { m.h.text(f).to_vec() } else { [] }
+    let is_test = m.h.values[args.at + 2].is_true()
+    let is_global = shell.has_byte(flags, 'g')
+    let .Some(k) = m.expression(source, shell.has_byte(flags, 'i'), shell.has_byte(flags, 'x')) else {
+        fail m.h.raise([m.h.text(source).to_vec(), " (at offset 0) is not a valid regex"])
+    }
+    let found: Vec<Value> = []
+    let from: u64 = 0
+    while from <= s.n.to_u64() {
+        let searched = try m.expressions[k].re.search(m.h.text(s), from)
+        let .Ok(result) = searched else { fail m.h.raise(["regex too complex"]) }
+        let .Some(spans) = result else { break }
+        let .Some(whole) = spans[0] else { break }
+        if is_test { return .True }
+        if whole.end > whole.start || !shell.has_byte(flags, 'n') {
+            let groups = m.expressions[k].groups.clone()
+            found.push(m.h.match_object(s, spans, source, groups)?)
+        }
+        if !is_global { break }
+        from = if whole.end > whole.start { whole.end } else { whole.end + 1 }
+    }
+    if is_test { .False } else { .Array(m.h.put_list(found)?) }
+}
+
+/// The index of the expression for a pattern, which compiles once.
+priv fn Machine.expression(mut m: Machine, source: Span, is_folded: bool, is_extended: bool) -> Option<u64> {
+    for k in 0..m.expressions.len() {
+        let e = m.expressions[k]
+        if e.is_folded == is_folded && e.is_extended == is_extended && e.source[..] == m.h.text(source) { return .Some(k) }
+    }
+    let (text, groups) = translate(m.h.text(source), is_extended)?
+    let compiled = try shell.regex.compile(text, is_folded)
+    let .Ok(re) = compiled else { return .None }
+    if m.expressions.len() >= MAX_KEPT { m.expressions.clear() }
+    m.expressions.push(Expression { source: m.h.text(source).to_vec(), is_folded, is_extended, groups, re: re.clone() })
+    .Some(m.expressions.len() - 1)
+}
+
+/// What `match` returns of one match.
+priv fn Heap.match_object(mut h: Heap, s: Span, spans: [Option<shell.regex.Span>], pattern: Span, groups: [Group]) -> Value fails { Stop } {
+    let (offset, length) = (h.put("offset")?, h.put("length")?)
+    let (string, name) = (h.put("string")?, h.put("name")?)
+    let captures: Vec<Value> = []
+    for k in 1..spans.len() {
+        let group = if k <= groups.len() { groups[k - 1] } else { Group.Plain }
+        if group is .Hidden { continue }
+        let (at, n, text) = h.capture(s, spans[k])
+        let title: Value = if group is .Named(t) { Value.Text(pattern.part(t.at.to_u64(), t.range().1)) } else { .Null }
+        let members = h.put_pairs([
+            Pair { key: offset, value: at }, Pair { key: length, value: n }, Pair { key: string, value: text }, Pair { key: name, value: title },
+        ])?
+        captures.push(.Object(members))
+    }
+    let list = h.put_list(captures)?
+    let (at, n, text) = h.capture(s, spans[0])
+    let key = h.put("captures")?
+    .Object(h.put_pairs([
+        Pair { key: offset, value: at }, Pair { key: length, value: n }, Pair { key: string, value: text }, Pair { key, value: .Array(list) },
+    ])?)
+}
+
+/// The place, the length and the text of a group. A group that took no part is at -1.
+priv fn Heap.capture(h: Heap, s: Span, span: Option<shell.regex.Span>) -> (Value, Value, Value) {
+    let .Some(at) = span else { return (num(-1.0), num(0.0), .Null) }
+    let text = h.text(s)
+    (count(shell.awk.char_count(text[..at.start])), count(shell.awk.char_count(text[at.start..at.end])), .Text(s.part(at.start, at.end)))
+}
