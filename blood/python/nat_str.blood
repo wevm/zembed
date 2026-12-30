@@ -1636,6 +1636,8 @@ pub fn percent_fast(
     }
     let fmt = kept(vm, python.text.slice(vm, format))
     let out = python.text.Buf.init(vm)
+    // Room for the format and a short value, so most results take one allocation.
+    out.reserve(fmt.len() + 32)
     let used: u32 = 0
     let i: u64 = 0
     while i < fmt.len() {

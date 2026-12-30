@@ -555,15 +555,22 @@ priv fn number_prefix(v: python.Value) -> u64 {
 
 /// Orders two entries by their prefixes, and in full when they tie. A tuple key's second prefix
 /// decides only when equal first prefixes prove the first items equal.
+@inline(always)
 priv fn compare(vm: python.Vm, order: SortOrder, x: SortEntry, y: SortEntry) -> std.Ordering {
     if x.pre != y.pre { return if x.pre < y.pre { .Less } else { .Greater } }
     if (!order.first_str || x.pre & 0xFF < 8) && x.pre2 != y.pre2 {
         return if x.pre2 < y.pre2 { .Less } else { .Greater }
     }
-    match order.kind {
+    compare_keys(vm, order.kind, x.key, y.key)
+}
+
+/// Orders two keys whose prefixes tie.
+@inline(never)
+priv fn compare_keys(vm: python.Vm, kind: SortKind, x: python.Value, y: python.Value) -> std.Ordering {
+    match kind {
         .Number => .Equal,
-        .Str => compare_text(vm, x.key, y.key),
-        .Tuple => compare_tuples(vm, x.key, y.key),
+        .Str => compare_text(vm, x, y),
+        .Tuple => compare_tuples(vm, x, y),
     }
 }
 
