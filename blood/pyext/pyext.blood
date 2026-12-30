@@ -206,7 +206,7 @@ pub fn make(vm: u64, kind: u32, negative: u32, data: [u8], mut out: u32) -> i32 
 fn value_of(mut m: python.Vm, kind: u32, negative: u32, data: [u8]) -> python.Value fails { python.Error } {
     match kind {
         INT => python.num.from_i64(mut m, std.bytes.load_u64_le(data, 0).to_i64())?,
-        FLOAT => python.num.from_float(mut m, f64.from_bits(std.bytes.load_u64_le(data, 0)))?,
+        FLOAT => python.float(f64.from_bits(std.bytes.load_u64_le(data, 0))),
         STR => python.text.new_str(mut m, data)?,
         BYTES => python.seq.new_bytes(mut m, data)?,
         BIG => {
@@ -254,6 +254,7 @@ pub fn find(vm: u64, h: u32, name: [u8]) -> u32 {
         let out: u32 = 0
         let _ = made(mut m, { mut m => try found(mut m, h, name) }, mut out)
         if m.held(out) == python.EMPTY {
+            m.extra_roots[out] = python.NONE
             m.let_go(out)
             return 0
         }

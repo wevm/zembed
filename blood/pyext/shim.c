@@ -106,6 +106,7 @@ static _Thread_local struct {
     PyObject *modules[8];
     struct { PyTypeObject *type; uint32_t handle; } ready[64]; /* The types an extension defines. */
     uint32_t readied;
+    PyObject **loans; size_t lent, lending; /* What C borrows until its function returns. */
 } B;
 
 #define BLOCK(o) ((Block *)(o) - 1)
@@ -445,6 +446,12 @@ static uint32_t twin_of(PyObject *o) {
     return h;
 }
 static int done(PyObject *r) { if (!r) return -1; Py_DECREF(r); return 0; }
+/* Keeps `r`, which C borrows, until the C function that asked for it returns. */
+static PyObject *borrow(PyObject *r) {
+    if (!r) return NULL;
+    if (B.lent == B.lending) B.loans = realloc(B.loans, (B.lending = B.lending ? 2 * B.lending : 64) * sizeof(PyObject *));
+    return B.loans[B.lent++] = r;
+}
 static int truth(PyObject *r) { if (!r) return -1; int t = r == Py_True; Py_DECREF(r); return t; }
 
 /* Serves the C function that the machine asks for (`invoke.zig`). */
@@ -501,6 +508,7 @@ static void serve(void) {
     if (!px_asked(B.vm, &index, &call)) abort(); /* A question of the host, which the slice leaves out. */
     jmp_buf env, *outer = B.guard;
     volatile int depth = B.depth;
+    volatile size_t lent = B.lent;
     PyObject *volatile r = NULL;
     B.guard = &env; B.depth++;
     if (!setjmp(env)) r = run_asked(index, call);
@@ -510,6 +518,7 @@ static void serve(void) {
     if (r && B.error) { Py_DECREF(r); r = NULL; }
     if (r && (h = handle_of(r))) h = px_dup(B.vm, h);
     if (r) Py_DECREF(r);
+    while (B.lent > lent) Py_DECREF(B.loans[--B.lent]);
     if (!h && !B.error) PyErr_SetString(PyExc_SystemError, "a C function returned NULL without setting an exception");
     if (!h) { h = B.error; B.error = 0; PyErr_Clear(); px_answer(B.vm, h, 1); } else px_answer(B.vm, h, 0);
 }
@@ -537,7 +546,7 @@ uint64_t pc_name(uint32_t i, uint8_t *out, size_t room) {
     return n;
 }
 void pc_serve(uint64_t vm) { B.vm = vm; serve(); }
-void pc_close(uint64_t vm) { free(B.base); free(B.mirrors); free(B.functions); memset(&B, 0, sizeof B); }
+void pc_close(uint64_t vm) { free(B.base); free(B.mirrors); free(B.functions); free(B.loans); memset(&B, 0, sizeof B); }
 
 static void bind(PyTypeObject *t, uint32_t h, uint32_t *slot) {
     if (!h) return;
@@ -645,6 +654,17 @@ long long PyLong_AsLongLong(PyObject *o) {
     if (over) PyErr_SetString(PyExc_OverflowError, "Python int too large to convert to C long");
     return v;
 }
+unsigned long long PyLong_AsUnsignedLongLongMask(PyObject *o) {
+    charge(1);
+    PyObject *i = PyNumber_Index(o);
+    if (!i) return -1;
+    PyLongObject *l = (PyLongObject *)i;
+    size_t n = l->long_value.lv_tag >> _PyLong_NON_SIZE_BITS; int neg = (l->long_value.lv_tag & 3) == 2;
+    unsigned long long m = 0;
+    for (size_t k = n > 3 ? 3 : n; k--;) m = m << 30 | l->long_value.ob_digit[k];
+    Py_DECREF(i);
+    return neg ? -m : m;
+}
 long PyLong_AsLong(PyObject *o) { return PyLong_AsLongLong(o); }
 Py_ssize_t PyLong_AsSsize_t(PyObject *o) { return PyLong_AsLongLong(o); }
 int PyLong_AsInt(PyObject *o) {
@@ -731,9 +751,15 @@ int PyDict_Next(PyObject *d, Py_ssize_t *pos, PyObject **k, PyObject **v) {
     return 1;
 }
 PyObject *PyDict_GetItem(PyObject *d, PyObject *k) {
-    PyObject *s = help("dict_get", 2, d, k);
-    if (s) Py_DECREF(s); /* Borrowed: the dict holds the value, and its handle here is gone. */
-    return s;
+    PyObject *s = help("dict_get", 2, d, k), *none = mirror_of(helper("missing"));
+    Py_DECREF(none);
+    if (s == none) { Py_DECREF(s); return NULL; }
+    return borrow(s);
+}
+PyObject *PyDict_GetItemString(PyObject *d, const char *k) {
+    PyObject *s = PyUnicode_FromString(k), *r = s ? PyDict_GetItem(d, s) : NULL;
+    Py_XDECREF(s);
+    return r;
 }
 
 PyObject *PyObject_Call(PyObject *f, PyObject *args, PyObject *kw) {
@@ -764,6 +790,8 @@ int PyObject_IsTrue(PyObject *o) { return o == Py_True ? 1 : o == Py_False || o 
 PyObject *PyObject_GetItem(PyObject *o, PyObject *k) { return help("getitem", 2, o, k); }
 int PyObject_SetItem(PyObject *o, PyObject *k, PyObject *v) { return done(help("setitem", 3, o, k, v)); }
 PyObject *PyNumber_Add(PyObject *a, PyObject *b) { return help("add", 2, a, b); }
+PyObject *PyNumber_Multiply(PyObject *a, PyObject *b) { return help("mul", 2, a, b); }
+PyObject *PyNumber_Negative(PyObject *a) { return help("neg", 1, a); }
 int PyType_IsSubtype(PyTypeObject *a, PyTypeObject *b) {
     if (a == b) return 1;
     if (!handle_of((PyObject *)a) || !handle_of((PyObject *)b)) return 0;

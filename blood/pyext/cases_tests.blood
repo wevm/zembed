@@ -1,0 +1,26 @@
+// The first cases of tests/python/capi/cases, whose expected output CPython 3.15 printed.
+namespace pyext
+
+test "calls.py: every calling convention, PyArg_ParseTuple and Py_BuildValue" {
+    let source = "# Module functions with every calling convention, PyArg_ParseTuple and Py_BuildValue.\nimport _capi_test as t\n\nprint(t.version())\nprint(t.double_it(21), t.double_it(\"ab\"))\nprint(t.add(2, 3))\nprint(t.greet(\"Ann\"))\nprint(t.greet(\"Bo\", \"Hi\", times=2))\nprint(t.greet(name=\"Cy\", greeting=\"Hey\"))\nprint(t.sum_fast(), t.sum_fast(1, 2, 3))\nprint(t.kw_fast(1, 2, a=3, b=\"x\"))\nprint(t.build())\nprint(t.parse_all(3, 1.5, \"s\", b\"yy\", [1], True))\nprint(t.parse_all(4, 3, \"t\", b\"\", None))\nprint(t.ANSWER, t.NAME, t.version.__doc__)\nfor bad in [lambda: t.add(1), lambda: t.add(\"a\", 2), lambda: t.greet(), lambda: t.version(1)]:\n    try:\n        bad()\n    except TypeError as e:\n        print(\"TypeError:\", e)\n"
+    let expected = b"capi-test 1\n42 abab\n5\n['Hello, Ann! (1)']\n['Hi, Bo! (1)', 'Hi, Bo! (2)']\n['Hey, Cy! (1)']\n0 6\n(2, {'a': 3, 'b': 'x'})\n(-7, 7, 'hel', b'ab', 2.5, None, {'one': 1, 'pair': (2, 3)}, [123456789, None, 0.125])\n(6, 0.75, 's', b'yy', [1], 1)\n(8, 1.5, 't', b'', None, 0)\n42 capi Return the extension's version.\nTypeError: add() takes exactly 2 arguments (1 given)\nTypeError: 'str' object cannot be interpreted as an integer\nTypeError: greet() missing required argument 'name' (pos 1)\nTypeError: _capi_test.version() takes no arguments (1 given)\n"
+    assert provide { Shim } { printed(source) } == (expected.to_vec(), 0)
+}
+
+test "the start of errors.py: exceptions through C" {
+    let source = "# Raising exceptions in C and catching Python's exceptions in C.\nimport _capi_test as t\n\ntry:\n    t.raise_value(\"bad value\")\nexcept ValueError as e:\n    print(\"ValueError:\", e)\ntry:\n    t.raise_custom([1, 2])\nexcept t.Error as e:\n    print(type(e).__name__, type(e).__module__, isinstance(e, RuntimeError), e)\nprint(t.catch_call(lambda: 1 // 0))\nprint(t.catch_call(lambda: \"fine\"))\ntry:\n    t.catch_call(lambda: {}[\"missing\"])\nexcept KeyError as e:\n    print(\"KeyError passed through:\", e)\n\n\ndef boom(x):\n    raise LookupError(f\"boom {x}\")\n\n\ntry:\n    t.call_with(boom, 7)\nexcept LookupError as e:\n    print(\"LookupError:\", e)\nprint(t.call_with(lambda x: x * 3, \"ab\"))\ntry:\n    t.map_calls(lambda i: 10 // (3 - i), 5)\nexcept ZeroDivisionError as e:\n    print(\"ZeroDivisionError:\", e)\n\n# A traceback through C holds the Python frames alone, and an error names a C type by its\n"
+    let expected = b"ValueError: bad value\nError _capi_test True custom failure [1, 2]\n('caught', 'ZeroDivisionError', 'division by zero')\n('returned', 'fine')\nKeyError passed through: 'missing'\nLookupError: boom 7\nababab\nZeroDivisionError: division by zero\n"
+    assert provide { Shim } { printed(source) } == (expected.to_vec(), 0)
+}
+
+test "the start of memory.py: collections under C callbacks" {
+    let source = "# Callbacks that allocate enough to force collections, and objects C holds across them.\nimport gc\nimport _capi_test as t\n\n\ndef churn(i):\n    junk = [[j] * 50 for j in range(200)]\n    return (i, len(junk), str(i) * 3)\n\n\nout = t.map_calls(churn, 60)\nprint(len(out), out[0], out[59])\nt.hold({\"kept\": [1, 2, 3], \"name\": \"held\"})\nfor _ in range(30):\n    [bytes(1000) for _ in range(100)]\ngc.collect()\nprint(t.held())\nh = t.held()\nh[\"kept\"].append(4)\nprint(t.held())\nt.release()\nprint(t.held())\n"
+    let expected = b"60 (0, 200, '000') (59, 200, '595959')\n{'kept': [1, 2, 3], 'name': 'held'}\n{'kept': [1, 2, 3, 4], 'name': 'held'}\nNone\n"
+    assert provide { Shim } { printed(source) } == (expected.to_vec(), 0)
+}
+
+test "the start of values.py: values in both directions" {
+    let source = "# Ints, floats, strings, bytes, tuples, lists and dicts in both directions.\nimport _capi_test as t\n\nfor v in [True, False, 5, -12, 1 << 70, -(1 << 70), 2.5, \"plain\", \"h\\u00e9llo \\u4e16\\U0001f600\", b\"by\", (1, 2), (), {\"a\": 1, \"b\": 2}, None]:\n    print(t.describe(v))\nitems = [1]\nprint(t.describe(items), items)\nprint(t.make_containers())\nprint(t.big_numbers(1 << 70))\nprint(t.big_numbers(-5))\nprint(t.big_numbers(255))\n"
+    let expected = b"bool 1\nbool 0\nint 5\nint -12\nint overflow 1\nint overflow -1\nfloat 2.500\nstr 5 chars 5 bytes 'plain'\nstr 8 chars 14 bytes 'h\xc3\xa9llo \xe4\xb8\x96\xf0\x9f\x98\x80'\nbytes 2 'by'\ntuple 2 first 1\ntuple 0 first None\ndict 2 total 3\nother NoneType\nlist now 2 last Ellipsis [1, Ellipsis]\n{'t': (1, 2.5, 'x\xc3\xa9'), 'l': [b'ab', None, True], 'nested': {'k': [1, [2, [3]]]}, 'big': 1099511627776}\n(0, -1180591620717411303424, 1393796574908163946345982392040522594123776)\n(18446744073709551611, 5, 25)\n(255, -255, 65025)\n"
+    assert provide { Shim } { printed(source) } == (expected.to_vec(), 0)
+}

@@ -67,6 +67,8 @@ pub fn Vm.held(vm: Vm, h: u32) -> Value {
 
 pub fn Vm.let_go(mut vm: Vm, h: u32) {
     assert h != 0
+    // A handle released twice would name two values once it is taken again.
+    assert vm.extra_roots[h] != EMPTY
     vm.extra_roots[h] = EMPTY
     vm.ext.free.push(h)
 }

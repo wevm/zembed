@@ -11,7 +11,6 @@ void PyComplex_FromCComplex(void) { pc_unported("PyComplex_FromCComplex"); }
 void PyContextVar_Get(void) { pc_unported("PyContextVar_Get"); }
 void PyContextVar_New(void) { pc_unported("PyContextVar_New"); }
 void PyContextVar_Set(void) { pc_unported("PyContextVar_Set"); }
-void PyDict_GetItemString(void) { pc_unported("PyDict_GetItemString"); }
 void PyDict_SetDefaultRef(void) { pc_unported("PyDict_SetDefaultRef"); }
 void PyErr_GetExcInfo(void) { pc_unported("PyErr_GetExcInfo"); }
 void PyErr_GetHandledException(void) { pc_unported("PyErr_GetHandledException"); }
@@ -31,7 +30,6 @@ void PyImport_ImportModuleLevelObject(void) { pc_unported("PyImport_ImportModule
 void PyInterpreterState_Get(void) { pc_unported("PyInterpreterState_Get"); }
 void PyInterpreterState_Main(void) { pc_unported("PyInterpreterState_Main"); }
 void PyIter_Next(void) { pc_unported("PyIter_Next"); }
-void PyLong_AsUnsignedLongLongMask(void) { pc_unported("PyLong_AsUnsignedLongLongMask"); }
 void PyLong_AsUnsignedLongMask(void) { pc_unported("PyLong_AsUnsignedLongMask"); }
 void PyLong_FromUnicodeObject(void) { pc_unported("PyLong_FromUnicodeObject"); }
 void PyMapping_Check(void) { pc_unported("PyMapping_Check"); }
@@ -46,8 +44,6 @@ void PyNumber_Invert(void) { pc_unported("PyNumber_Invert"); }
 void PyNumber_Long(void) { pc_unported("PyNumber_Long"); }
 void PyNumber_Lshift(void) { pc_unported("PyNumber_Lshift"); }
 void PyNumber_MatrixMultiply(void) { pc_unported("PyNumber_MatrixMultiply"); }
-void PyNumber_Multiply(void) { pc_unported("PyNumber_Multiply"); }
-void PyNumber_Negative(void) { pc_unported("PyNumber_Negative"); }
 void PyNumber_Or(void) { pc_unported("PyNumber_Or"); }
 void PyNumber_Positive(void) { pc_unported("PyNumber_Positive"); }
 void PyNumber_Power(void) { pc_unported("PyNumber_Power"); }
