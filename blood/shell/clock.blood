@@ -1,0 +1,110 @@
+// Ports src/shell/clock.zig at 6818f0cd: calendar fields of a UTC time and `strftime` in the C
+// locale. The date follows Howard Hinnant's `civil_from_days`.
+namespace shell
+
+/// A UTC time by calendar fields. `weekday` counts from Sunday and `yday` from January 1.
+@derive(Copy)
+pub struct Civil { year: i64, month: u64, day: i64, hour: i64, minute: i64, second: i64, weekday: u64, yday: i64 }
+
+pub const DAY_NAMES: [[u8]; 7] = [b"Sunday", b"Monday", b"Tuesday", b"Wednesday", b"Thursday", b"Friday", b"Saturday"]
+pub const MONTH_NAMES: [[u8]; 12] = [
+    b"January", b"February", b"March", b"April", b"May", b"June", b"July", b"August", b"September", b"October",
+    b"November", b"December",
+]
+const MONTH_STARTS: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+
+/// The quotient rounded down.
+pub fn div_floor(a: i64, b: i64) -> i64 { (a - mod_floor(a, b)) / b }
+
+/// The remainder that has the sign of `b`, which is positive.
+pub fn mod_floor(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+pub fn is_leap(y: i64) -> bool { mod_floor(y, 4) == 0 && (mod_floor(y, 100) != 0 || mod_floor(y, 400) == 0) }
+
+/// The calendar fields of a time in seconds since the epoch.
+pub fn civil(epoch: i64) -> Civil {
+    let days = div_floor(epoch, 86400)
+    let secs = mod_floor(epoch, 86400)
+    let z = days + 719468
+    let era = div_floor(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    let late = month > 2 && is_leap(year)
+    Civil {
+        year, month: month.to_u64(), day, hour: secs / 3600, minute: secs / 60 % 60, second: secs % 60
+        weekday: mod_floor(days + 4, 7).to_u64(), yday: MONTH_STARTS[(month - 1).to_u64()] + day - 1 + if late { 1 } else { 0 }
+    }
+}
+
+/// Appends `fmt` with each conversion replaced by its field of `epoch`.
+pub fn strftime(mut out: Vec<u8>, fmt: [u8], epoch: i64) {
+    let t = civil(epoch)
+    let i: u64 = 0
+    while i < fmt.len() {
+        if fmt[i] != '%' || i + 1 == fmt.len() { out.push(fmt[i]); i += 1; continue }
+        let parts = composite(fmt[i + 1])
+        if parts.is_empty() { push_field(mut out, fmt[i + 1], t, epoch) }
+        i += 2
+        let k: u64 = 0
+        while k < parts.len() {
+            if parts[k] != '%' { out.push(parts[k]); k += 1; continue }
+            push_field(mut out, parts[k + 1], t, epoch)
+            k += 2
+        }
+    }
+}
+
+/// The conversions that a composite one stands for, or nothing.
+priv fn composite(c: u8) -> [u8] {
+    match c {
+        'F' => "%Y-%m-%d"
+        'T' | 'X' => "%H:%M:%S"
+        'D' | 'x' => "%m/%d/%y"
+        'R' => "%H:%M"
+        'r' => "%I:%M:%S %p"
+        'c' => "%a %b %e %H:%M:%S %Y"
+        _ => ""
+    }
+}
+
+priv fn push_field(mut out: Vec<u8>, c: u8, t: Civil, epoch: i64) {
+    let hour12 = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
+    match c {
+        'Y' => out.push_i64(t.year)
+        'C' => push_padded(mut out, div_floor(t.year, 100), 2, '0')
+        'y' => push_padded(mut out, mod_floor(t.year, 100), 2, '0')
+        'm' => push_padded(mut out, t.month.to_i64(), 2, '0')
+        'd' => push_padded(mut out, t.day, 2, '0')
+        'e' => push_padded(mut out, t.day, 2, ' ')
+        'H' => push_padded(mut out, t.hour, 2, '0')
+        'k' => push_padded(mut out, t.hour, 2, ' ')
+        'I' => push_padded(mut out, hour12, 2, '0')
+        'l' => push_padded(mut out, hour12, 2, ' ')
+        'M' => push_padded(mut out, t.minute, 2, '0')
+        'S' => push_padded(mut out, t.second, 2, '0')
+        'j' => push_padded(mut out, t.yday + 1, 3, '0')
+        'u' => out.push_u64(if t.weekday == 0 { 7 } else { t.weekday })
+        'w' => out.push_u64(t.weekday)
+        'a' => out.push_bytes(DAY_NAMES[t.weekday][..3])
+        'A' => out.push_bytes(DAY_NAMES[t.weekday])
+        'b' | 'h' => out.push_bytes(MONTH_NAMES[t.month - 1][..3])
+        'B' => out.push_bytes(MONTH_NAMES[t.month - 1])
+        'p' => out.push_bytes(if t.hour < 12 { "AM" } else { "PM" })
+        'P' => out.push_bytes(if t.hour < 12 { "am" } else { "pm" })
+        'Z' => out.push_bytes("UTC")
+        'z' => out.push_bytes("+0000")
+        's' => out.push_i64(epoch)
+        'n' => out.push('\n')
+        't' => out.push('\t')
+        '%' => out.push('%')
+        _ => { out.push('%'); out.push(c) }
+    }
+}

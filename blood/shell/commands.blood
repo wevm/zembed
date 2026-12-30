@@ -1,0 +1,332 @@
+// The names of the shell's commands, and what each one runs, where Zig holds tables of function
+// pointers (src/shell/builtins.zig and src/shell/utils/root.zig at 6818f0cd).
+//
+// A builtin has the signature
+// `fn (mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8>`, where `None` means that
+// it started frames or ended the command itself. A runner is an outside command that starts another
+// one, and returns the same. A tool returns its exit status. A stream reads one text and writes
+// another, and sees nothing of the shell.
+namespace shell
+
+/// A name in a table sorted by bytes.
+@derive(Copy)
+struct Command<T> { name: [u8], run: T }
+
+/// A command the shell runs in itself.
+@derive(Copy, Eq)
+pub enum Builtin {
+    Colon, No, Echo, Printf, Exit, Shift, Eval, Cd, Pwd, Unset, Set, Shopt, Read, Type, Command, Let, Trap, Alias,
+    Unalias, Exec, Times, Wait, Jobs, Disown, Kill, Caller, Suspend, Logout, Return, Loop, Source, Declare, Test,
+    Builtin, Mapfile, Foreground, Getopts, Umask, Hash, CompleteEnable, CompleteCompgen, Complete, CompleteCompopt,
+    DirstackDirs, DirstackPushd, DirstackPopd, Help, History, HistoryFc, Ulimit, Bind,
+}
+
+/// A command of /usr/bin that runs in one step or parks between steps.
+@derive(Copy, Eq)
+pub enum Tool {
+    Grep, Sed, TimeoutSleep, CoreutilsYes, CoreutilsTee, CoreutilsCat, CoreutilsComm, CoreutilsCmp, Diff, Awk, Jq,
+    Git, Rg, Sort, Seq, Cut, Paste, Tr, Uniq, Wc, Nl, HeadtailHead, HeadtailTail, Sums, SumsMd5, Fd, MetaMkdir,
+    Mkfifo, KillTool, PwdTool, EchoTool, TestTool, Ps, Date, Rm, RmRmdir, MetaTouch, CopyCp, CopyMv, Ls, MetaChmod,
+    MetaStat, MetaDu, SystemWhich, MetaRealpath, MetaReadlink, MetaLn, MetaMktemp, SystemUname, SystemId,
+    SystemWhoami, SystemHostname, SystemTty, SystemChown,
+}
+
+/// A command of /usr/bin that starts another command.
+@derive(Copy, Eq)
+pub enum Runner {
+    Find, Xargs, Timeout, RunnersEnv, RunnersNohup, RunnersNice,
+}
+
+/// A module of commands that only read and write text.
+@derive(Copy, Eq)
+pub enum Group {
+    Basic, Binary, Lines, Scalars,
+}
+
+const BUILTINS: [Command<Builtin>; 61] = [
+    Command { name: b".", run: .Source }, Command { name: b":", run: .Colon }, Command { name: b"[", run: .Test },
+    Command { name: b"alias", run: .Alias }, Command { name: b"bg", run: .Foreground },
+    Command { name: b"bind", run: .Bind }, Command { name: b"break", run: .Loop },
+    Command { name: b"builtin", run: .Builtin }, Command { name: b"caller", run: .Caller },
+    Command { name: b"cd", run: .Cd }, Command { name: b"command", run: .Command },
+    Command { name: b"compgen", run: .CompleteCompgen }, Command { name: b"complete", run: .Complete },
+    Command { name: b"compopt", run: .CompleteCompopt }, Command { name: b"continue", run: .Loop },
+    Command { name: b"declare", run: .Declare }, Command { name: b"dirs", run: .DirstackDirs },
+    Command { name: b"disown", run: .Disown }, Command { name: b"echo", run: .Echo },
+    Command { name: b"enable", run: .CompleteEnable }, Command { name: b"eval", run: .Eval },
+    Command { name: b"exec", run: .Exec }, Command { name: b"exit", run: .Exit },
+    Command { name: b"export", run: .Declare }, Command { name: b"false", run: .No },
+    Command { name: b"fc", run: .HistoryFc }, Command { name: b"fg", run: .Foreground },
+    Command { name: b"getopts", run: .Getopts }, Command { name: b"hash", run: .Hash },
+    Command { name: b"help", run: .Help }, Command { name: b"history", run: .History },
+    Command { name: b"jobs", run: .Jobs }, Command { name: b"kill", run: .Kill },
+    Command { name: b"let", run: .Let }, Command { name: b"local", run: .Declare },
+    Command { name: b"logout", run: .Logout }, Command { name: b"mapfile", run: .Mapfile },
+    Command { name: b"popd", run: .DirstackPopd }, Command { name: b"printf", run: .Printf },
+    Command { name: b"pushd", run: .DirstackPushd }, Command { name: b"pwd", run: .Pwd },
+    Command { name: b"read", run: .Read }, Command { name: b"readarray", run: .Mapfile },
+    Command { name: b"readonly", run: .Declare }, Command { name: b"return", run: .Return },
+    Command { name: b"set", run: .Set }, Command { name: b"shift", run: .Shift },
+    Command { name: b"shopt", run: .Shopt }, Command { name: b"source", run: .Source },
+    Command { name: b"suspend", run: .Suspend }, Command { name: b"test", run: .Test },
+    Command { name: b"times", run: .Times }, Command { name: b"trap", run: .Trap },
+    Command { name: b"true", run: .Colon }, Command { name: b"type", run: .Type },
+    Command { name: b"typeset", run: .Declare }, Command { name: b"ulimit", run: .Ulimit },
+    Command { name: b"umask", run: .Umask }, Command { name: b"unalias", run: .Unalias },
+    Command { name: b"unset", run: .Unset }, Command { name: b"wait", run: .Wait },
+]
+
+const TOOLS: [Command<Tool>; 69] = [
+    Command { name: b"[", run: .TestTool }, Command { name: b"awk", run: .Awk },
+    Command { name: b"b2sum", run: .Sums }, Command { name: b"cat", run: .CoreutilsCat },
+    Command { name: b"chmod", run: .MetaChmod }, Command { name: b"chown", run: .SystemChown },
+    Command { name: b"cmp", run: .CoreutilsCmp }, Command { name: b"comm", run: .CoreutilsComm },
+    Command { name: b"cp", run: .CopyCp }, Command { name: b"cut", run: .Cut },
+    Command { name: b"date", run: .Date }, Command { name: b"diff", run: .Diff },
+    Command { name: b"du", run: .MetaDu }, Command { name: b"echo", run: .EchoTool },
+    Command { name: b"egrep", run: .Grep }, Command { name: b"fd", run: .Fd },
+    Command { name: b"fdfind", run: .Fd }, Command { name: b"fgrep", run: .Grep },
+    Command { name: b"gawk", run: .Awk }, Command { name: b"git", run: .Git },
+    Command { name: b"grep", run: .Grep }, Command { name: b"head", run: .HeadtailHead },
+    Command { name: b"hostname", run: .SystemHostname }, Command { name: b"id", run: .SystemId },
+    Command { name: b"jq", run: .Jq }, Command { name: b"kill", run: .KillTool },
+    Command { name: b"ln", run: .MetaLn }, Command { name: b"ls", run: .Ls }, Command { name: b"mawk", run: .Awk },
+    Command { name: b"md5", run: .SumsMd5 }, Command { name: b"md5sum", run: .Sums },
+    Command { name: b"mkdir", run: .MetaMkdir }, Command { name: b"mkfifo", run: .Mkfifo },
+    Command { name: b"mktemp", run: .MetaMktemp }, Command { name: b"mv", run: .CopyMv },
+    Command { name: b"nawk", run: .Awk }, Command { name: b"nl", run: .Nl },
+    Command { name: b"paste", run: .Paste }, Command { name: b"ps", run: .Ps },
+    Command { name: b"pwd", run: .PwdTool }, Command { name: b"readlink", run: .MetaReadlink },
+    Command { name: b"realpath", run: .MetaRealpath }, Command { name: b"rg", run: .Rg },
+    Command { name: b"rm", run: .Rm }, Command { name: b"rmdir", run: .RmRmdir },
+    Command { name: b"sed", run: .Sed }, Command { name: b"seq", run: .Seq },
+    Command { name: b"sha1sum", run: .Sums }, Command { name: b"sha224sum", run: .Sums },
+    Command { name: b"sha256sum", run: .Sums }, Command { name: b"sha384sum", run: .Sums },
+    Command { name: b"sha512sum", run: .Sums }, Command { name: b"shasum", run: .Sums },
+    Command { name: b"sleep", run: .TimeoutSleep }, Command { name: b"sort", run: .Sort },
+    Command { name: b"stat", run: .MetaStat }, Command { name: b"sync", run: .SystemChown },
+    Command { name: b"tail", run: .HeadtailTail }, Command { name: b"tee", run: .CoreutilsTee },
+    Command { name: b"test", run: .TestTool }, Command { name: b"touch", run: .MetaTouch },
+    Command { name: b"tr", run: .Tr }, Command { name: b"tty", run: .SystemTty },
+    Command { name: b"uname", run: .SystemUname }, Command { name: b"uniq", run: .Uniq },
+    Command { name: b"wc", run: .Wc }, Command { name: b"which", run: .SystemWhich },
+    Command { name: b"whoami", run: .SystemWhoami }, Command { name: b"yes", run: .CoreutilsYes },
+]
+
+const RUNNERS: [Command<Runner>; 7] = [
+    Command { name: b"env", run: .RunnersEnv }, Command { name: b"find", run: .Find },
+    Command { name: b"nice", run: .RunnersNice }, Command { name: b"nohup", run: .RunnersNohup },
+    Command { name: b"stdbuf", run: .RunnersNice }, Command { name: b"timeout", run: .Timeout },
+    Command { name: b"xargs", run: .Xargs },
+]
+
+const STREAMS: [Command<Group>; 40] = [
+    Command { name: b"b2sum", run: .Binary }, Command { name: b"base32", run: .Binary },
+    Command { name: b"base64", run: .Binary }, Command { name: b"basename", run: .Scalars },
+    Command { name: b"cat", run: .Basic }, Command { name: b"cksum", run: .Binary },
+    Command { name: b"column", run: .Lines }, Command { name: b"dd", run: .Binary },
+    Command { name: b"dirname", run: .Scalars }, Command { name: b"echo", run: .Basic },
+    Command { name: b"env", run: .Basic }, Command { name: b"expand", run: .Lines },
+    Command { name: b"expr", run: .Scalars }, Command { name: b"factor", run: .Scalars },
+    Command { name: b"false", run: .Basic }, Command { name: b"fmt", run: .Lines },
+    Command { name: b"fold", run: .Lines }, Command { name: b"gunzip", run: .Binary },
+    Command { name: b"gzip", run: .Binary }, Command { name: b"hexdump", run: .Binary },
+    Command { name: b"md5sum", run: .Binary }, Command { name: b"numfmt", run: .Scalars },
+    Command { name: b"od", run: .Binary }, Command { name: b"printenv", run: .Basic },
+    Command { name: b"printf", run: .Basic }, Command { name: b"rev", run: .Lines },
+    Command { name: b"sha1sum", run: .Binary }, Command { name: b"sha224sum", run: .Binary },
+    Command { name: b"sha256sum", run: .Binary }, Command { name: b"sha384sum", run: .Binary },
+    Command { name: b"sha512sum", run: .Binary }, Command { name: b"shasum", run: .Binary },
+    Command { name: b"sleep", run: .Basic }, Command { name: b"sort", run: .Lines },
+    Command { name: b"strings", run: .Binary }, Command { name: b"tac", run: .Lines },
+    Command { name: b"true", run: .Basic }, Command { name: b"unexpand", run: .Lines },
+    Command { name: b"xxd", run: .Binary }, Command { name: b"zcat", run: .Binary },
+]
+
+/// The entry of `name` in a sorted table.
+priv fn look_up<T: std.Copy>(table: [Command<T>], name: [u8]) -> Option<T> {
+    let low: u64 = 0
+    let high = table.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if table[mid].name == name { return .Some(table[mid].run) }
+        if less(table[mid].name, name) { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+pub fn find_builtin(name: [u8]) -> Option<Builtin> { look_up(BUILTINS, name) }
+pub fn find_tool(name: [u8]) -> Option<Tool> { look_up(TOOLS, name) }
+pub fn find_runner(name: [u8]) -> Option<Runner> { look_up(RUNNERS, name) }
+pub fn find_stream(name: [u8]) -> Option<Group> { look_up(STREAMS, name) }
+pub fn is_builtin(name: [u8]) -> bool { find_builtin(name) is .Some(_) }
+
+/// The builtins whose assignment operands expand as assignments do.
+pub fn is_declaration(name: [u8]) -> bool {
+    name.len() >= 5 && name.len() <= 8 && among(name, ["declare", "typeset", "local", "export", "readonly"])
+}
+
+/// The builtins that POSIX calls special. An error in one ends a POSIX shell.
+pub fn is_special(name: [u8]) -> bool {
+    among(name, [
+        "break", ":", ".", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift", "times", "trap"
+        "unset", "source"
+    ])
+}
+
+/// Whether the shell has a command of this name in its system directories.
+pub fn is_provided(name: [u8]) -> bool {
+    find_runner(name) is .Some(_) || find_tool(name) is .Some(_) || find_stream(name) is .Some(_) || is_shell(name)
+}
+
+pub fn is_shell(name: [u8]) -> bool {
+    let base = base_name(name)
+    base == b"bash" || base == b"sh"
+}
+
+/// Every command of the system directories, in order.
+pub fn provided_names() -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = [b"bash".to_vec(), b"sh".to_vec()]
+    for c in RUNNERS { all.push(c.name.to_vec()) }
+    for c in TOOLS { all.push(c.name.to_vec()) }
+    for c in STREAMS { all.push(c.name.to_vec()) }
+    sort_bytes(mut all)
+    let out: Vec<Vec<u8>> = []
+    for name in all { if out.is_empty() || out[out.len() - 1][..] != name[..] { out.push(name.clone()) } }
+    out
+}
+
+/// Runs a builtin. `None` means that it started frames or ended the command.
+pub fn Shell.run_builtin(mut sh: Shell, id: Builtin, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    match id {
+        .Colon => .Some(0)
+        .No => .Some(1)
+        .Echo => sh.builtin_echo(tree, argv)?
+        .Printf => sh.builtin_printf(tree, argv)?
+        .Exit => sh.builtin_exit(tree, argv)?
+        .Shift => sh.builtin_shift(tree, argv)?
+        .Eval => sh.builtin_eval(tree, argv)?
+        .Cd => sh.builtin_cd(tree, argv)?
+        .Pwd => sh.builtin_pwd(tree, argv)?
+        .Unset => sh.builtin_unset(tree, argv)?
+        .Set => sh.builtin_set(tree, argv)?
+        .Shopt => sh.builtin_shopt(tree, argv)?
+        .Read => sh.builtin_read(tree, argv)?
+        .Type => sh.builtin_type(tree, argv)?
+        .Command => sh.builtin_command(tree, argv)?
+        .Let => sh.builtin_let(tree, argv)?
+        .Trap => sh.builtin_trap(tree, argv)?
+        .Alias => sh.builtin_alias(tree, argv)?
+        .Unalias => sh.builtin_unalias(tree, argv)?
+        .Exec => sh.builtin_exec(tree, argv)?
+        .Times => sh.builtin_times(tree, argv)?
+        .Wait => sh.builtin_wait(tree, argv)?
+        .Jobs => sh.builtin_jobs(tree, argv)?
+        .Disown => sh.builtin_disown(tree, argv)?
+        .Kill => sh.builtin_kill(tree, argv)?
+        .Caller => sh.builtin_caller(tree, argv)?
+        .Suspend => sh.builtin_suspend(tree, argv)?
+        .Logout => sh.builtin_logout(tree, argv)?
+        .Return => sh.builtin_return(tree, argv)?
+        .Loop => sh.builtin_loop(tree, argv)?
+        .Source => sh.builtin_source(tree, argv)?
+        .Declare => sh.builtin_declare(tree, argv)?
+        .Test => sh.builtin_test(tree, argv)?
+        .Builtin => sh.builtin_builtin(tree, argv)?
+        .Mapfile => sh.builtin_mapfile(tree, argv)?
+        .Foreground => sh.builtin_foreground(tree, argv)?
+        .Getopts => cmd.getopts.run(mut sh, tree, argv)?
+        .Umask => cmd.umask.run(mut sh, tree, argv)?
+        .Hash => cmd.hash.run(mut sh, tree, argv)?
+        .CompleteEnable => cmd.complete.enable(mut sh, tree, argv)?
+        .CompleteCompgen => cmd.complete.compgen(mut sh, tree, argv)?
+        .Complete => cmd.complete.run(mut sh, tree, argv)?
+        .CompleteCompopt => cmd.complete.compopt(mut sh, tree, argv)?
+        .DirstackDirs => cmd.dirstack.dirs(mut sh, tree, argv)?
+        .DirstackPushd => cmd.dirstack.pushd(mut sh, tree, argv)?
+        .DirstackPopd => cmd.dirstack.popd(mut sh, tree, argv)?
+        .Help => cmd.help.run(mut sh, tree, argv)?
+        .History => cmd.history.run(mut sh, tree, argv)?
+        .HistoryFc => cmd.history.fc(mut sh, tree, argv)?
+        .Ulimit => cmd.ulimit.run(mut sh, tree, argv)?
+        .Bind => cmd.bind.run(mut sh, tree, argv)?
+    }
+}
+
+/// Runs a tool and returns its exit status.
+pub fn Shell.run_tool(mut sh: Shell, id: Tool, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    match id {
+        .Grep => cmd.grep.run(mut sh, argv)?
+        .Sed => cmd.sed.run(mut sh, argv)?
+        .TimeoutSleep => cmd.timeout.sleep(mut sh, argv)?
+        .CoreutilsYes => cmd.coreutils.yes(mut sh, argv)?
+        .CoreutilsTee => cmd.coreutils.tee(mut sh, argv)?
+        .CoreutilsCat => cmd.coreutils.cat(mut sh, argv)?
+        .CoreutilsComm => cmd.coreutils.comm(mut sh, argv)?
+        .CoreutilsCmp => cmd.coreutils.cmp(mut sh, argv)?
+        .Diff => cmd.diff.run(mut sh, argv)?
+        .Awk => cmd.awk.run(mut sh, argv)?
+        .Jq => cmd.jq.run(mut sh, argv)?
+        .Git => cmd.git.run(mut sh, argv)?
+        .Rg => cmd.rg.run(mut sh, argv)?
+        .Sort => cmd.sort.run(mut sh, argv)?
+        .Seq => cmd.seq.run(mut sh, argv)?
+        .Cut => cmd.cut.run(mut sh, argv)?
+        .Paste => cmd.paste.run(mut sh, argv)?
+        .Tr => cmd.tr.run(mut sh, argv)?
+        .Uniq => cmd.uniq.run(mut sh, argv)?
+        .Wc => cmd.wc.run(mut sh, argv)?
+        .Nl => cmd.nl.run(mut sh, argv)?
+        .HeadtailHead => cmd.headtail.head(mut sh, argv)?
+        .HeadtailTail => cmd.headtail.tail(mut sh, argv)?
+        .Sums => cmd.sums.run(mut sh, argv)?
+        .SumsMd5 => cmd.sums.md5(mut sh, argv)?
+        .Fd => cmd.fd.run(mut sh, argv)?
+        .MetaMkdir => cmd.meta.mkdir(mut sh, argv)?
+        .Mkfifo => sh.mkfifo(argv)?
+        .KillTool => sh.kill_tool(argv)?
+        .PwdTool => sh.pwd_tool(argv)?
+        .EchoTool => sh.echo_tool(argv)?
+        .TestTool => sh.test_tool(argv)?
+        .Ps => sh.ps(argv)?
+        .Date => cmd.date.run(mut sh, argv)?
+        .Rm => cmd.rm.run(mut sh, argv)?
+        .RmRmdir => cmd.rm.rmdir(mut sh, argv)?
+        .MetaTouch => cmd.meta.touch(mut sh, argv)?
+        .CopyCp => cmd.copy.cp(mut sh, argv)?
+        .CopyMv => cmd.copy.mv(mut sh, argv)?
+        .Ls => cmd.ls.run(mut sh, argv)?
+        .MetaChmod => cmd.meta.chmod(mut sh, argv)?
+        .MetaStat => cmd.meta.stat(mut sh, argv)?
+        .MetaDu => cmd.meta.du(mut sh, argv)?
+        .SystemWhich => cmd.system.which(mut sh, argv)?
+        .MetaRealpath => cmd.meta.realpath(mut sh, argv)?
+        .MetaReadlink => cmd.meta.readlink(mut sh, argv)?
+        .MetaLn => cmd.meta.ln(mut sh, argv)?
+        .MetaMktemp => cmd.meta.mktemp(mut sh, argv)?
+        .SystemUname => cmd.system.uname(mut sh, argv)?
+        .SystemId => cmd.system.id(mut sh, argv)?
+        .SystemWhoami => cmd.system.whoami(mut sh, argv)?
+        .SystemHostname => cmd.system.hostname(mut sh, argv)?
+        .SystemTty => cmd.system.tty(mut sh, argv)?
+        .SystemChown => cmd.system.chown(mut sh, argv)?
+    }
+}
+
+/// Runs a command that starts another one.
+pub fn Shell.run_runner(mut sh: Shell, id: Runner, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    match id {
+        .Find => cmd.find.run(mut sh, argv)?
+        .Xargs => cmd.xargs.run(mut sh, argv)?
+        .Timeout => cmd.timeout.run(mut sh, argv)?
+        .RunnersEnv => cmd.runners.env(mut sh, argv)?
+        .RunnersNohup => cmd.runners.nohup(mut sh, argv)?
+        .RunnersNice => cmd.runners.nice(mut sh, argv)?
+    }
+}
+
+/// What a stub does until its command is ported.
+pub fn not_ported(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    sh.print(2, [argv[0][..], ": not ported\n"])?
+    125
+}

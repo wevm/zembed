@@ -1,0 +1,6 @@
+// A stub of src/shell/history.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.history
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn fc(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }

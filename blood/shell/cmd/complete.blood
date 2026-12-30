@@ -1,0 +1,10 @@
+// A stub of src/shell/complete.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.complete
+
+pub fn enable(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn compgen(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+
+pub fn compopt(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }

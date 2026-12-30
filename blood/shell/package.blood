@@ -1,0 +1,8 @@
+/// The shell: bash's language and the utilities scripts call, over the volume of `files`. Pure: a
+/// command that only the host can run leaves the shell as a request in its mailbox.
+Package {
+    name: "shell"
+    caps: []
+    deps: [Dep { name: "files" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

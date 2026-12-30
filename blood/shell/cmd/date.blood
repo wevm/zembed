@@ -1,0 +1,4 @@
+// A stub of src/shell/date.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.date
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }

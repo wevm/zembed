@@ -1,0 +1,7 @@
+/// Runs the shell's modules on recorded inputs, for comparison with the same probe over Zig.
+Package {
+    name: "shell_probe"
+    entry: "shell_probe.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "files" }, Dep { name: "shell" }]
+}

@@ -1,0 +1,496 @@
+// Ports `stepExec` to `openPath` of src/shell/interp.zig at 6818f0cd: a command collects its
+// substitutions, runs each in a capture, expands its words, redirects, and then runs.
+namespace shell
+
+/// What the DEBUG trap decided about the next command.
+@derive(Copy, Eq)
+pub enum Verdict { Run, Skip, Return }
+
+/// Takes one step of command `x`. `subs` are the texts of the substitutions that ran.
+fn Shell.step_exec(mut sh: Shell, x: u64, mut tree: syntax.Tree, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    let cmd = tree.commands[sh.execs[x].cmd]
+    match sh.execs[x].phase {
+        0 => {
+            sh.endless = false
+            let list: Vec<syntax.Text> = []
+            collect_redirects(tree, cmd, mut list)
+            sh.execs[x].redirect_subs = list.len()
+            collect(tree, cmd, mut list)
+            sh.execs[x].pending = list
+            sh.execs[x].phase = 1
+            let debugged = sh.debug_trap(tree, sh.execs[x].cmd)?
+            sh.execs[x].debugged = debugged
+        }
+        1 => sh.prepare(x, mut tree, cmd, mut subs)?
+        3 => {
+            if sh.p.interrupt != 0 {
+                let sig = sh.p.interrupt
+                sh.p.interrupt = 0
+                return sh.finish(128 + sig)
+            }
+            if sh.command_blocks(x, tree, cmd) { return }
+            sh.execs[x].phase = 4
+            sh.begin(x, mut tree, cmd, mut subs)?
+        }
+        5 => {
+            let parked = std.mem.take(mut sh.execs[x].parked)
+            sh.go_on(x, tree, parked)?
+        }
+        _ => sh.resume(x, tree, cmd, mut subs)?
+    }
+}
+
+/// Runs the next substitution, or expands and redirects the command once all ran.
+priv fn Shell.prepare(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    if sh.execs[x].debugged {
+        sh.execs[x].debugged = false
+        match sh.debug_verdict() {
+            .Run => {}
+            .Skip => return sh.finish(0)
+            .Return => return
+        }
+    }
+    let simple = cmd.kind is .Simple(_)
+    if !simple && !sh.execs[x].redirected && sh.execs[x].next_sub == sh.execs[x].redirect_subs {
+        sh.execs[x].redirected = true
+        sh.line = sh.command_line(cmd.line)
+        for k in 0u32..cmd.redirects.n { sh.redirect(x, tree, subs, tree.redirect(cmd.redirects, k))? }
+    }
+    let next = sh.execs[x].next_sub
+    if next < sh.execs[x].pending.len() {
+        let span = sh.execs[x].pending[next]
+        sh.execs[x].next_sub = next + 1
+        return match tree.view_text(span)[0] {
+            '>' => sh.start_out_sub(x, tree, span, mut subs)?
+            '<' => sh.start_in_sub(x, tree, span, mut subs)?
+            _ => sh.start_capture(x, tree, cmd, span)?
+        }
+    }
+    sh.execs[x].phase = 2
+    sh.line = sh.command_line(cmd.line)
+    if sh.execs[x].single && !sh.in_err { sh.err_line = sh.line }
+    if simple { sh.expand_simple(x, mut tree, cmd, subs)? }
+    if !sh.execs[x].redirected {
+        for k in 0u32..cmd.redirects.n {
+            let done = try sh.redirect(x, tree, subs, tree.redirect(cmd.redirects, k))
+            if done is .Err(e) {
+                if e is .Fatal && sh.runs_program(sh.execs[x].called) { return sh.finish(127) }
+                fail e
+            }
+        }
+    }
+    sh.execs[x].phase = 3
+    if sh.command_blocks(x, tree, cmd) { return }
+    sh.execs[x].phase = 4
+    sh.begin(x, mut tree, cmd, mut subs)?
+}
+
+/// Goes on with a tool that waited, or answers what the host said.
+priv fn Shell.go_on(mut sh: Shell, x: u64, tree: syntax.Tree, move parked: Option<Resume>) needs { files.Host } fails { Error } {
+    let .Some(r) = parked else { return sh.finish(0) }
+    if r.host is .Some(_) { return sh.host_answer(x, tree, r)? }
+    let argv = r.argv.clone()
+    let tool = r.tool
+    sh.resuming = .Some(r)
+    let ran = try sh.run_tool(tool, argv)
+    sh.resuming = .None
+    match ran {
+        .Ok(status) => {
+            if sh.park(x) { return }
+            let left = sh.check_tool_write(argv[0], status)?
+            sh.finish(left)
+        }
+        .Err(e) => { sh.parking = .None; fail e }
+    }
+}
+
+/// Keeps what a tool left in `parking` until its next step.
+fn Shell.park(mut sh: Shell, x: u64) -> bool {
+    if sh.parking is .None { return false }
+    sh.execs[x].parked = std.mem.take(mut sh.parking)
+    sh.execs[x].phase = 5
+    true
+}
+
+/// The work a tool left when it waited, or `None` on its first call.
+pub fn Shell.unpark(mut sh: Shell) -> Option<Resume> { std.mem.take(mut sh.resuming) }
+
+priv fn collect_word(tree: syntax.Tree, w: syntax.Word, mut list: Vec<syntax.Text>) {
+    scan_subs(tree.raw(w), w.raw.at, false, mut list)
+}
+
+priv fn collect_text(tree: syntax.Tree, t: syntax.Text, mut list: Vec<syntax.Text>) {
+    scan_subs(tree.view_text(t), t.at, true, mut list)
+}
+
+priv fn collect_redirects(tree: syntax.Tree, cmd: syntax.Command, mut list: Vec<syntax.Text>) {
+    for k in 0u32..cmd.redirects.n {
+        let r = tree.redirect(cmd.redirects, k)
+        collect_word(tree, r.target, mut list)
+        if r.heredoc is .Some(d) && !tree.docs[d].quoted { collect_text(tree, tree.docs[d].body, mut list) }
+    }
+}
+
+priv fn collect(tree: syntax.Tree, cmd: syntax.Command, mut list: Vec<syntax.Text>) {
+    match cmd.kind {
+        .Simple(words) => { for k in 0u32..words.n { collect_word(tree, tree.word(words, k), mut list) } }
+        .For(at) => {
+            if tree.fors[at].words is .Some(words) {
+                for k in 0u32..words.n { collect_word(tree, tree.word(words, k), mut list) }
+            }
+        }
+        .Case(at) => {
+            let c = tree.cases[at]
+            collect_word(tree, c.word, mut list)
+            for i in 0u32..c.items.n {
+                let patterns = tree.item(c.items, i).patterns
+                for k in 0u32..patterns.n { collect_word(tree, tree.word(patterns, k), mut list) }
+            }
+        }
+        .Cond(tokens) => {
+            for k in 0u32..tokens.n {
+                let t = tree.cond_token(tokens, k)
+                if !t.op { collect_word(tree, t.word, mut list) }
+            }
+        }
+        .Arith(text) => collect_text(tree, text, mut list)
+        .ArithFor(at) => {
+            let f = tree.arith_fors[at]
+            collect_text(tree, f.init, mut list)
+            collect_text(tree, f.cond, mut list)
+            collect_text(tree, f.step, mut list)
+        }
+        _ => {}
+    }
+}
+
+/// Whether the substitution at `at` of the tree stands in double quotes of its word.
+priv fn tick_quoted(tree: syntax.Tree, cmd: syntax.Command, at: u32) -> bool {
+    let words = match cmd.kind {
+        .Simple(w) => w
+        .For(i) => tree.fors[i].words ?? syntax.List {}
+        _ => return false
+    }
+    for k in 0u32..words.n {
+        let t = tree.word(words, k).raw
+        if at >= t.at && at < t.at + t.n { return quoted_at(tree.view_text(t), at - t.at) }
+    }
+    false
+}
+
+/// The path of a descriptor.
+priv fn fd_path(fd: u32) -> Vec<u8> { concat(["/dev/fd/", number(fd.to_i64())]) }
+
+/// Gives `>(..)` a descriptor whose text the commands read when the command ends.
+priv fn Shell.start_out_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    let raw = tree.view_text(span)
+    let fd = sh.env.high_fd()
+    let out = sh.new_out(Out {})
+    sh.execs[x].outsubs.push(OutSub { text: raw[2..raw.len() - 1].to_vec(), out })
+    sh.set_fd(x, fd, .Out(out))?
+    subs.push(Sub { at: span.at, src: raw.to_vec(), text: fd_path(fd) })
+}
+
+/// Starts the commands of `<(..)` and gives their output a descriptor.
+priv fn Shell.start_in_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    let raw = tree.view_text(span)
+    let fd = sh.env.high_fd()
+    let pipe = sh.spawn_reader(raw[2..raw.len() - 1])?
+    sh.set_fd(x, fd, .In(sh.k.pipes[pipe].in))?
+    subs.push(Sub { at: span.at, src: raw.to_vec(), text: fd_path(fd) })
+}
+
+fn Shell.spawn_out_sub(mut sh: Shell, move o: OutSub) needs { files.Host } {
+    let data = std.mem.take(mut sh.k.outs[o.out].data)
+    sh.drop_out(o.out)
+    sh.spawn_text(o.text, data) ?? ()
+}
+
+/// Checks a substitution of a here-document, which the parser read as text.
+priv fn Shell.check_doc_sub(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { files.Host } fails { Error } {
+    let doc: Option<syntax.Text> = .None
+    for k in 0u32..cmd.redirects.n {
+        if tree.redirect(cmd.redirects, k).heredoc is .Some(d) {
+            let b = tree.docs[d].body
+            if span.at >= b.at && span.at + span.n <= b.at + b.n { doc = .Some(b); break }
+        }
+    }
+    let .Some(body) = doc else { return }
+    let raw = tree.view_text(span)
+    let copy = syntax.Tree.new()
+    let src = copy.add_text(raw[2..raw.len() - 1])
+    let parser = syntax.Parser.new(src)
+    parser.nested = true
+    parser.extglob = sh.env.options.extglob
+    let none: Table<Vec<u8>> = Table.new()
+    let bad = false
+    for _ in 0u32..src.n + 2 {
+        match try parser.next(mut copy, none) {
+            .Ok(.None) => return
+            .Ok(_) => {}
+            .Err(.Syntax) => { bad = true; break }
+            .Err(e) => fail e
+        }
+    }
+    if !bad { return }
+    let text = tree.view_text(body)
+    let from = (span.at + 2 - body.at).to_u64()
+    let line = number((sh.command_line(cmd.line) + 1 + count_lines(text[..from])).to_i64())
+    let token: Vec<u8> = if parser.failure.eof { b")".to_vec() } else { parser.failure.token.clone() }
+    let name = sh.env.arg0.clone()
+    sh.print(2, [
+        name[..], ": command substitution: line ", line[..], ": syntax error near unexpected token `", token[..], "'\n", name[..]
+        ": command substitution: line ", line[..], ": `", text[from..find_or_end(text, from, '\n')], "'\n"
+    ])?
+    fail .Discard
+}
+
+/// Runs a command substitution in a subshell whose output a capture keeps.
+priv fn Shell.start_capture(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { files.Host } fails { Error } {
+    let raw = tree.view_text(span)
+    if raw[0] == '$' && raw[1] == '{' { return sh.start_funsub(x, span.at, raw)? }
+    if raw[0] == '$' { sh.check_doc_sub(tree, cmd, span)? }
+    let ticks = raw[0] == '`'
+    let text: Vec<u8> = if ticks { backtick(raw[1..raw.len() - 1], tick_quoted(tree, cmd, span.at)) } else { [] }
+    let out = sh.new_out(Out {})
+    let monitor = sh.env.options.monitor
+    let saved = sh.enter_subshell()
+    sh.captures.push(Capture { out, at: span.at, src: raw.to_vec(), requester: x.to_u32(), saved: .Some(saved) })
+    sh.push(.Capture, sh.captures.len() - 1)?
+    sh.env.set_fd(1, .Out(out))
+    if monitor { sh.env.tty_ignored = true }
+    if !sh.env.options.inherit_errexit && !sh.env.options.posix { sh.env.options.errexit = false }
+    sh.push_program(if ticks { text[..] } else { raw[2..raw.len() - 1] }, .Sub)?
+}
+
+/// Runs `${ ..; }` or `${| ..; }` in this shell, with locals of its own.
+priv fn Shell.start_funsub(mut sh: Shell, x: u64, at: u32, raw: [u8]) needs { files.Host } fails { Error } {
+    let reply = raw[2] == '|'
+    let out = sh.new_out(Out {})
+    let fd1 = sh.env.fd(1)
+    sh.captures.push(Capture { out, at, src: raw.to_vec(), requester: x.to_u32(), funsub: true, reply, fd1 })
+    sh.push(.Capture, sh.captures.len() - 1)?
+    sh.env.vars.enter()
+    if reply { let _ = sh.env.vars.local("REPLY") } else { sh.env.set_fd(1, .Out(out)) }
+    sh.push_program(raw[if reply { 3 } else { 2 }..raw.len() - 1], .Sub)?
+}
+
+/// Ends a capture and returns what it wrote.
+fn Shell.end_capture(mut sh: Shell, mut c: Capture) -> Vec<u8> {
+    let text = std.mem.take(mut sh.k.outs[c.out].data)
+    sh.drop_out(c.out)
+    if std.mem.take(mut c.saved) is .Some(env) {
+        sh.restore(env)
+        sh.child_ended()
+        return text
+    }
+    if c.reply { text = sh.scalar_or("REPLY", "") }
+    sh.env.vars.leave()
+    if !c.reply { sh.env.set_fd(1, c.fd1) }
+    text
+}
+
+/// Gives the text of a capture to the command that waits for it.
+fn Shell.deliver(mut sh: Shell, move c: Capture, move text: Vec<u8>) needs { files.Host } {
+    if has_byte(text, 0) {
+        sh.report(["warning: command substitution: ignored null byte in input"])
+        text.retain(|b| b != 0)
+    }
+    if c.requester.to_u64() >= sh.execs.len() { return }
+    sh.execs[c.requester].subs.push(Sub { at: c.at, src: c.src, text })
+}
+
+/// Points descriptor `fd` at `open` until command `x` ends.
+priv fn Shell.set_fd(mut sh: Shell, x: u64, fd: u32, open: Open) needs { files.Host } fails { Error } {
+    if fd >= MAX_FD {
+        if open is .Closed { return }
+        sh.report([number(fd.to_i64()), ": Bad file descriptor"])
+        fail .Redirect
+    }
+    sh.execs[x].saved.push(SavedFd { fd, open: sh.env.fd(fd) })
+    sh.env.set_fd(fd, open)
+}
+
+/// An input that lives as long as the redirections of command `x`.
+priv fn Shell.own_in(mut sh: Shell, x: u64, move data: Vec<u8>) -> u32 {
+    let i = sh.new_in(In { data })
+    sh.execs[x].owned.push(.In(i))
+    i
+}
+
+priv fn Shell.own_out(mut sh: Shell, x: u64, move o: Out) -> u32 {
+    let id = sh.new_out(o)
+    sh.execs[x].owned.push(.Out(id))
+    id
+}
+
+/// The one word a redirection's target expands to.
+priv fn Shell.redirect_target(mut sh: Shell, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) -> Vec<u8> needs { files.Host } fails { Error } {
+    let list: Vec<Vec<u8>> = []
+    sh.push_fields(tree.raw(r.target), r.target.raw.at, subs, false, mut list)?
+    if list.len() != 1 {
+        sh.report([tree.raw(r.target), ": ambiguous redirect"])
+        fail .Redirect
+    }
+    std.mem.take(mut list[0])
+}
+
+/// Applies redirection `r` of command `x`.
+priv fn Shell.redirect(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { files.Host } fails { Error } {
+    let reads = r.op is .Read | .DupIn | .Heredoc | .Herestring | .ReadWrite
+    let fd = r.fd ?? if reads { 0 } else { 1 }
+    if r.fd_var is .Some(var) {
+        let name = tree.view_text(var)
+        if (r.op is .DupOut | .DupIn) && tree.raw(r.target) == b"-" {
+            fd = parse_u32(sh.scalar_or(name, "")) ?? MAX_FD
+        } else {
+            fd = 10
+            while fd + 1 < MAX_FD && !(sh.env.fd(fd) is .Closed) { fd += 1 }
+            sh.set_var(name, number(fd.to_i64()), SetOptions {})?
+        }
+        sh.execs[x].keep_fds = true
+    }
+    match r.op {
+        .Heredoc => {
+            let doc = tree.docs[r.heredoc ?? 0]
+            let body = tree.view_text(doc.body)
+            let text = if doc.quoted { body.to_vec() } else { sh.expand_text(body, doc.body.at, subs, .Heredoc, false)? }
+            let i = sh.own_in(x, text)
+            sh.set_fd(x, fd, .In(i))?
+        }
+        .Herestring => {
+            let text = sh.expand_text(tree.raw(r.target), r.target.raw.at, subs, .Text, false)?
+            text.push('\n')
+            let i = sh.own_in(x, text)
+            sh.set_fd(x, fd, .In(i))?
+        }
+        .DupIn | .DupOut => sh.duplicate_fd(x, fd, tree, subs, r)?
+        _ => {
+            let path = sh.redirect_target(tree, subs, r)?
+            sh.open_path(x, fd, r.op, path)?
+        }
+    }
+}
+
+/// `N>&M`, `N>&-` and `N>&M-`.
+priv fn Shell.duplicate_fd(mut sh: Shell, x: u64, fd: u32, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { files.Host } fails { Error } {
+    let word = sh.redirect_target(tree, subs, r)?
+    if word[..] == b"-" { return sh.set_fd(x, fd, .Closed)? }
+    let moves = word.len() > 1 && word[word.len() - 1] == '-'
+    let digits: [u8] = if moves { word[..word.len() - 1] } else { word[..] }
+    let from = match parse_u32(digits) {
+        .Some(n) => n
+        .None => if all_digits(digits) { MAX_FD } else {
+            if r.op is .DupOut && r.fd_var is .None && (r.fd ?? 1) == 1 { return sh.open_path(x, 1, .Both, word)? }
+            sh.report([tree.raw(r.target), ": ambiguous redirect"])
+            fail .Redirect
+        }
+    }
+    if from >= MAX_FD || sh.env.fd(from) is .Closed {
+        sh.report([digits, ": Bad file descriptor"])
+        fail .Redirect
+    }
+    let was_closed = sh.env.fd(fd) is .Closed
+    sh.set_fd(x, fd, sh.env.fd(from))?
+    if !moves || from == fd { return }
+    let kind = tree.commands[sh.execs[x].cmd].kind
+    let forks = kind is .Subshell(_) || kind is .Simple(_) && sh.runs_program(sh.execs[x].called)
+    // bash does not open a moved descriptor again after a command without a process of its own.
+    if was_closed && !forks { sh.env.set_fd(from, .Closed) } else { sh.set_fd(x, from, .Closed)? }
+}
+
+/// The error of an open that the volume denied, which for a missing file is that it is missing.
+priv fn Shell.open_error(mut sh: Shell, path: [u8], e: Error, writing: bool) -> Error needs { files.Host } {
+    if e != Error.File(.Denied) { return e }
+    if !writing { return if sh.exists(path) { e } else { .File(.NotFound) } }
+    let full = sh.resolve(path)
+    let .Some(slash) = last_index_of(full, '/') else { return e }
+    if slash == 0 || sh.is_dir(full[..slash]) { e } else { .File(.NotFound) }
+}
+
+/// Whether the process has as many open files as `ulimit -n` lets it.
+priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
+    let lowest: u32 = 0
+    while lowest < MAX_FD && !(sh.env.fd(lowest) is .Closed) { lowest += 1 }
+    if lowest.to_u64() < sh.env.open_files { return false }
+    sh.report([path, ": Too many open files"])
+    true
+}
+
+priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
+    if op is .Read && sh.is_dir(path) {
+        let i = sh.own_in(x, [])
+        sh.k.ins[i].directory = true
+        return sh.set_fd(x, fd, .In(i))?
+    }
+    let data = match try sh.read_path(path) {
+        .Ok(data) => data
+        .Err(e) => if op is .ReadWrite && e == Error.File(.NotFound) { [] } else {
+            sh.report([path, ": ", io_message(sh.open_error(path, e, false))])
+            fail .Redirect
+        }
+    }
+    let i = sh.own_in(x, data)
+    if op is .Read { return sh.set_fd(x, fd, .In(i))? }
+    let _ = try sh.file_op(.Append, path, "")
+    let o = sh.own_out(x, Out { kind: .File, path: path.to_vec() })
+    sh.set_fd(x, fd, .Both { in: i, out: o })?
+}
+
+/// Opens `path` as descriptor `fd` of command `x`.
+fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
+    if sh.env.options.restricted && !(op is .Read) {
+        sh.report([path, ": restricted: cannot redirect output"])
+        fail .Redirect
+    }
+    if sh.fds_full(path) { fail .Redirect }
+    let both = op is .Both | .BothAppend
+    if dev_fd(path) is .Some(from) {
+        if from >= MAX_FD || sh.env.fd(from) is .Closed {
+            sh.report([path, ": No such file or directory"])
+            fail .Redirect
+        }
+        let open = sh.env.fd(from)
+        sh.set_fd(x, fd, open)?
+        if both { sh.set_fd(x, 2, sh.env.fd(from))? }
+        return
+    }
+    let full = path == b"/dev/full"
+    if full || path == b"/dev/null" || path == b"/dev/tty" {
+        let open: Open = if op is .Read { .In(sh.own_in(x, [])) } else {
+            .Out(sh.own_out(x, Out { kind: if full { .Full } else { .Discard } }))
+        }
+        sh.set_fd(x, fd, open)?
+        if both { sh.set_fd(x, 2, open)? }
+        return
+    }
+    if path.is_empty() {
+        sh.report([": No such file or directory"])
+        fail .Redirect
+    }
+    if sh.fifo(path) is .Some(pipe) {
+        let i = sh.k.pipes[pipe].in
+        let o = sh.k.pipes[pipe].out
+        if op is .Read { return sh.set_fd(x, fd, .In(i))? }
+        sh.k.pipes[pipe].opens += 1
+        return sh.set_fd(x, fd, if op is .ReadWrite { .Both { in: i, out: o } } else { .Out(o) })?
+    }
+    if op is .Read | .ReadWrite { return sh.open_read(x, fd, op, path)? }
+    if sh.is_dir(path) {
+        sh.report([path, ": Is a directory"])
+        fail .Redirect
+    }
+    let append = op is .Append | .BothAppend
+    if (op is .Write | .Both) && sh.env.options.noclobber && sh.exists(path) {
+        sh.report([path, ": cannot overwrite existing file"])
+        fail .Redirect
+    }
+    let opened = try sh.file_op(if append { .Append } else { .Put }, path, "")
+    if opened is .Err(e) {
+        sh.report([path, ": ", io_message(sh.open_error(path, e, true))])
+        fail .Redirect
+    }
+    let o = sh.own_out(x, Out { kind: .File, path: sh.resolve(path), offset: if append { .None } else { .Some(0) } })
+    sh.set_fd(x, fd, .Out(o))?
+    if both { sh.set_fd(x, 2, .Out(o))? }
+}

@@ -1,0 +1,307 @@
+// Ports `begin` to `stepCase` of src/shell/interp.zig at 6818f0cd: the compound commands.
+namespace shell
+
+/// Starts command `x` once its words and redirections are ready.
+fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    match cmd.kind {
+        .Simple(words) => sh.simple(x, tree, words, subs)?
+        .Group(body) => sh.push_list(body)?
+        .Subshell(body) => {
+            let loops = sh.loops
+            let saved = sh.enter_subshell()
+            sh.subshells.push(Subshell { saved, loops: .Some(loops) })
+            sh.push(.Subshell, sh.subshells.len() - 1)?
+            sh.loops = 0
+            sh.push_list(body)?
+        }
+        .Function(at) => sh.define_function(tree, tree.functions[at])?
+        .Cond(tokens) => {
+            let status = sh.condition(tree, subs, tokens)?
+            sh.status = status
+            sh.pop()
+        }
+        .Arith(text) => {
+            let expr = sh.arith_words(tree, text, subs)?
+            if sh.env.options.xtrace { sh.trace([b"((".to_vec(), expr.clone(), b"))".to_vec()])? }
+            sh.arith_label = b"((".to_vec()
+            let value = match try sh.arith(expr) {
+                .Ok(v) => v
+                .Err(.Discard) | .Err(.Expansion) => 0
+                .Err(e) => fail e
+            }
+            sh.status = if value == 0 { 1 } else { 0 }
+            sh.pop()
+        }
+        .Loop(_) | .For(_) | .ArithFor(_) => {
+            sh.loops += 1
+            sh.resume(x, tree, cmd, mut subs)?
+        }
+        .If(_) | .Case(_) => sh.resume(x, tree, cmd, mut subs)?
+    }
+}
+
+/// Goes on with a compound command after a list of it ended.
+fn Shell.resume(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+    match cmd.kind {
+        .If(at) => sh.step_if(x, tree, tree.ifs[at])?
+        .Loop(at) => sh.step_loop(x, tree.loops[at])?
+        .For(at) => sh.step_for(x, tree, tree.fors[at], subs)?
+        .ArithFor(at) => sh.step_arith_for(x, tree, cmd, tree.arith_fors[at], subs)?
+        .Case(at) => sh.step_case(x, tree, tree.cases[at], subs)?
+        _ => {
+            let exits = sh.execs[x].exit_after
+            sh.pop()
+            if exits { sh.unwind = .Some(Unwind { kind: .Exit }) }
+        }
+    }
+}
+
+priv fn Shell.step_if(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.If) needs { files.Host } fails { Error } {
+    let index = sh.execs[x].index
+    match sh.execs[x].step {
+        0 => {
+            sh.execs[x].step = 1
+            sh.cond += 1
+            sh.push_list(tree.clause(c.clauses, index).cond)?
+        }
+        1 => {
+            sh.cond -= 1
+            if sh.status == 0 {
+                sh.execs[x].step = 2
+                return sh.push_list(tree.clause(c.clauses, index).body)?
+            }
+            sh.execs[x].index = index + 1
+            sh.execs[x].step = 0
+            if index + 1 < c.clauses.n { return }
+            if c.otherwise is .Some(body) {
+                sh.execs[x].step = 2
+                return sh.push_list(body)?
+            }
+            sh.status = 0
+            sh.pop()
+        }
+        _ => sh.pop()
+    }
+}
+
+/// `index` holds the status of the last body.
+priv fn Shell.step_loop(mut sh: Shell, x: u64, c: syntax.Loop) needs { files.Host } fails { Error } {
+    match sh.execs[x].step {
+        0 => {
+            sh.execs[x].step = 1
+            sh.cond += 1
+            sh.push_list(c.cond)?
+        }
+        1 => {
+            sh.cond -= 1
+            if (sh.status == 0) == c.until {
+                sh.status = sh.execs[x].index.to_u8()
+                return sh.pop()
+            }
+            sh.execs[x].step = 2
+            sh.push_list(c.body)?
+        }
+        _ => {
+            sh.execs[x].index = sh.status.to_u32()
+            sh.execs[x].step = 0
+        }
+    }
+}
+
+priv fn Shell.step_for(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For, subs: [Sub]) needs { files.Host } fails { Error } {
+    let name = tree.view_text(f.name)
+    if sh.execs[x].step == 0 {
+        sh.execs[x].step = 1
+        if !is_name(name) {
+            sh.report(["`", name, "': not a valid identifier"])
+            let exits = sh.env.options.posix && !sh.env.options.interactive
+            sh.status = if exits { 2 } else { 1 }
+            if exits { sh.unwind = .Some(Unwind { kind: .Exit }) }
+            return sh.pop()
+        }
+        let items = if f.words is .Some(words) { sh.fields(tree, subs, words, false)? } else { sh.env.positional.clone() }
+        if items.is_empty() { sh.status = 0 }
+        sh.execs[x].items = items
+        if f.select { return }
+    }
+    if sh.execs[x].step == 2 {
+        sh.execs[x].step = 1
+        if !(sh.debug_verdict() is .Run) { return }
+        return sh.push_list(f.body)?
+    }
+    if f.select { return sh.step_select(x, tree, f)? }
+    let k = sh.execs[x].index.to_u64()
+    if k >= sh.execs[x].items.len() { return sh.pop() }
+    let item = std.mem.take(mut sh.execs[x].items[k])
+    sh.execs[x].index += 1
+    let direct = sh.env.vars.find(name) is .Some(i) && sh.env.vars.at(i).attrs.nameref
+    match try sh.set_var(name, item, SetOptions { direct }) {
+        .Ok(_) => {}
+        .Err(.Readonly) => {
+            sh.status = 1
+            return sh.pop()
+        }
+        .Err(e) => fail e
+    }
+    if sh.debug_for(tree, sh.execs[x].cmd, f)? {
+        sh.execs[x].step = 2
+        return
+    }
+    sh.push_list(f.body)?
+}
+
+/// An expression with its substitutions and quotes done.
+priv fn Shell.arith_words(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> Vec<u8> needs { files.Host } fails { Error } {
+    let raw = tree.view_text(text)
+    if plain_arith(raw) { raw.to_vec() } else { sh.expand_text(raw, text.at, subs, .Arith, false)? }
+}
+
+priv fn Shell.arith_part(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> i64 needs { files.Host } fails { Error } {
+    let expr = sh.arith_words(tree, text, subs)?
+    sh.arith_label = b"((".to_vec()
+    sh.arith(expr)?
+}
+
+priv fn blank(tree: syntax.Tree, t: syntax.Text) -> bool { trim(tree.view_text(t), " \t\n").is_empty() }
+
+/// `step` is 0 before the first expression, 5 to run it, 1 before the condition, 6 to run it, 2
+/// after the body, and 7 to run the last expression. The DEBUG trap runs between them.
+priv fn Shell.step_arith_for(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, c: syntax.ArithFor, subs: [Sub]) needs { files.Host } fails { Error } {
+    sh.line = sh.command_line(cmd.line)
+    match sh.execs[x].step {
+        0 => {
+            sh.execs[x].step = 5
+            sh.status = 0
+            let _ = sh.debug_arith(tree, cmd, c.init)?
+        }
+        5 => {
+            sh.execs[x].step = 1
+            if !blank(tree, c.init) { let _ = sh.arith_part(tree, c.init, subs)? }
+        }
+        1 => {
+            sh.execs[x].step = 6
+            let _ = sh.debug_arith(tree, cmd, c.cond)?
+        }
+        6 => {
+            if !blank(tree, c.cond) && sh.arith_part(tree, c.cond, subs)? == 0 { return sh.pop() }
+            sh.execs[x].step = 2
+            sh.push_list(c.body)?
+        }
+        7 => {
+            sh.execs[x].step = 1
+            let status = sh.status
+            if !blank(tree, c.step) { let _ = sh.arith_part(tree, c.step, subs)? }
+            sh.status = status
+        }
+        _ => {
+            sh.execs[x].step = 7
+            let _ = sh.debug_arith(tree, cmd, c.step)?
+        }
+    }
+}
+
+/// `items[0]` is the word, and `index` the clause to try or to run next.
+priv fn Shell.step_case(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.Case, subs: [Sub]) needs { files.Host } fails { Error } {
+    if sh.execs[x].step == 0 {
+        let subject = sh.expand_text(tree.raw(c.word), c.word.raw.at, subs, .Text, false)?
+        sh.execs[x].items = [subject]
+        sh.execs[x].step = 1
+        sh.status = 0
+    }
+    if sh.execs[x].step == 2 {
+        let item = tree.item(c.items, sh.execs[x].index)
+        sh.execs[x].index += 1
+        match item.next {
+            .Stop => return sh.pop()
+            .Fall => {
+                if sh.execs[x].index >= c.items.n { return sh.pop() }
+                return sh.push_list(tree.item(c.items, sh.execs[x].index).body)?
+            }
+            .Retest => sh.execs[x].step = 1
+        }
+    }
+    let nocase = sh.env.options.nocasematch
+    for i in sh.execs[x].index..c.items.n {
+        let item = tree.item(c.items, i)
+        for k in 0u32..item.patterns.n {
+            let w = tree.word(item.patterns, k)
+            let f = sh.expand_flagged(tree.raw(w), w.raw.at, subs, .Pattern, false)?
+            let subject = sh.execs[x].items[0][..]
+            let hit = match glob.simple(f.bytes, f.flags, subject, nocase) {
+                .Some(hit) => hit
+                .None => glob.matches(glob.compile(f.bytes, f.flags, sh.glob_mode())?, subject, nocase)
+            }
+            if !hit { continue }
+            sh.execs[x].index = i
+            sh.execs[x].step = 2
+            return sh.push_list(item.body)?
+        }
+    }
+    sh.pop()
+}
+
+/// `name() ..`: keeps the body as a source of its own.
+priv fn Shell.define_function(mut sh: Shell, tree: syntax.Tree, f: syntax.Function) needs { files.Host } fails { Error } {
+    let name = tree.view_text(f.name)
+    let posix = sh.env.options.posix
+    let interactive = sh.env.options.interactive
+    if has_any(name, "$'\"\\`") {
+        sh.report(["`", name, "': not a valid identifier"])
+        let exits = posix && !interactive
+        sh.status = if exits { 2 } else { 1 }
+        if exits { sh.unwind = .Some(Unwind { kind: .Exit }) }
+        return sh.pop()
+    }
+    if posix && is_special(name) {
+        sh.report(["`", name, "': is a special builtin"])
+        sh.status = 2
+        sh.unwind = .Some(Unwind { kind: if interactive { .Discard } else { .Exit } })
+        return sh.pop()
+    }
+    if sh.env.functions.find(name) is .Some(i) && sh.env.functions.value(i).readonly {
+        sh.report([name, ": readonly function"])
+        sh.status = 1
+        return sh.pop()
+    }
+    // The bodies of here-documents follow the source of the function.
+    let source = tree.view_text(f.source).to_vec()
+    let redirects = tree.commands[f.body].redirects
+    for k in 0u32..redirects.n {
+        if tree.redirect(redirects, k).heredoc is .Some(d) {
+            source.push('\n')
+            source.push_bytes(tree.view_text(tree.docs[d].body))
+            source.push_bytes(tree.view_text(tree.docs[d].delimiter))
+        }
+    }
+    sh.define(name, source)?
+    sh.status = 0
+    sh.pop()
+}
+
+/// Defines function `name` by its body `source`.
+pub fn Shell.define(mut sh: Shell, name: [u8], source: [u8]) needs { files.Host } fails { Error } {
+    let old = Function { tree: 0, body: 0, line: 0, source: syntax.Text {}, file: syntax.Text {} }
+    if sh.env.functions.find(name) is .Some(i) {
+        old = sh.env.functions.value(i)
+        // The function that runs has its tree out of the kernel, and may define itself again.
+        if !sh.k.trees[old.tree].is_empty() && sh.k.trees[old.tree][0].view_text(old.source) == source { return }
+    }
+    let tree = syntax.Tree.new()
+    let src = tree.add_text(source)
+    let parser = syntax.Parser.new(src)
+    parser.extglob = sh.env.options.extglob
+    parser.lex.line = sh.line
+    let none: Table<Vec<u8>> = Table.new()
+    let cmds: syntax.List<syntax.Command> = match try parser.next(mut tree, none) {
+        .Ok(.Some(list)) => list
+        _ => fail .Syntax
+    }
+    if cmds.is_empty() || tree.command(cmds, 0).kind is .Simple(_) { fail .Syntax }
+    let file = tree.add_text(sh.current_file())
+    let body = tree.command(cmds, 0)
+    let line = body.line
+    sh.k.trees.push([tree])
+    let id = sh.k.trees.len().to_u32() - 1
+    let f = Function { tree: id, body: cmds.at, line, source: src, file, repeats: repeats(body), single: is_single(body), exported: old.exported, trace: old.trace }
+    let _ = sh.env.functions.put(name, f)
+}

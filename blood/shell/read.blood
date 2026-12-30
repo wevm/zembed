@@ -1,0 +1,379 @@
+// Ports `read` and `mapfile` of src/shell/builtins.zig at 6818f0cd.
+namespace shell
+
+struct ReadOptions {
+    raw: bool = false
+    array: Option<Vec<u8>> = Option.None
+    delim: u8 = 10
+    count: Option<u32> = Option.None
+    /// `-N`: neither the delimiter nor `IFS` ends or splits the text.
+    exact: bool = false
+    fd: u32 = 0
+    poll: bool = false
+    /// The index of the first name.
+    at: u64 = 1
+    /// The status after a message about an option.
+    status: u8 = 0
+}
+
+/// Whether a timeout of `read` is zero, or `None` if it is no timeout.
+priv fn zero_timeout(text: [u8]) -> Option<bool> {
+    let signed = !text.is_empty() && (text[0] == '-' || text[0] == '+')
+    let zero = true
+    let point = false
+    for c in text[if signed { 1 } else { 0 }..] {
+        if c == '.' && !point { point = true; continue }
+        if !is_digit(c) { return .None }
+        if c != '0' { zero = false }
+    }
+    if signed && text[0] == '-' && !zero { .None } else { .Some(zero) }
+}
+
+/// Reports an option's value and returns the status of `read` after it.
+priv fn Shell.bad_value(mut sh: Shell, name: [u8], value: [u8], what: [u8]) -> u8 needs { files.Host } {
+    sh.fault(name, [value, ": ", what])
+    1
+}
+
+/// Sets option `c` of `read`, and returns 0 or the status after a message.
+priv fn Shell.read_option(mut sh: Shell, mut o: ReadOptions, c: u8, value: [u8]) -> u8 needs { files.Host } {
+    match c {
+        'r' => o.raw = true
+        's' => {}
+        'e' => {}
+        'p' => {}
+        'a' => o.array = .Some(value.to_vec())
+        'd' => o.delim = if value.is_empty() { 0 } else { value[0] }
+        'n' | 'N' => {
+            let .Some(n) = parse_u32(value) else { return sh.bad_value("read", value, "invalid number") }
+            o.count = .Some(n)
+            o.exact = c == 'N'
+        }
+        't' => {
+            let .Some(zero) = zero_timeout(value) else { return sh.bad_value("read", value, "invalid timeout specification") }
+            o.poll = zero
+        }
+        'u' => {
+            let .Some(fd) = parse_u32(value) else { return sh.bad_value("read", value, "invalid file descriptor specification") }
+            if fd >= MAX_FD || sh.env.fd(fd) is .Closed {
+                return sh.bad_value("read", number(fd.to_i64()), "invalid file descriptor: Bad file descriptor")
+            }
+            o.fd = fd
+        }
+        _ => {
+            sh.fault("read", ["-", [c][..], ": invalid option"])
+            return 2
+        }
+    }
+    0
+}
+
+priv fn Shell.record_options(mut sh: Shell, argv: [Vec<u8>]) -> ReadOptions needs { files.Host } {
+    let o = ReadOptions {}
+    while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
+        let arg = argv[o.at][..]
+        o.at += 1
+        if arg == b"--" { return o }
+        let k: u64 = 1
+        while k < arg.len() {
+            let c = arg[k]
+            k += 1
+            let value: [u8] = ""
+            if has_byte("adnNptu", c) {
+                if k < arg.len() { value = arg[k..] } else if o.at < argv.len() {
+                    value = argv[o.at][..]
+                    o.at += 1
+                } else {
+                    sh.fault("read", ["-", [c][..], ": option requires an argument"])
+                    o.status = 2
+                    return o
+                }
+                k = arg.len()
+            }
+            o.status = sh.read_option(mut o, c, value)
+            if o.status != 0 { return o }
+        }
+    }
+    o
+}
+
+/// The text `read` took. `lit` marks the bytes a backslash kept from splitting.
+struct Record { bytes: Vec<u8> = [], lit: Vec<bool> = [], complete: bool = false }
+
+/// The length of the character at `at`, or 1 if its bytes are not whole.
+priv fn record_char(data: [u8], at: u64) -> u64 {
+    let n = sequence_len(data[at]).to_u64()
+    if n < 2 || at + n > data.len() { return 1 }
+    for i in 1..n { if data[at + i] & 0xc0 != 0x80 { return 1 } }
+    n
+}
+
+/// Takes characters of input `i` up to the delimiter or the count.
+priv fn Shell.take_record(mut sh: Shell, i: u32, o: ReadOptions) -> Record {
+    let r = Record {}
+    let chars: u32 = 0
+    let pos = sh.k.ins[i].pos
+    let data = sh.in_data(i)
+    let whole = false
+    while pos < data.len() {
+        if o.count is .Some(n) && chars >= n { whole = true; break }
+        let c = data[pos]
+        if c == o.delim && !o.exact { pos += 1; whole = true; break }
+        if c == 0 { pos += 1; continue }
+        let escaped = c == '\\' && !o.raw
+        if escaped {
+            pos += 1
+            if pos >= data.len() { break }
+            if data[pos] == '\n' { pos += 1; continue }
+        }
+        let n = record_char(data, pos)
+        r.bytes.push_bytes(data[pos..pos + n])
+        for _ in 0..n { r.lit.push(escaped) }
+        pos += n
+        chars += 1
+    }
+    let ended = pos >= data.len()
+    if !whole && ended && o.count is .Some(n) { whole = chars >= n && n > 0 }
+    r.complete = whole
+    sh.k.ins[i].pos = pos
+    r
+}
+
+priv fn is_ifs_white(ifs: [u8], c: u8) -> bool { (c == ' ' || c == '\t' || c == '\n') && has_byte(ifs, c) }
+
+/// The fields of `read`, at most `max`, of which the last keeps the rest of the line.
+priv fn split_read(ifs: [u8], r: Record, max: u64) -> Vec<Vec<u8>> {
+    let s = r.bytes[..]
+    let fields: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < s.len() && !r.lit[i] && is_ifs_white(ifs, s[i]) { i += 1 }
+    while i < s.len() {
+        if fields.len() + 1 == max {
+            fields.push(last_field(ifs, r, i))
+            return fields
+        }
+        let from = i
+        while i < s.len() && (r.lit[i] || !has_byte(ifs, s[i])) { i += 1 }
+        fields.push(s[from..i].to_vec())
+        let hard = false
+        while i < s.len() && !r.lit[i] && has_byte(ifs, s[i]) {
+            if !is_ifs_white(ifs, s[i]) {
+                if hard { break }
+                hard = true
+            }
+            i += 1
+        }
+    }
+    fields
+}
+
+/// The last field: the rest without the blanks after it. One separator after a single word goes too.
+priv fn last_field(ifs: [u8], r: Record, from: u64) -> Vec<u8> {
+    let s = r.bytes[..]
+    let i = from
+    while i < s.len() && (r.lit[i] || !has_byte(ifs, s[i])) { i += 1 }
+    let word_end = i
+    while i < s.len() && !r.lit[i] && is_ifs_white(ifs, s[i]) { i += 1 }
+    if i < s.len() && !r.lit[i] && has_byte(ifs, s[i]) { i += 1 }
+    while i < s.len() && !r.lit[i] && is_ifs_white(ifs, s[i]) { i += 1 }
+    if i == s.len() { return s[from..word_end].to_vec() }
+    let end = s.len()
+    while end > from + 1 && is_ifs_white(ifs, s[end - 1]) { end -= 1 }
+    // Bash leaves its own escape byte for a lone escaped blank.
+    if end == from + 1 && r.lit[from] && is_ifs_white(ifs, s[from]) { return [1] }
+    s[from..end].to_vec()
+}
+
+priv fn Shell.valid_read_name(mut sh: Shell, name: [u8]) -> bool needs { files.Host } {
+    if is_name(name) { return true }
+    sh.fault("read", ["`", name, "': not a valid identifier"])
+    false
+}
+
+pub fn Shell.builtin_read(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    let o = sh.record_options(argv)
+    if o.status != 0 { return .Some(o.status) }
+    let names = argv[o.at..]
+    if !names.is_empty() && !sh.valid_read_name(names[0]) { return .Some(1) }
+    let i: u32 = match sh.env.fd(o.fd) {
+        .In(i) => i
+        .Both { in: i, out: _ } => i
+        _ => return .Some(sh.bad_value("read", number(o.fd.to_i64()), "invalid file descriptor: Bad file descriptor"))
+    }
+    if o.poll { return .Some(0) }
+    if sh.k.ins[i].directory { return .Some(sh.bad_value("read", number(o.fd.to_i64()), "read error: Is a directory")) }
+    let r = sh.take_record(i, o)
+    let status: u8 = if r.complete { 0 } else { 1 }
+    if !r.complete && r.bytes.is_empty() && o.array is .None && !names.is_empty() {
+        for n in names {
+            if !sh.valid_read_name(n) { return .Some(1) }
+            sh.set_var(n, [], SetOptions {})?
+        }
+        return .Some(1)
+    }
+    if names.is_empty() && o.array is .None {
+        sh.set_var("REPLY", r.bytes, SetOptions {})?
+        return .Some(status)
+    }
+    let ifs = if o.exact { [] } else { sh.ifs().to_vec() }
+    if o.array is .Some(name) {
+        let fields = split_read(ifs, r, std.u64.MAX)
+        let at = sh.env.vars.ensure(sh.target(name))
+        sh.env.vars.map.entries[at].value.clear_array()
+        for k in 0..fields.len() { sh.env.vars.map.entries[at].value.set_index(k.to_i64(), fields[k]) }
+        return .Some(status)
+    }
+    let fields = split_read(ifs, r, names.len())
+    for k in 0..names.len() {
+        if !sh.valid_read_name(names[k]) { return .Some(1) }
+        sh.set_var(names[k], if k < fields.len() { fields[k].clone() } else { [] }, SetOptions {})?
+    }
+    .Some(status)
+}
+
+const MAPFILE_USAGE: [u8] = b"[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]"
+
+struct MapOptions {
+    delim: u8 = 10
+    trim: bool = false
+    fd: u32 = 0
+    count: u64 = 0
+    skip: u64 = 0
+    origin: i64 = 0
+    /// `-O`: the array keeps its other elements.
+    keep: bool = false
+    callback: Option<Vec<u8>> = Option.None
+    quantum: u64 = 5000
+    at: u64 = 1
+    status: u8 = 0
+}
+
+/// A count of `mapfile`, or `None` after a message.
+priv fn Shell.map_count(mut sh: Shell, name: [u8], value: [u8], what: [u8], zero: bool) -> Option<u64> needs { files.Host } {
+    let n = parse_number(value) ?? -1
+    if n >= 0 && n <= 0xffffffff && (n > 0 || zero) { return .Some(n.to_u64()) }
+    sh.fault(name, [value, ": invalid ", what])
+    .None
+}
+
+priv fn Shell.map_option(mut sh: Shell, name: [u8], mut o: MapOptions, c: u8, value: [u8]) -> Option<()> needs { files.Host } {
+    match c {
+        'd' => o.delim = if value.is_empty() { 0 } else { value[0] }
+        't' => o.trim = true
+        'u' => {
+            let n = parse_number(value) ?? -1
+            if n < 0 || n > 0x7fffffff {
+                sh.fault(name, [value, ": invalid file descriptor specification"])
+                return .None
+            }
+            if n >= MAX_FD.to_i64() || sh.env.fd(n.to_u32()) is .Closed {
+                sh.fault(name, [number(n)[..], ": invalid file descriptor: Bad file descriptor"])
+                return .None
+            }
+            o.fd = n.to_u32()
+        }
+        'n' => o.count = sh.map_count(name, value, "line count", true)?
+        's' => o.skip = sh.map_count(name, value, "line count", true)?
+        'O' => {
+            o.origin = sh.map_count(name, value, "array origin", true)?.to_i64()
+            o.keep = true
+        }
+        'C' => o.callback = .Some(value.to_vec())
+        _ => o.quantum = sh.map_count(name, value, "callback quantum", false)?
+    }
+    .Some(())
+}
+
+priv fn Shell.map_options(mut sh: Shell, argv: [Vec<u8>]) -> MapOptions needs { files.Host } {
+    let name = argv[0][..]
+    let o = MapOptions {}
+    while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
+        let arg = argv[o.at][..]
+        o.at += 1
+        if arg == b"--" { return o }
+        let k: u64 = 1
+        while k < arg.len() {
+            let c = arg[k]
+            k += 1
+            if !has_byte("dunOtCcs", c) {
+                o.status = sh.bad_letter(name, c, MAPFILE_USAGE)
+                return o
+            }
+            let value: [u8] = ""
+            if c != 't' {
+                if k < arg.len() { value = arg[k..] } else if o.at < argv.len() {
+                    value = argv[o.at][..]
+                    o.at += 1
+                } else {
+                    sh.fault(name, ["-", [c][..], ": option requires an argument"])
+                    sh.usage([name, ": usage: ", name, " ", MAPFILE_USAGE])
+                    o.status = 2
+                    return o
+                }
+                k = arg.len()
+            }
+            if sh.map_option(name, mut o, c, value) is .None {
+                o.status = 1
+                return o
+            }
+        }
+    }
+    o
+}
+
+pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    let o = sh.map_options(argv)
+    if o.status != 0 { return .Some(o.status) }
+    let name: [u8] = if o.at < argv.len() { argv[o.at][..] } else { "MAPFILE" }
+    if name.is_empty() {
+        sh.fault(argv[0], ["empty array variable name"])
+        return .Some(2)
+    }
+    if !is_name(name) {
+        sh.fault(argv[0], ["`", name, "': not a valid identifier"])
+        return .Some(1)
+    }
+    let v = sh.env.vars.ensure(sh.target(name))
+    if sh.env.vars.at(v).kind is .Assoc || sh.env.vars.at(v).attrs.assoc {
+        sh.fault(argv[0], [name, ": not an indexed array"])
+        return .Some(1)
+    }
+    if !o.keep { sh.env.vars.map.entries[v].value.clear_array() }
+    sh.env.vars.map.entries[v].value.make_indexed()
+    let calls = sh.map_lines(v, o)
+    if calls.is_empty() { return .Some(0) }
+    // The callbacks run after the lines are stored, and mapfile still succeeds.
+    calls.push_str(":\n")
+    sh.push_program(calls, .Eval)?
+    .None
+}
+
+/// Stores the lines in variable `v`. Returns the callbacks to run.
+priv fn Shell.map_lines(mut sh: Shell, v: u64, o: MapOptions) -> Vec<u8> {
+    let calls: Vec<u8> = []
+    let i: u32 = match sh.env.fd(o.fd) {
+        .In(i) => i
+        .Both { in: i, out: _ } => i
+        _ => return calls
+    }
+    let data = sh.in_rest(i).to_vec()
+    sh.k.ins[i].pos = sh.in_data(i).len()
+    let seen: u64 = 0
+    let to = o.origin
+    let pos: u64 = 0
+    while pos < data.len() {
+        let end = find_or_end(data, pos, o.delim)
+        let line = data[pos..if o.trim || end == data.len() { end } else { end + 1 }]
+        pos = end + 1
+        seen += 1
+        if seen <= o.skip { continue }
+        if o.count > 0 && seen - o.skip > o.count { break }
+        let text = line[..find_or_end(line, 0, 0)]
+        if o.callback is .Some(cb) && (seen - o.skip) % o.quantum == 0 {
+            calls.push_bytes(concat([cb[..], " ", number(to)[..], " ", single_quote(text)[..], "\n"]))
+        }
+        sh.env.vars.map.entries[v].value.set_index(to, text)
+        to += 1
+    }
+    calls
+}

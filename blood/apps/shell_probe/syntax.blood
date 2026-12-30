@@ -1,0 +1,231 @@
+// Prints the tree of each script, for `shell-probe syntax FILE`.
+namespace shell_probe
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+fn put_str(mut w: Vec<u8>, s: [u8]) {
+    w.push('"')
+    for c in s {
+        if c >= ' ' && c < 127 && c != '"' && c != '\\' {
+            w.push(c)
+        } else {
+            w.push('\\')
+            w.push(HEX[c >> 4])
+            w.push(HEX[c & 15])
+        }
+    }
+    w.push('"')
+}
+
+fn put_flag(mut w: Vec<u8>, x: bool) { w.push_str(if x { "true" } else { "false" }) }
+
+fn put_word(mut w: Vec<u8>, t: shell.syntax.Tree, x: shell.syntax.Word) {
+    put_str(mut w, t.raw(x))
+    w.push('@')
+    w.push_u64(x.line.to_u64())
+}
+
+fn put_words(mut w: Vec<u8>, t: shell.syntax.Tree, l: shell.syntax.List<shell.syntax.Word>) {
+    w.push('[')
+    for i in 0u32..l.n {
+        w.push(' ')
+        put_word(mut w, t, t.word(l, i))
+    }
+    w.push(']')
+}
+
+fn put_list(mut w: Vec<u8>, t: shell.syntax.Tree, l: shell.syntax.List<shell.syntax.Command>) {
+    w.push('{')
+    for i in 0u32..l.n { put_command(mut w, t, t.command(l, i)) }
+    w.push('}')
+}
+
+fn put_command(mut w: Vec<u8>, t: shell.syntax.Tree, c: shell.syntax.Command) {
+    w.push('(')
+    w.push_u64(c.next.tag())
+    w.push_str(" l")
+    w.push_u64(c.line.to_u64())
+    if c.negate { w.push_str(" !") }
+    if c.time { w.push_str(" time") }
+    if c.time_posix { w.push_str(" -p") }
+    if c.coproc is .Some(n) {
+        w.push_str(" coproc ")
+        put_str(mut w, t.view_text(n))
+    }
+    w.push(' ')
+    match c.kind {
+        .Simple(x) => {
+            w.push_str("simple")
+            put_words(mut w, t, x)
+        }
+        .Group(x) => {
+            w.push_str("group")
+            put_list(mut w, t, x)
+        }
+        .Subshell(x) => {
+            w.push_str("subshell")
+            put_list(mut w, t, x)
+        }
+        .If(id) => {
+            let x = t.ifs[id]
+            w.push_str("if")
+            for i in 0u32..x.clauses.n {
+                put_list(mut w, t, t.clause(x.clauses, i).cond)
+                put_list(mut w, t, t.clause(x.clauses, i).body)
+            }
+            if x.otherwise is .Some(o) {
+                w.push_str("else")
+                put_list(mut w, t, o)
+            }
+        }
+        .Loop(id) => {
+            let x = t.loops[id]
+            w.push_str(if x.until { "until" } else { "while" })
+            put_list(mut w, t, x.cond)
+            put_list(mut w, t, x.body)
+        }
+        .For(id) => {
+            let x = t.fors[id]
+            w.push_str(if x.select { "select" } else { "for" })
+            put_str(mut w, t.view_text(x.name))
+            if x.words is .Some(y) { put_words(mut w, t, y) }
+            put_list(mut w, t, x.body)
+        }
+        .ArithFor(id) => {
+            let x = t.arith_fors[id]
+            w.push_str("arithfor")
+            put_str(mut w, t.view_text(x.init))
+            put_str(mut w, t.view_text(x.cond))
+            put_str(mut w, t.view_text(x.step))
+            put_list(mut w, t, x.body)
+        }
+        .Case(id) => {
+            let x = t.cases[id]
+            w.push_str("case")
+            put_word(mut w, t, x.word)
+            for i in 0u32..x.items.n {
+                let item = t.item(x.items, i)
+                put_words(mut w, t, item.patterns)
+                put_list(mut w, t, item.body)
+                w.push_u64(item.next.tag())
+            }
+        }
+        .Function(id) => {
+            let x = t.functions[id]
+            w.push_str("function")
+            put_str(mut w, t.view_text(x.name))
+            put_str(mut w, t.view_text(x.source))
+            put_command(mut w, t, t.commands[x.body])
+        }
+        .Cond(x) => {
+            w.push_str("cond")
+            for i in 0u32..x.n {
+                let k = t.cond_token(x, i)
+                w.push_str(if k.op { " op " } else { " " })
+                put_word(mut w, t, k.word)
+            }
+        }
+        .Arith(x) => {
+            w.push_str("arith")
+            put_str(mut w, t.view_text(x))
+        }
+    }
+    for i in 0u32..c.redirects.n {
+        let r = t.redirect(c.redirects, i)
+        w.push_str(" >")
+        w.push_u64(r.op.tag())
+        if r.fd is .Some(f) {
+            w.push_str(" fd")
+            w.push_u64(f.to_u64())
+        }
+        if r.fd_var is .Some(f) { put_str(mut w, t.view_text(f)) }
+        put_word(mut w, t, r.target)
+        if r.heredoc is .Some(d) {
+            let doc = t.docs[d]
+            w.push_str(" doc")
+            w.push(if doc.quoted { '1' } else { '0' })
+            w.push(if doc.strip { '1' } else { '0' })
+            put_str(mut w, t.view_text(doc.delimiter))
+            put_str(mut w, t.view_text(doc.body))
+        }
+    }
+    w.push(')')
+}
+
+fn error_name(e: shell.Error) -> str {
+    match e {
+        .OutOfMemory => "OutOfMemory"
+        .Limit => "Limit"
+        .Syntax => "Syntax"
+        _ => "Other"
+    }
+}
+
+fn put_scripts(all: [u8], quiet: bool, mut w: Vec<u8>) {
+    let aliases: shell.Table<Vec<u8>> = shell.Table.new()
+    let _ = aliases.put(b"al", b"echo hi ".to_vec())
+    let _ = aliases.put(b"bl", b"al 'x".to_vec())
+    let _ = aliases.put(b"cl", b"if true; then".to_vec())
+    let none: shell.Table<Vec<u8>> = shell.Table.new()
+    let k: u64 = 0
+    let at: u64 = 0
+    while at <= all.len() {
+        let end = shell.find_or_end(all, at, 0)
+        if !quiet {
+            w.push('#')
+            w.push_u64(k)
+            w.push('\n')
+        }
+        put_script(all[at..end], if k % 2 == 0 { aliases } else { none }, k % 3 != 0, quiet, mut w)
+        k += 1
+        at = end + 1
+    }
+}
+
+fn put_script(src: [u8], aliases: shell.Table<Vec<u8>>, extglob: bool, quiet: bool, mut w: Vec<u8>) {
+    let t = shell.syntax.Tree.new()
+    let text = t.add_text(src)
+    let p = shell.syntax.Parser.new(text)
+    p.extglob = extglob
+    while true {
+        match try p.next(mut t, aliases) {
+            .Ok(got) => {
+                let .Some(l) = got else { return }
+                if quiet { continue }
+                put_list(mut w, t, l)
+                w.push_str(" i")
+                w.push_u64(p.lex.i.to_u64())
+                w.push_str(" l")
+                w.push_u64(p.lex.line.to_u64())
+                w.push('\n')
+            }
+            .Err(e) => {
+                if quiet { return }
+                w.push_str("error ")
+                w.push_str(error_name(e))
+                w.push(' ')
+                put_str(mut w, p.failure.token)
+                w.push(' ')
+                w.push_u64(p.failure.line.to_u64())
+                w.push(' ')
+                put_flag(mut w, p.failure.eof)
+                w.push(' ')
+                put_str(mut w, p.failure.opener)
+                w.push(' ')
+                w.push_u64(p.failure.opened.to_u64())
+                w.push(' ')
+                put_flag(mut w, p.failure.in_sub)
+                w.push(' ')
+                put_flag(mut w, p.failure.goes_on)
+                w.push_str(" unclosed ")
+                w.push_u64(p.lex.unclosed.to_u64())
+                w.push(' ')
+                w.push_u64(p.lex.unclosed_line.to_u64())
+                w.push_str(" i")
+                w.push_u64(p.lex.i.to_u64())
+                w.push('\n')
+                return
+            }
+        }
+    }
+}
