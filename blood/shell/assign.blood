@@ -161,14 +161,13 @@ priv fn Shell.assign_array(mut sh: Shell, base: u32, subs: [Sub], target: [u8], 
     }
     if sh.env.vars.at(i).kind is .Scalar { sh.env.vars.map.entries[i].value.make_indexed() }
     if sh.env.vars.at(i).kind is .Assoc { return sh.assign_pairs(name, items, prior, append)? }
-    let next: i64 = 0
-    if !sh.env.vars.at(i).items.is_empty() { next = sh.env.vars.at(i).items[sh.env.vars.at(i).items.len() - 1].key + 1 }
+    let next = after(sh.env.vars.at(i).items)
     let attrs = sh.env.vars.at(i).attrs
     for item in items {
-        if item.key is .Some(key) { next = sh.arith(key)? }
-        let v = sh.env.vars.ensure(name)
-        if next < 0 && !sh.env.vars.at(v).items.is_empty() {
-            next += sh.env.vars.at(v).items[sh.env.vars.at(v).items.len() - 1].key + 1
+        if item.key is .Some(key) {
+            next = sh.arith(key)?
+            let v = sh.env.vars.ensure(name)
+            if next < 0 { next = next.wrapping_add(after(sh.env.vars.at(v).items)) }
         }
         let text = item.value.clone()
         if item.append {
@@ -178,7 +177,7 @@ priv fn Shell.assign_array(mut sh: Shell, base: u32, subs: [Sub], target: [u8], 
         let value = sh.with_attrs(attrs, text)?
         let at = sh.env.vars.ensure(name)
         sh.env.vars.map.entries[at].value.set_index(next, value)
-        next += 1
+        next = next.wrapping_add(1)
     }
 }
 

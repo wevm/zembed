@@ -261,6 +261,8 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { sh
     let scale = power_of_ten(places)
     let bounded = !sh.writes_stage(1)
     let simple = plan.format is .None && places == 0 && width == 0 && step == shell.wide(1) && !first.negative()
+    // A number wider than the memory of the run ends it, before any of it is written.
+    if plan.format is .Some(f) && std.num.max(f.width, f.precision ?? 0) > sh.memory / 4 { fail .OutOfMemory }
     let up: Vec<u8> = []
     let n = first.plus(step.times(from))
     if simple { n.push(mut up, 1) }

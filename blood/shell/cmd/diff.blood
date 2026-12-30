@@ -117,7 +117,7 @@ priv fn Command.set(
             let .Ok(re) = try shell.regex.compile(src, false) else { return bad_regex(mut sh, src) }
             c.options.heads = .Matching(re)
         }
-        'y' => c.options.format = .Side
+        'y' => { c.options.format = .Side; c.options.room = sh.memory / 4 }
         'S' => c.options.suppress_common = true
         'l' => c.options.left_column = true
         'W' => {

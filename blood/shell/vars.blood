@@ -44,6 +44,10 @@ priv fn unset_var() -> Var { Var { attrs: Attrs { unset: true } } }
 @derive(Copy)
 pub struct Slot { at: u64, found: bool }
 
+/// The index after the last element, from which a negative subscript counts. It wraps past the
+/// largest index, as bash's `intmax_t` does.
+pub fn after(items: [Element]) -> i64 { if items.is_empty() { 0 } else { items[items.len() - 1].key.wrapping_add(1) } }
+
 /// The slot of `key`: a binary search, with the end checked first since scripts mostly append.
 pub fn element_slot(items: [Element], key: i64) -> Slot {
     let n = items.len()

@@ -121,6 +121,31 @@ test "a script that cannot wait runs in slices, and a close ends it" {
     }
 }
 
+// A shell inside a utility lives only for that call, so nothing in it can wait for an answer. The
+// rows follow the Zig tests of src/sdk/root.test.zig at 669296ea.
+test "a call inside awk, sed or fd fails in a live script instead of waiting" {
+    provide { realm.Linked } {
+        let source = r#"awk 'BEGIN { system("web.get 1; echo $?") }'
+awk 'BEGIN { "web.get 2" | getline x; print "[" x "]" }'
+awk 'BEGIN { print 3 | "xargs web.get" }'
+echo | sed 'e web.get 4'
+awk 'BEGIN { system("python3 -c \"print(6 * 7)\nfor n in range(200000): pass\"") }'
+echo 'for n in range(300000): pass
+try: tools.web.get(1)
+except Exception as e: print(e)
+print("after")' > call.py
+awk 'BEGIN { system("python3 call.py") }'
+echo end"#
+        let ran = quiet(.Sh, source, false)?
+        std.test.assert_eq_str("streams", std.text.from_utf8_lossy(ran), r#"{"exitCode":0,"stderr":"web.get: cannot wait inside another command\nweb.get: cannot wait inside another command\nweb.get: cannot wait inside another command\n","stdout":"1\n[]\n\n42\ncannot wait inside another command\nafter\nend\n"}"#)
+        // `curl -s` says nothing of the call it could not make.
+        let fetched = quiet_with(FETCHES, .Sh, r#"awk 'BEGIN { system("curl -s https://api.example.org/; echo $?") }'"#, false)?
+        std.test.assert_eq_str("curl", std.text.from_utf8_lossy(fetched), r#"{"exitCode":0,"stderr":"","stdout":"7\n"}"#)
+    }
+}
+
+const FETCHES: str = r#"{"lite":true,"tools":[{"type":"sh"},{"type":"network"}],"permissions":{"net":["api.example.org"]}}"#
+
 test "a shell's python3 shares its files, its input and its fuel" {
     provide { realm.Linked } {
         let source = r#"echo 5 > n; seq 3 | python3 -c 'import sys; print(sum(map(int, sys.stdin)), open("n").read(), sys.argv)' x

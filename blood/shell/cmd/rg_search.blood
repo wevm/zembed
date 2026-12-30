@@ -324,24 +324,32 @@ priv fn Run.search_whole(mut r: Run, o: Options, s: Search, t: Target, data: [u8
     let lone = found.len() == 1 && whole(found[0]).start == whole(found[0]).end
     let shown_to: u64 = 0
     let lines: u64 = 0
+    // The matches ascend, so each looks only at the text since the one before it. `start` and `end`
+    // bound its lines, and `newlines` counts those before `seen`.
+    let seen: u64 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    let newlines: u64 = 0
     for spans in found {
         let m = whole(spans)
         if m.end == m.start && !lone { continue }
-        let start = match shell.last_index_of(data[..m.start], '\n') { .Some(k) => k + 1, .None => 0 }
-        let end = shell.find_or_end(data, if m.end > m.start { m.end - 1 } else { m.end }, '\n')
-        let from = std.num.max(start, shown_to)
+        let last = if m.end > m.start { m.end - 1 } else { m.end }
+        if shell.last_index_of(data[seen..m.start], '\n') is .Some(k) { start = seen + k + 1 }
+        if end <= last { end = shell.find_or_end(data, last, '\n') }
+        newlines += shell.count_of(data[seen..m.start], '\n')
+        seen = m.start
         // A second match on the last line shown adds no line.
-        if shown_to <= end { lines += shell.count_of(data[from..end], '\n') + 1 }
+        if shown_to <= end { lines += shell.count_of(data[std.num.min(std.num.max(m.start, shown_to), last)..last], '\n') + 1 }
         if !print { continue }
         if o.only {
-            r.push_prefix(o, t, shell.count_of(data[..start], '\n') + 1, .Some(m.start - start + 1), ':')
+            r.push_prefix(o, t, newlines + 1, .Some(m.start - start + 1), ':')
             r.out.push_bytes(data[m.start..m.end])
             r.out.push('\n')
             continue
         }
         if end + 1 <= shown_to { continue }
-        let at = from
-        let n = shell.count_of(data[..from], '\n')
+        let at = std.num.max(start, shown_to)
+        let n = newlines + shell.count_of(data[start..at], '\n')
         while at < end {
             let to = std.num.min(shell.find_or_end(data, at, '\n'), end)
             n += 1

@@ -393,7 +393,8 @@ priv fn Shell.duplicate_fd(mut sh: Shell, x: u64, fd: u32, tree: syntax.Tree, su
             fail .Redirect
         }
     }
-    if from >= MAX_FD || sh.env.fd(from) is .Closed {
+    // dup2(2) refuses a descriptor past the table, and bash names the source.
+    if from >= MAX_FD || fd >= MAX_FD || sh.env.fd(from) is .Closed {
         sh.report([digits, ": Bad file descriptor"])
         fail .Redirect
     }

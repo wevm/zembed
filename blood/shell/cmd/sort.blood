@@ -273,14 +273,19 @@ priv fn by_filtered(a: [u8], b: [u8], o: Order) -> i64 {
     }
 }
 
-/// -1, 0 or 1. A NaN equals everything.
+/// -1, 0 or 1.
 priv fn by_float(x: f64, y: f64) -> i64 { if x < y { -1 } else if x > y { 1 } else { 0 } }
+
+/// Orders two numbers of `-g`, a NaN below every number.
+priv fn by_general(x: f64, y: f64) -> i64 {
+    if x.is_nan() || y.is_nan() { (if x.is_nan() { 0 } else { 1 }) - (if y.is_nan() { 0 } else { 1 }) } else { by_float(x, y) }
+}
 
 priv fn compare_key(x: [u8], y: [u8], o: Order) -> i64 {
     let r = if o.numeric { by_float(numeric(x), numeric(y)) } else if o.general {
         let a = general(x)
         let b = general(y)
-        if a is .Some(m) && b is .Some(n) { by_float(m, n) } else { (if a is .Some(_) { 1 } else { 0 }) - (if b is .Some(_) { 1 } else { 0 }) }
+        if a is .Some(m) && b is .Some(n) { by_general(m, n) } else { (if a is .Some(_) { 1 } else { 0 }) - (if b is .Some(_) { 1 } else { 0 }) }
     } else if o.human {
         let a = human(x)
         let b = human(y)

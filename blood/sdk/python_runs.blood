@@ -33,9 +33,8 @@ const PYTHON_MARKS: u64 = 262144
 
 // ## A slice
 
-/// Runs one slice, or up to a tool call without an answer. `apart` marks a run inside a utility of
-/// the shell, which no live script can wait for.
-fn Asking.python_slice(a: Asking, mut p: PythonRun, apart: bool, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
+/// Runs one slice, or up to a tool call without an answer.
+fn Asking.python_slice(a: Asking, mut p: PythonRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
     loop {
         if p.asked.is_none() {
             match p.running.advance(mut tree) {
@@ -53,7 +52,7 @@ fn Asking.python_slice(a: Asking, mut p: PythonRun, apart: bool, mut tree: files
             }
         }
         let .Some((name, input)) = std.mem.replace(mut p.asked, .None) else { return .Waits }
-        match a.python_tool(name, input, apart) {
+        match a.python_tool(name, input) {
             .Some(answer) => p.running.answer(answer),
             .None => {
                 p.asked = .Some((name, input))
@@ -64,12 +63,11 @@ fn Asking.python_slice(a: Asking, mut p: PythonRun, apart: bool, mut tree: files
 }
 
 /// The answer to a tool call. None when the script waits for it, or its pass ended.
-fn Asking.python_tool(a: Asking, name: [u8], input: [u8], apart: bool) -> Option<python.host.Answer> {
+fn Asking.python_tool(a: Asking, name: [u8], input: [u8]) -> Option<python.host.Answer> {
     let (stopped, exec, live) = a.pass.with_mutex { mut p => (p.stopped, p.exec, p.live) }
     if stopped { return .None }
     // Only a spawned script's host can answer a name the runtime does not know.
     if !a.registered(name) && (exec || is_own(name)) { return .Some(.Failed(python.cat(["Unknown tool: ", name]))) }
-    if apart && live { return .Some(.Failed(b"a tool call cannot run inside a command that a utility runs".to_vec())) }
     let done: Result<Option<ScriptReply>, Error> = try a.request(.Value, name, input)
     match move done {
         .Ok(.Some(reply)) if !reply.failed => .Some(.Value(reply.value)),
@@ -123,7 +121,7 @@ fn Asking.run_python(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<N
     if nested.is_empty() { nested.push(a.start_python(call, mut tree)?) }
     let live = a.pass.with_mutex { mut p => p.live }
     loop {
-        match a.python_slice(mut nested[0].run, apart, mut tree) {
+        match a.python_slice(mut nested[0].run, mut tree) {
             .Ended => { break },
             .Waits => { return .None },
             .Sliced => {},

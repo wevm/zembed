@@ -62,14 +62,14 @@ pub fn push_fixed(mut out: Vec<u8>, v: f64, decimals: u64) {
 }
 
 /// Reads a float as Zig's `parseFloat` does: decimal or hexadecimal, `inf`, `infinity` or `nan`,
-/// with single `_` between digits.
+/// with single `_` between digits. A NaN has no sign, as there.
 pub fn parse_float(s: [u8]) -> Option<f64> {
     if s.is_empty() { return .None }
     let negative = s[0] == '-'
     let rest: [u8] = if negative || s[0] == '+' { s[1..] } else { s }
     if rest.is_empty() { return .None }
     let v = float_magnitude(rest)?
-    .Some(if negative { -v } else { v })
+    .Some(if negative && !v.is_nan() { -v } else { v })
 }
 
 priv fn float_magnitude(s: [u8]) -> Option<f64> {

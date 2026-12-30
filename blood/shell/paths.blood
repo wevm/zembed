@@ -244,6 +244,7 @@ pub fn Shell.open_fd(sh: Shell, path: [u8]) -> Open {
 
 /// Reads all of the file, device or descriptor a path names.
 pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
+    if path.is_empty() { fail .File(.NotFound) }
     if path == b"/dev/null" { return [] }
     if starts(path, "/proc/") { return sh.read_proc(path)? }
     if path == b"/etc/passwd" { return ETC_PASSWD.to_vec() }

@@ -163,7 +163,9 @@ priv fn columns(width: u64) -> Columns {
     Columns { half, right: if half > 0 { off } else { width } }
 }
 
-priv fn push_pair(mut out: Vec<u8>, c: Columns, left: [u8], mark: u8, right: [u8]) {
+/// Appends a pair of lines. Fails when the tabs up to the right half would pass the room of the output.
+priv fn Options.push_pair(o: Options, mut out: Vec<u8>, c: Columns, left: [u8], mark: u8, right: [u8]) fails { shell.Error } {
+    if out.len() + c.right / 8 > o.room { fail .OutOfMemory }
     let column = push_columns(mut out, left, 0, c.half)
     if mark != ' ' {
         let middle = c.half + c.right
@@ -177,7 +179,7 @@ priv fn push_pair(mut out: Vec<u8>, c: Columns, left: [u8], mark: u8, right: [u8
     out.push('\n')
 }
 
-fn push_side(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) {
+fn push_side(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) fails { shell.Error } {
     let c = columns(o.width.to_u64())
     let i: u64 = 0
     let j: u64 = 0
@@ -186,15 +188,15 @@ fn push_side(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) {
         let next = if n < list.len() { list[n] } else { ends }
         while i < next.a0 {
             if !o.suppress_common {
-                if o.left_column { push_pair(mut out, c, x.line(i), '(', "") } else { push_pair(mut out, c, x.line(i), ' ', y.line(j)) }
+                if o.left_column { o.push_pair(mut out, c, x.line(i), '(', "")? } else { o.push_pair(mut out, c, x.line(i), ' ', y.line(j))? }
             }
             i += 1
             j += 1
         }
         let pairs = std.num.min(next.a1 - next.a0, next.b1 - next.b0)
-        for k in 0..pairs { push_pair(mut out, c, x.line(next.a0 + k), '|', y.line(next.b0 + k)) }
-        for k in next.a0 + pairs..next.a1 { push_pair(mut out, c, x.line(k), '<', "") }
-        for k in next.b0 + pairs..next.b1 { push_pair(mut out, c, "", '>', y.line(k)) }
+        for k in 0..pairs { o.push_pair(mut out, c, x.line(next.a0 + k), '|', y.line(next.b0 + k))? }
+        for k in next.a0 + pairs..next.a1 { o.push_pair(mut out, c, x.line(k), '<', "")? }
+        for k in next.b0 + pairs..next.b1 { o.push_pair(mut out, c, "", '>', y.line(k))? }
         i = next.a1
         j = next.b1
     }

@@ -63,10 +63,27 @@ test "a reader that trusts the pool's offset is caught" {
         let bytes = made(mut t)
         let end = bytes.len().to_u32() + t.pick(3).to_u32() * 100
         bytes.put_u32_le(80, end)
-        // The planted bug: a file whose pool starts past its end passes, as in src/intl/data.zig.
+        // The planted bug: a file whose pool starts past its end passes.
         intl.data.open(bytes, intl.data.LOCALE) is .Some(_) || end.to_u64() <= bytes.len()
     }
     verify.breaks("pool", proof, .{}).assert_caught()
+}
+
+// The offsets of the string ends, the pool and the directory, each past the end or in the header, as
+// the Zig test of src/sdk/root.test.zig at c4ca77f7 sets them.
+test "a locale file whose offsets lie outside it is refused" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("de") }
+    let len = world.bytes[0].len().to_u32()
+    assert intl.data.open(world.bytes[0], intl.data.LOCALE) is .Some(_)
+    for (at, value) in [(76u64, len + 1), (80, len + 1), (80, std.u32.MAX), (80, len), (88, len + 1), (88, 0u32), (88, 95)] {
+        let bytes = world.bytes[0].clone()
+        bytes.put_u32_le(at, value)
+        assert intl.data.open(bytes, intl.data.LOCALE) is .None
+    }
+    // A directory of one empty table, which only its place in the header makes wrong.
+    let bytes = world.bytes[0].clone()
+    for (at, value) in [(60u64, 0x0001_0001u32), (64, 0), (68, 0), (84, 1), (88, 60)] { bytes.put_u32_le(at, value) }
+    assert intl.data.open(bytes, intl.data.LOCALE) is .None
 }
 
 test "is_locale takes the repository's files and refuses a changed one" {
