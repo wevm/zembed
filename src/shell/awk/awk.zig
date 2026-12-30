@@ -229,11 +229,13 @@ fn records(vm: *Vm) vmod.Error!bool {
     assert(vm.globals.len <= max_len);
     assert(vm.pc <= vm.p.code.len);
     for (0..std.math.maxInt(u32)) |_| {
-        // Every value of the previous record that outlives it lives in `keep` by now.
         assert(vm.stack.items.len == 0);
         assert(vm.frames.items.len == 0);
-        vm.resetScratch();
+        // The last record stays `$0` in END, and a rule may have built it or its fields in
+        // the scratch, so the scratch goes only once another record replaces it. The next
+        // record's own bytes are the input's, which `keep` holds.
         const rec = try io.nextMain(vm) orelse return false;
+        vm.resetScratch();
         try vm.setRecord(rec);
         for (vm.p.rules, 0..) |rule, k| {
             const out = try apply(vm, rule, @intCast(k)) orelse continue;
