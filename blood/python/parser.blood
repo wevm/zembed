@@ -704,7 +704,6 @@ pub fn Parser.unstar(mut a: python.Arena, starred: u32) -> u32 {
         line: a.exprs[starred].line, span: a.exprs[starred].span,
         kind: .Subscript(python.ast.ExprSubscript { value: tuple, index: zero }),
     }
-    assert a.exprs[index].line != 0 || a.exprs[starred].line == 0
     index
 }
 

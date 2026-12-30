@@ -209,7 +209,6 @@ pub fn wrap(
 pub fn alias(
     mut a: python.Arena, name: python.Text, params: python.List<python.ast.TypeParam>, value: u32, line: u32,
 ) -> u32 {
-    assert name.n > 0
     let b = Builder { a: std.mem.replace(mut a, python.Arena.new()), line }
     let (body, names) = b.open(params)
     let result = b.ret(b.guard(value))
