@@ -482,8 +482,7 @@ fn stateArg(vm: *Vm, v: Value) Err!State {
 }
 
 fn bytesArg(vm: *Vm, v: Value) Err![]const u8 {
-    const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-    if (k != .bytes and k != .bytearray and k != .boxed) {
+    if (!seq.isBytes(vm, v)) {
         const name = object.typeName(vm, v);
         return vm.typeError("a bytes-like object is required, not '{s}'", .{name});
     }
