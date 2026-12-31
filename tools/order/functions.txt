@@ -1220,5 +1220,5 @@ blood$js_js.uri.unescape_into *
 blood$js_js.mappings.change_case *
 blood$js_js.natives.cbrt *
 blood$js_js.web.digit *
-blood$js_js.json.find_special_far *
+blood$scan_scan.find_escape *
 blood$js_js.json.scan_string *

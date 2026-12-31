@@ -135,24 +135,14 @@ fn escape_at(s: [u8], at: u64) -> Option<(u32, u64)> {
 fn string_end(s: [u8], from: u64) -> Option<(u64, bool)> {
     let i = from
     let escaped = false
-    let wide = false
-    while i < s.len() {
-        let b = s[i]
-        if b == '"' {
-            if wide && !std.bytes.is_valid_utf8(s[from..i]) { return .None }
-            return .Some((i, escaped))
-        }
-        if b < 32 { return .None }
-        if b == '\\' {
-            let .Some(e) = escape_at(s, i) else { return .None }
-            escaped = true
-            i = e.1
-            continue
-        }
-        if b >= 128 { wide = true }
-        i += 1
+    loop {
+        i = scan.find_escape(s, i, s.len())
+        if i == s.len() || s[i] < 32 { return .None }
+        if s[i] == '"' { return if std.bytes.is_valid_utf8(s[from..i]) { .Some((i, escaped)) } else { .None } }
+        let .Some(e) = escape_at(s, i) else { return .None }
+        escaped = true
+        i = e.1
     }
-    .None
 }
 
 fn push_scalar(mut out: Vec<u8>, c: u32) {
@@ -174,18 +164,14 @@ fn push_scalar(mut out: Vec<u8>, c: u32) {
 }
 
 fn push_unescaped(mut out: Vec<u8>, s: [u8]) {
-    let i: u64 = 0
     let from: u64 = 0
-    while i < s.len() {
-        if s[i] != '\\' {
-            i += 1
-            continue
-        }
+    loop {
+        let i = std.bytes.find_byte(s, from, s.len(), '\\')
+        if i == s.len() { break }
         out.push_bytes(s[from..i])
         let .Some(e) = escape_at(s, i) else { return }
         push_scalar(mut out, e.0)
-        i = e.1
-        from = i
+        from = e.1
     }
     out.push_bytes(s[from..])
 }
@@ -517,13 +503,10 @@ const HEX: [u8; 16] = b"0123456789abcdef"
 pub fn push_string(mut out: Vec<u8>, s: [u8]) {
     out.push('"')
     let from: u64 = 0
-    let i: u64 = 0
-    while i < s.len() {
+    loop {
+        let i = scan.find_escape(s, from, s.len())
+        if i == s.len() { break }
         let b = s[i]
-        if b >= 32 && b != '"' && b != '\\' {
-            i += 1
-            continue
-        }
         out.push_bytes(s[from..i])
         match b {
             '"' => { out.push_bytes("\\\"") },
@@ -539,8 +522,7 @@ pub fn push_string(mut out: Vec<u8>, s: [u8]) {
                 out.push(HEX[(b & 15).to_u64()])
             },
         }
-        i += 1
-        from = i
+        from = i + 1
     }
     out.push_bytes(s[from..])
     out.push('"')

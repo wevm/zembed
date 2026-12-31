@@ -82,3 +82,19 @@ test "near misses cost linear time" {
     let text = pairs(4_000_000)
     assert scan.find(text, 0, text.len(), needle) == text.len()
 }
+
+test "the scan for an escape stops where a scan of single bytes does" {
+    verify.property(seed: 1902, trials: 20_000) { mut t =>
+        let rare = 1 + t.pick(200)
+        let bytes: Vec<u8> = Vec.from_fn(t.pick(200)) { _ => 'a' }
+        for i in 0..bytes.len() {
+            // Neighbors of the bytes that end a run, and any byte.
+            if t.pick(rare) == 0 { bytes[i] = [0x1Fu8, 0x20, 0x21, 0x22, 0x23, 0x5B, 0x5C, 0x5D, 0x7F, 0x80, 0xFF, 0][t.pick(12)] }
+        }
+        let from = t.pick(bytes.len() + 1)
+        let to = t.uint_span(from, bytes.len())
+        let at = from
+        while at < to && bytes[at] >= 0x20 && bytes[at] != '"' && bytes[at] != '\\' { at += 1 }
+        scan.find_escape(bytes, from, to) == at
+    }
+}

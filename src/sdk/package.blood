@@ -10,6 +10,7 @@ Package {
         Dep { name: "intl" },
         Dep { name: "js" },
         Dep { name: "python" },
+        Dep { name: "scan" },
         Dep { name: "shell" },
     ]
     // Only the tests call C: `realm` lends them the linked image.
