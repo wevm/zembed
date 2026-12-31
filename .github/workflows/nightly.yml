@@ -733,7 +733,8 @@ jobs:
           - { name: cells 1, run: 'sim:js -- 0 1350' }
           - { name: cells 2, run: 'sim:js -- 1350 1350' }
           - { name: cells 3, run: 'sim:js -- 2700 1300' }
-          - { name: gate, run: sim }
+          - { name: gate, run: 'sim:cells' }
+          - { name: schedules, run: 'sim:schedules' }
           - { name: shell, run: 'sim:shell -- 0:2000' }
           - { name: inspect, run: 'sim:inspect -- 0:20000' }
           - { name: store, run: 'sim:store -- 0:2000' }

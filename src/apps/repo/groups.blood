@@ -8,7 +8,7 @@ namespace repo
 
 struct Group { name: str, about: str, script: str }
 
-const GROUPS: [Group; 81] = [
+const GROUPS: [Group; 83] = [
     // Repository.
     Group { name: "mutate", about: "Plant each bug against the Blood check it names. Takes the options of `repo mutate`", script: "@linked; repo mutate specs/*/*/tla/mutations.json specs/javascript/018-cells/dst/mutations.json tests/sim/*.mutations.json \"$$@\"" },
     Group { name: "abi", about: "Write each SDK's codes, names and bounds from the contract", script: "repo abi" },
@@ -49,7 +49,9 @@ const GROUPS: [Group; 81] = [
     Group { name: "sim:store", about: "Simulate the owners of one stored machine. Takes FIRST:COUNT", script: "@linked; blood test src/sdk/store_sim_tests.blood --release -k \"any seed\" --seeds \"$$@\"" },
     Group { name: "sim:durability", about: "Cut the runtime between its durable steps: FIRST COUNT", script: "tools/pyprobe/sims.sh durability \"$$@\"" },
     Group { name: "sim:budget", about: "Spend one budget across the tools: FIRST COUNT", script: "tools/pyprobe/sims.sh budget \"$$@\"" },
-    Group { name: "sim", about: "Run the simulations over their gate seeds and each seed that once failed, beside those in the Blood tests", script: "@js_sim; /tmp/js_sim sim 0 400; for s in 444813797 1719070223 20808018199 20809018476; do /tmp/js_sim sim $$s 1; done; /tmp/js_sim thaw 0 1000; /tmp/js_sim types 0 5000; tools/pyprobe/sims.sh durability 0 129 budget 0 90 budget 20808018462 1" },
+    Group { name: "sim", about: "Run the simulations over their gate seeds and each seed that once failed, beside those in the Blood tests", script: "@sim:cells; @sim:schedules" },
+    Group { name: "sim:schedules", about: "Run every schedule of the durability and budget simulations", script: "tools/pyprobe/sims.sh durability 0 129 budget 0 90 budget 20808018462 1" },
+    Group { name: "sim:cells", about: "Run cells over their gate seeds", script: "@js_sim; /tmp/js_sim sim 0 400; for s in 444813797 1719070223 20808018199 20809018476; do /tmp/js_sim sim $$s 1; done; /tmp/js_sim thaw 0 1000; /tmp/js_sim types 0 5000" },
     Group { name: "fuzz", about: "Forge checkpoints and draw typed sources: FIRST COUNT", script: "@js_sim; /tmp/js_sim thaw \"$$@\"; /tmp/js_sim types \"$$@\"" },
     Group { name: "checkpoints", about: "Resume or refuse each release's committed checkpoints", script: "@linked; blood test src/sdk/release_tests.blood" },
     Group { name: "budget", about: "Check the shipped sizes against bench/budgets.txt", script: "blood build src/apps/bench --release -o /tmp/zembed-bench; set --; h=tools/host.sh; for t in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos; do set -- \"$$@\" cell_bytes=\"$$($$h cell $$t esnext)\"; done; set -- \"$$@\" wasm_bytes=\"$$($$h cell wasm esnext)\" typed_wasm_bytes=\"$$($$h cell wasm-ts esnext)\"; set -- \"$$@\" core_wasm_bytes=\"$$($$h core core esnext)\" core_sh_wasm_bytes=\"$$($$h core core-sh esnext)\"; set -- \"$$@\" core_py_wasm_bytes=\"$$($$h core core-py esnext)\" intl_wasm_bytes=\"$$($$h core core esnext-intl)\"; /tmp/zembed-bench sizes \"$$@\"" },
