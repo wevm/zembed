@@ -41,8 +41,9 @@ git ls-files -co --exclude-standard workspace.blood package.lock include src ':(
   while read -r file; do [ ! -f "$file" ] || echo "$file"; done >"$out/files"
 others='bench|cell_snap|conform|corpus|js_sim|py_ext|py_probe|repo|shell_probe'
 grep -vE "^src/apps/($others)/" "$out/files" >"$out/sources"
-key=${ZEMBED_HOST_KEY:-$({ blood --version; zig version; cat "$out/sources"; git hash-object --stdin-paths <"$out/sources"; } |
-  git hash-object --stdin | cut -c1-16)}
+key=${ZEMBED_HOST_KEY:-}
+[ -n "$key" ] || key=$({ blood --version; zig version; cat "$out/sources"; git hash-object --stdin-paths <"$out/sources"; } |
+  git hash-object --stdin | cut -c1-16)
 store=$out/$key
 tree=$out/tree
 if [ ! -d "$store" ]; then
@@ -116,7 +117,7 @@ library() {
 }
 
 machine=$(uname -sm)
-arch=$(case $machine in *arm64 | *aarch64) echo aarch64 ;; *) echo x86_64 ;; esac)
+case $machine in *arm64 | *aarch64) arch=aarch64 ;; *) arch=x86_64 ;; esac
 case $1 in
 lib)
   [ $# -eq 3 ] || usage
