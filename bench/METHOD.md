@@ -260,12 +260,12 @@ taskset -c 2 "$BIN/bench" metrics --zembed "$BIN/zembed-cell" --snap "$BIN/cell-
   --djs "$DJS" --ibex "$IBEX" --wasm zembed="$BIN/zembed-cell.wasm"
 for n in 1 100 1000 10000; do taskset -c 2 "$BIN/bench" memory $n; done
 taskset -c 2 node --no-warnings tests/migration/fleet.mjs "$BIN/zembed-cell.wasm" 512
-taskset -c 2 zig build type-latency
+taskset -c 2 node --no-warnings bench/compilation.mjs "$BIN/zembed-cell-ts.wasm"
 ```
 
 The [output](measurements.txt) starts with the 12-round benchmark, then the single-run Uphill metrics, native fleets, Node fleet and compiler probe. Snapshot writes include startup and object creation. Each round writes a fresh image and verifies the resumed output. Size refers to the last image.
 
-Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
+Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) compiles sources that throw first, so none of them runs. It alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
 
 CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `bench compare` applies that bound to every row, measures a row past it twice, and requires at least nine rounds.
 
