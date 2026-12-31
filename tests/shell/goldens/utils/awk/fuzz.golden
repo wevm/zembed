@@ -63,3 +63,22 @@ bash-n: 0
 |Examples:
 |	awk '{ sum += $1 }; END { print sum }' file
 |	awk -F: '{ print $1 }' /etc/passwd
+
+=== 2: and, or and xor with too few arguments
+status: 0
+bash-n: 0
+--- stdout
+|2
+|2
+|2
+|2
+|2
+|2
+|2 15 5
+--- stderr
+|awk: cmd. line:1: fatal: and: called with less than two arguments
+|awk: cmd. line:1: fatal: and: called with less than two arguments
+|awk: cmd. line:1: fatal: or: called with less than two arguments
+|awk: cmd. line:1: fatal: or: called with less than two arguments
+|awk: cmd. line:1: fatal: xor: called with less than two arguments
+|awk: cmd. line:1: fatal: xor: called with less than two arguments
