@@ -54,6 +54,10 @@ jobs:
           - { name: library-node, build: tools/host.sh lib host node }
           - { name: library-node-intl, build: tools/host.sh lib host node-intl }
           - { name: library-sqlite, build: ZEMBED_SQLITE=1 tools/host.sh lib host esnext }
+          - { name: library-sqlite-web, build: ZEMBED_SQLITE=1 tools/host.sh lib host web }
+          - { name: library-sqlite-node, build: ZEMBED_SQLITE=1 tools/host.sh lib host node }
+          - { name: image-native, build: node tests/migration/image.mjs build native }
+          - { name: image-core, build: node tests/migration/image.mjs build core }
           - { name: library-macos, build: tools/host.sh lib aarch64-apple-darwin esnext }
           - { name: library-macos-node, build: tools/host.sh lib aarch64-apple-darwin node }
           - { name: library-macos-sqlite, build: ZEMBED_SQLITE=1 tools/host.sh lib aarch64-apple-darwin esnext }
@@ -74,6 +78,12 @@ jobs:
         uses: ./.github/actions/outputs
         with:
           names: images
+
+      - name: Install Node
+        if: startsWith(matrix.name, 'image-')
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
       - name: Build output
         uses: ./.github/actions/build
@@ -158,13 +168,13 @@ jobs:
           - { name: corpora, group: 'test:corpora test:js:replay', outputs: images }
           - { name: Intl parity, group: 'test:intl-parity', outputs: '{images,cell-node-intl}' }
           - { name: Wasm hosts, group: 'test:hosts', outputs: '{images,cell,wasm,wasm-ts}' }
-          - { name: libraries, group: 'test:lib', outputs: '{cell,cell-web,cell-node,wasm,wasm-web,wasm-node}' }
+          - { name: libraries, group: 'test:lib', outputs: '{cell,cell-web,cell-node,wasm,wasm-web,wasm-node,library-sqlite-web,library-sqlite-node}' }
           - { name: sizes, group: budget, outputs: '{images,cell,cell-arm64,cell-macos-*,wasm,wasm-ts,core-esnext-core,core-esnext-core-sh,core-esnext-core-py,core-esnext-intl-core}' }
           - { name: C API, group: 'test:pyext', outputs: images }
           - { name: C API runtime, group: 'test:pyext:rt', outputs: images }
           - { name: C API core, group: 'test:capi:native', outputs: images }
           - { name: C API wasm, group: 'test:capi:wasm', outputs: images }
-          - { name: custom image, group: 'test:image', outputs: '{images,core-esnext-*}' }
+          - { name: custom image, group: 'test:image', outputs: '{images,core-*,image-native,image-core}' }
     timeout-minutes: 7
 
     steps:
@@ -210,7 +220,7 @@ jobs:
       matrix:
         include:
           - { name: checks, run: 'repo run check check:zig', outputs: images }
-          - { name: JavaScript, run: 'repo run test:blood -- js libm', outputs: images }
+          - { name: JavaScript, run: 'repo run test:blood -- js libm --release', outputs: images }
           - { name: runtime, run: 'repo run test:blood -- sdk files pages cell realm', outputs: images }
           - { name: SDK, run: 'repo run test:binding:esnext', outputs: library-macos-sqlite }
           - { name: cells, run: 'repo run test:js:cells', outputs: '{images,cell-macos-arm64}' }
@@ -615,7 +625,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
     timeout-minutes: 7
 
     steps:
@@ -631,7 +641,7 @@ jobs:
           names: images
 
       - name: Test mutations
-        run: repo run mutate -- --shard $(( ${{ matrix.shard }} - 1 ))/45
+        run: repo run mutate -- --shard $(( ${{ matrix.shard }} - 1 ))/59
 
   # Every seed of each simulation on both platforms, one simulation per job. `gate` holds the seeds that once
   # failed, and every schedule of the durability and budget simulations.
@@ -678,8 +688,9 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { name: cells 1, run: 'sim:js -- 0 2000' }
-          - { name: cells 2, run: 'sim:js -- 2000 2000' }
+          - { name: cells 1, run: 'sim:js -- 0 1350' }
+          - { name: cells 2, run: 'sim:js -- 1350 1350' }
+          - { name: cells 3, run: 'sim:js -- 2700 1300' }
           - { name: gate, run: sim }
           - { name: shell, run: 'sim:shell -- 0:2000' }
           - { name: inspect, run: 'sim:inspect -- 0:20000' }
@@ -786,6 +797,8 @@ jobs:
           esac
 
   # Every parser of outside bytes: snapshots, stored files, images, types, scripts and the libraries' formats.
+  # Coverage guides `--fuzz` on Blood's VM, which runs no test that reads the host (@tag("host")).
+  # The last job draws inputs for those, and more than the VM tries for snapshots, packs and types.
   fuzz:
     name: Fuzzing · ${{ matrix.name }}
     needs: images
@@ -794,10 +807,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: JavaScript, packages: js libm, seconds: 15 }
-          - { name: runtime, packages: sdk files pages zembed_cell intl, seconds: 15 }
-          - { name: Python, packages: python, seconds: 12 }
-          - { name: shell, packages: shell, seconds: 60 }
+          - { name: JavaScript, run: 'js libm --skip-tag host --fuzz 15s' }
+          - { name: runtime, run: 'sdk files pages zembed_cell intl --skip-tag host --fuzz 15s' }
+          - { name: Python, run: 'python --skip-tag host --fuzz 12s' }
+          - { name: shell, run: 'shell --skip-tag host --fuzz 60s' }
+          - name: native
+            run: >-
+              pages zembed_cell intl python --tag host --release --seeds 0:10000 &&
+              repo run test:blood -- js -k "any source compiles" --release --seeds 0:10000 &&
+              repo run test:blood -- js -k "a forged snapshot" --release --seeds 0:10000 &&
+              repo run test:blood -- files -k "never trap" --release --seeds 0:10000
     timeout-minutes: 7
 
     steps:
@@ -813,7 +832,7 @@ jobs:
           names: images
 
       - name: Fuzz inputs
-        run: repo run test:blood -- ${{ matrix.packages }} --release --fuzz ${{ matrix.seconds }}s
+        run: repo run test:blood -- ${{ matrix.run }}
 
   # CPython's regression tests from RustPython's Lib at the oracle.lock pin, against the tests
   # RustPython passes, with tests/python/regrtest/expected-failures.txt as the ratchet.
@@ -948,7 +967,9 @@ jobs:
             exit 0
           fi
           [ "$status" = 0 ] || exit "$status"
-          cc -shared -o pyext.so -Wl,--whole-archive "$RUNNER_TEMP/core.a" -Wl,--no-whole-archive -lm -lpthread
+          # Extensions hold helpers of one name, so the link takes from the archive only what the exports need.
+          grep -ohE '\bzembed_[a-z_]+\(' include/zembed.h | sed 's/^/-Wl,-u,/; s/($//' | sort -u > exports
+          cc -shared -o pyext.so @exports "$RUNNER_TEMP/core.a" -lm -lpthread
           echo "state=built" >> "$GITHUB_OUTPUT"
 
       - name: Save build cache
@@ -1071,6 +1092,10 @@ jobs:
       contents: read
 
     steps:
+      # `bench` reads its workloads from bench/.
+      - name: Clone repository
+        uses: actions/checkout@v4
+
       - name: Install Node
         uses: actions/setup-node@v4
         with:
