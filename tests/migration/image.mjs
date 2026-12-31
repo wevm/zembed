@@ -2,6 +2,7 @@
  * Resume a custom closure on another target and reject a different host contract. It builds three
  * runtimes on the realm that settle.js and image.js set up: the C library, the
  * core module, and the C library with another contract. Run it from the root, after `pnpm build`.
+ * `image.mjs build native` or `build core` builds only that part, and prints its paths.
  * @module
  */
 import * as assert from 'node:assert/strict'
@@ -14,18 +15,30 @@ import * as programs from '../sdk/programs.ts'
 
 const root = path.join(import.meta.dirname, '../..')
 const [, script, dist, command] = process.argv
-if (command) await host(dist, command)
+if (dist === 'build') build(command)
+else if (command) await host(dist, command)
 else await exchange()
+
+/** Returns the realm of a contract, whose scripts lie in `dir`. */
+function realm(dir, contract) {
+  // A retained function with more than 255 source positions needs a wide line table.
+  const wide = path.join(dir, 'wide.js')
+  fs.writeFileSync(wide, `globalThis.wide = x => {\n${'x++;\n'.repeat(300)}return x; };`)
+  const scripts = [path.join(root, 'tests/migration/settle.js'), path.join(root, 'tests/migration/image.js'), wide]
+  return { contract, scripts }
+}
+
+function build(part) {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'zembed-image-'))
+  if (part === 'core') return console.log(programs.core(realm(temp.path, 'ledger-1')))
+  for (const contract of ['ledger-1', 'ledger-2']) console.log(programs.library(realm(temp.path, contract)))
+}
 
 async function exchange() {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'zembed-image-'))
-  // A retained function with more than 255 source positions needs a wide line table.
-  const wide = path.join(temp.path, 'wide.js')
-  fs.writeFileSync(wide, `globalThis.wide = x => {\n${'x++;\n'.repeat(300)}return x; };`)
-  const scripts = [path.join(root, 'tests/migration/settle.js'), path.join(root, 'tests/migration/image.js'), wide]
-  const ledger = { contract: 'ledger-1', scripts }
+  const ledger = realm(temp.path, 'ledger-1')
   const native = programs.zig('sdk-image', ledger)
-  const changed = programs.zig('sdk-image', { contract: 'ledger-2', scripts })
+  const changed = programs.zig('sdk-image', realm(temp.path, 'ledger-2'))
 
   // The package on that realm: a copy whose one module holds it.
   const stage = path.join(temp.path, 'dist')
