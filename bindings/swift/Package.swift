@@ -1,15 +1,28 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// Zembed for Swift: the runtime core as a static library (`zig build swift`), driven through its
-// C ABI (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules.
+// Zembed for Swift: the runtime core as a static library, driven through its C ABI
+// (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules. `blood/tools/host.sh swift`
+// writes the library to `blood-out/swift` first. Linux has no xcframeworks, so a checkout links the
+// library itself there. The released package serves Apple systems alone.
+#if os(Linux)
+let core: Target = .systemLibrary(name: "CZembed", path: "../../blood-out/swift/headers/CZembed")
+let linked: [LinkerSetting] = [
+  .unsafeFlags(["-L\(Context.packageDirectory)/../../blood-out/swift"])
+]
+#else
+let core: Target = .binaryTarget(
+  name: "CZembed", path: "../../blood-out/swift/Zembed.xcframework")
+let linked: [LinkerSetting] = []
+#endif
+
 let package = Package(
   name: "Zembed",
   platforms: [.macOS(.v14), .iOS(.v17)],
   products: [.library(name: "Zembed", targets: ["Zembed"])],
   targets: [
-    .binaryTarget(name: "CZembed", path: "../../zig-out/swift/Zembed.xcframework"),
-    .target(name: "Zembed", dependencies: ["CZembed"]),
+    core,
+    .target(name: "Zembed", dependencies: ["CZembed"], linkerSettings: linked),
     // The transcript host of tests/sdk/parity.ts, which no product exports.
     .executableTarget(name: "Parity", dependencies: ["Zembed"], path: "Tests/Parity"),
     .executableTarget(name: "Approve", dependencies: ["Zembed"], path: "Examples/Approve"),

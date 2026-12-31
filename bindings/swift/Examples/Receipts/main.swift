@@ -1,6 +1,6 @@
-// Apply each backend change once, keyed on the operation ID of the guest call that made it.
-// Node's fs needs an xcframework built with `zig build swift -Dlib=node`, as Rust needs its
-// `node` feature.
+// Apply each backend change once, keyed on the operation ID of the guest call that made it. Node's
+// fs needs an xcframework built with `ZEMBED_IMAGE=node blood/tools/host.sh swift`, as Rust needs
+// its `node` feature.
 import Foundation
 import Zembed
 

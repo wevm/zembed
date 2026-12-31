@@ -1,5 +1,5 @@
 // Supply a deterministic clock and random source for reproducible runs in a web image, which
-// `zig build swift -Dlib=web` links, as Rust needs its `web` feature.
+// `ZEMBED_IMAGE=web blood/tools/host.sh swift` links, as Rust needs its `web` feature.
 import Zembed
 
 // These fixed values suit replay, not cryptographic use.

@@ -1,6 +1,6 @@
-// Answer a synchronous call that the runtime does not supply, while the cell waits inside it.
-// Sync tools need an xcframework built with `zig build swift -Dlib=web`, as Rust needs its `web`
-// feature.
+// Answer a synchronous call that the runtime does not supply, while the cell waits inside it. Sync
+// tools need an xcframework built with `ZEMBED_IMAGE=web blood/tools/host.sh swift`, as Rust needs
+// its `web` feature.
 import Zembed
 
 let runtime = try await Runtime.with(
