@@ -280,7 +280,7 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { sh
             out.push(up[last])
             if up[last] == '9' { i += tens.fill(mut out, mut up, plan.separator, count - 1 - i) }
         } else {
-            if plan.format is .Some(f) { push_formatted(mut out, f, n.to_f64() / scale.to_f64()) } else { push_plain(mut out, n, scale, places, width) }
+            if plan.format is .Some(f) { push_formatted(mut out, f, n.to_f64() / scale.to_f64()) } else { push_plain(mut out, n, places, width) }
             n = n.plus(step)
         }
         let more = i + 1 < count
@@ -315,13 +315,16 @@ priv fn count_up(mut digits: Vec<u8>) {
     digits[0] = '1'
 }
 
-priv fn push_plain(mut out: Vec<u8>, n: shell.Wide, scale: shell.Wide, places: u32, width: u64) {
+priv fn push_plain(mut out: Vec<u8>, n: shell.Wide, places: u32, width: u64) {
     if n.negative() { out.push('-') }
-    let parts = n.abs().divided(scale)
-    parts.quotient.push(mut out, width.saturating_sub(if n.negative() { 1 } else { 0 }))
+    let whole = std.num.max(width.saturating_sub(if n.negative() { 1 } else { 0 }), 1)
+    n.abs().push(mut out, whole + places.to_u64())
     if places == 0 { return }
+    // The places move one byte on, to make room for the point.
+    let point = out.len() - places.to_u64()
     out.push('.')
-    parts.rest.push(mut out, places.to_u64())
+    for k in 0..places.to_u64() { out[out.len() - 1 - k] = out[out.len() - 2 - k] }
+    out[point] = '.'
 }
 
 priv fn push_formatted(mut out: Vec<u8>, f: Format, v: f64) {
