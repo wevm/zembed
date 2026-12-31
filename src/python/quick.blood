@@ -170,8 +170,8 @@ priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
 /// exact list or tuple, or a store of one to a slice of an exact list. Returns the fuel both charge,
 /// with the bytes that `exec` allocates for them, or 0 to leave both to `exec`.
 pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> u64 {
-    if pc + 16 > w.code_end - w.code { return 0 }
-    let next: python.code.Op = OPS[w.word(vm, pc + 8) & 0xFF]
+    if w.code + pc + 8 > w.code_last { return 0 }
+    let next: python.code.Op = OPS[w.word_at(vm, pc + 8) & 0xFF]
     if next != .BinarySubscr && next != .StoreSubscr { return 0 }
     let .Some(bounds) = vm.slice_bounds(w.range(sp - parts, sp)) else { return 0 }
     let at = sp - parts - 1
@@ -272,7 +272,7 @@ priv fn Vm.write_slice(mut vm: Vm, list: Value, value: Value, b: SliceBounds) ->
 /// method function.
 pub fn Vm.quick_super(mut vm: Vm, w: Window, pc: u64, sp: u64) -> bool {
     if w.at(vm, sp.wrapping_sub(1)) != Vm.make_ref(vm.class(.Super)) { return false }
-    let next = w.word(vm, pc + 8)
+    let next = w.word_at(vm, pc + 8)
     if OPS[next & 0xFF] != python.code.Op.LoadMethod { return false }
     let layout = vm.code_layout(vm.cell_values(w.owner))
     if layout.argcount == 0 || layout.ncells != 0 { return false }

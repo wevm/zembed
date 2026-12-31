@@ -1,0 +1,46 @@
+// The opcode bytes that the hot loop runs itself (`loop.blood`), each the tag of the instruction of its
+// name in `python.code.Op`.
+//
+// The loop matches the byte of an instruction rather than an `Op`, which would take a table lookup
+// before each jump. A pattern takes a constant only when a literal defines it, so the numbers stand
+// here, and a test compares them with the tags. A byte with no name here goes to the slow path.
+namespace python.opcode
+
+pub const NOP: u8 = 0
+pub const POP_TOP: u8 = 1
+pub const COPY: u8 = 2
+pub const SWAP: u8 = 3
+pub const LOAD_CONST: u8 = 4
+pub const LOAD_FAST: u8 = 5
+pub const STORE_FAST: u8 = 6
+pub const LOAD_DEREF: u8 = 8
+pub const STORE_DEREF: u8 = 9
+pub const LOAD_GLOBAL: u8 = 15
+pub const STORE_GLOBAL: u8 = 16
+pub const LOAD_NAME: u8 = 18
+pub const STORE_NAME: u8 = 19
+pub const LOAD_ATTR: u8 = 25
+pub const STORE_ATTR: u8 = 26
+pub const LOAD_METHOD: u8 = 28
+pub const BINARY_OP: u8 = 29
+pub const INPLACE_OP: u8 = 30
+pub const UNARY_OP: u8 = 31
+pub const COMPARE_OP: u8 = 32
+pub const IS_OP: u8 = 33
+pub const CONTAINS_OP: u8 = 34
+pub const BINARY_SUBSCR: u8 = 35
+pub const STORE_SUBSCR: u8 = 36
+pub const BUILD_TUPLE: u8 = 39
+pub const LIST_APPEND: u8 = 44
+pub const UNPACK_SEQUENCE: u8 = 53
+pub const JUMP: u8 = 55
+pub const POP_JUMP_IF_FALSE: u8 = 56
+pub const POP_JUMP_IF_TRUE: u8 = 57
+pub const POP_JUMP_IF_NONE: u8 = 58
+pub const POP_JUMP_IF_NOT_NONE: u8 = 59
+pub const FOR_ITER: u8 = 61
+pub const CALL: u8 = 62
+pub const CALL_METHOD: u8 = 65
+pub const RETURN_VALUE: u8 = 68
+pub const YIELD_VALUE: u8 = 69
+pub const RETURN_CONST: u8 = 97

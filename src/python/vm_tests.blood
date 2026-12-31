@@ -214,3 +214,47 @@ SyntaxError: name capture 'x' makes remaining patterns unreachable (f, line 0) V
 
 """
 }
+
+test "each opcode byte of the loop is the tag of its instruction" {
+    let bytes: Vec<(u8, python.code.Op)> = [
+        (python.opcode.NOP, .Nop),
+        (python.opcode.POP_TOP, .PopTop),
+        (python.opcode.COPY, .Copy),
+        (python.opcode.SWAP, .Swap),
+        (python.opcode.LOAD_CONST, .LoadConst),
+        (python.opcode.LOAD_FAST, .LoadFast),
+        (python.opcode.STORE_FAST, .StoreFast),
+        (python.opcode.LOAD_DEREF, .LoadDeref),
+        (python.opcode.STORE_DEREF, .StoreDeref),
+        (python.opcode.LOAD_GLOBAL, .LoadGlobal),
+        (python.opcode.STORE_GLOBAL, .StoreGlobal),
+        (python.opcode.LOAD_NAME, .LoadName),
+        (python.opcode.STORE_NAME, .StoreName),
+        (python.opcode.LOAD_ATTR, .LoadAttr),
+        (python.opcode.STORE_ATTR, .StoreAttr),
+        (python.opcode.LOAD_METHOD, .LoadMethod),
+        (python.opcode.BINARY_OP, .BinaryOp),
+        (python.opcode.INPLACE_OP, .InplaceOp),
+        (python.opcode.UNARY_OP, .UnaryOp),
+        (python.opcode.COMPARE_OP, .CompareOp),
+        (python.opcode.IS_OP, .IsOp),
+        (python.opcode.CONTAINS_OP, .ContainsOp),
+        (python.opcode.BINARY_SUBSCR, .BinarySubscr),
+        (python.opcode.STORE_SUBSCR, .StoreSubscr),
+        (python.opcode.BUILD_TUPLE, .BuildTuple),
+        (python.opcode.LIST_APPEND, .ListAppend),
+        (python.opcode.UNPACK_SEQUENCE, .UnpackSequence),
+        (python.opcode.JUMP, .Jump),
+        (python.opcode.POP_JUMP_IF_FALSE, .PopJumpIfFalse),
+        (python.opcode.POP_JUMP_IF_TRUE, .PopJumpIfTrue),
+        (python.opcode.POP_JUMP_IF_NONE, .PopJumpIfNone),
+        (python.opcode.POP_JUMP_IF_NOT_NONE, .PopJumpIfNotNone),
+        (python.opcode.FOR_ITER, .ForIter),
+        (python.opcode.CALL, .Call),
+        (python.opcode.CALL_METHOD, .CallMethod),
+        (python.opcode.RETURN_VALUE, .ReturnValue),
+        (python.opcode.YIELD_VALUE, .YieldValue),
+        (python.opcode.RETURN_CONST, .ReturnConst),
+    ]
+    for (byte, op) in bytes { assert byte.to_u32() == op.tag().to_u32() }
+}
