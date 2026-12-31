@@ -671,8 +671,6 @@ blood$python_python.image.start
 blood$python_python.text.new_str
 blood$python_python.text.new_str_chars
 blood$python_python.Heap.str_cell
-blood$python_python.Heap.alloc
-blood$python_python.Heap.bump
 blood$python_python.text.intern
 blood$python_python.text.hash_bytes
 blood$python_python.coll.dict_find_str
@@ -683,7 +681,6 @@ blood$python_python.ops.hash_of
 blood$python_python.coll.dict_get_hashed
 blood$python_python.coll.find
 blood$python_python.coll.list_items
-blood$python_python.Heap.load
 blood$python_python.text.first_hash
 blood$python_python.coll.dict_set_hashed
 blood$python_python.coll.insert_absent
@@ -692,6 +689,7 @@ blood$python_python.Heap.alloc_values
 blood$python_python.coll.list_append
 blood$python_python.coll.list_reserve
 blood$python_python.coll.list_capacity
+blood$python_python.Heap.bump
 blood$python_python.imports.dirname
 blood$python_python.Vm.vals
 blood$python_python.Vm.start
@@ -775,22 +773,21 @@ blood$python_python.compiler.Compiler.const_index
 blood$python_python.imports.materialize
 blood$python_python.Heap.fill_vals
 blood$python_python.Heap.new_raw
+blood$python_python.Heap.alloc
 blood$python_python.imports.const_tuple
 blood$python_python.imports.name_tuple
 blood$python_python.nat_ucd.identifier
 blood$python_python.object.new_tuple
 blood$python_python.code.store_layout
-blood$python_python.call.new_frame
 blood$python_python.Vm.layout_of
 blood$python_python.code.load_layout
-blood$python_python.Heap.take_frame
+blood$python_python.call.frame_of
 blood$python_python.Vm.enter
 blood$python_python.Vm.set_frame_int
 blood$sdk_sdk.Asking.python_slice
 blood$python_python.Vm.run
 blood$python_python.Vm.hot
 blood$python_python.Vm.read_code
-blood$python_python.Vm.framed
 blood$python_python.Vm.exec
 blood$python_python.Vm.name_at
 blood$python_python.Vm.remember_global
@@ -806,7 +803,6 @@ blood$python_python.object.tuple_len
 blood$python_python.object.first_in
 blood$python_python.natives.call
 blood$python_python.Vm.charge
-blood$python_python.call.Args.at
 blood$python_python.object.is_subclass
 blood$python_python.natives.run
 blood$python_python.nat_coll.native
@@ -815,10 +811,10 @@ blood$python_python.object.class_of
 blood$python_python.Vm.dispatch
 blood$python_python.Vm.settled
 blood$python_python.Vm.is_lazy_import
+blood$python_python.Vm.framed
 __blood_drop_t_Heap
 blood$python_python.call.prepare_with
 blood$python_python.call.call_function
-blood$python_python.call.fill_cells
 blood$python_python.call.lazy_result
 blood$python_python.Vm.load_global
 blood$python_python.Vm.load_method
@@ -914,6 +910,7 @@ blood$python_python.Vm.load_name
 blood$python_python.Vm.names_dict
 blood$python_python.Vm.builtins_get
 blood$python_python.Vm.call_op
+blood$python_python.call.Args.at
 blood$python_python.ops.native_str
 blood$python_python.text.Buf.add
 blood$python_python.text.cell_of
@@ -948,8 +945,8 @@ blood$shell_shell.Traps.take
 blood$shell_shell.Shell.drop_out
 blood$shell_shell.Shell.external
 blood$shell_shell.last_index_of
-blood$shell_shell.is_provided
 blood$shell_shell.Shell.provides
+blood$shell_shell.is_provided
 blood$shell_shell.Shell.hashed_path
 blood$shell_shell.Shell.look_path
 blood$shell_shell.in_dir
@@ -966,12 +963,12 @@ blood$shell_shell.find_tool
 __blood_drop_t_Hashed
 blood$python_python.parser.Parser.aug_op
 blood$python_python.parser.Parser.span_from
-blood$python_python.Vm.enter_init
 blood$python_python.Vm.cached_init
 blood$python_python.Vm.call_builtin_class
 blood$python_python.call.native_new
 blood$python_python.natives.construct
 blood$python_python.call.prepend
+blood$python_python.Vm.room
 blood$python_python.call.scratch
 blood$python_python.natives.makes
 blood$python_python.ops.unbox
@@ -1091,6 +1088,7 @@ zembed_pages_serves
 blood$js_js.Vm.committed
 blood$sdk_sdk.Runtime.wrap
 blood$cell_cell.Cell.global
+blood$js_js.Vm.key
 blood$js_js.Heap.latin1
 blood$js_js.Heap.alloc_unset
 blood$js_js.Vm.get_prop
@@ -1422,6 +1420,7 @@ blood$shell_shell.Shell.parks_mid_stream
 blood$shell_shell.syntax.Tree.view_text
 blood$shell_shell.syntax.op_end
 blood$shell_shell.Shell.read_file
+blood$python_python.Vm.enter_function
 blood$python_python.Heap.keep_frame
 blood$js_js.compiler.Compiler.declaration
 blood$js_js.compiler.Compiler.skip_pattern
@@ -1429,19 +1428,17 @@ blood$js_js.compiler.Compiler.named_value
 blood$js_js.compiler.Compiler.bind_pattern
 blood$js_js.compiler.bind_name
 blood$js_js.compiler.Compiler.is
+blood$js_js.compiler.push_scope
 blood$js_js.compiler.Compiler.using_ahead
 blood$js_js.compiler.Texts.put_units
-blood$js_js.compiler.push_scope
 blood$shell_shell.syntax.scan
 blood$shell_shell.syntax.parens
 blood$shell_shell.syntax.emit
 blood$shell_shell.Shell.resume
 blood$python_python.compiler.Compiler.aug_assign
 blood$python_python.Vm.code_int
-blood$python_python.store_head
 blood$js_js.compiler.Compiler.for_statement
 blood$js_js.compiler.Compiler.reset_completion
-blood$js_js.compiler.Compiler.open_scope
 blood$js_js.compiler.for_head
 blood$js_js.compiler.for_target_ahead
 blood$js_js.compiler.Compiler.ends_value
@@ -1457,6 +1454,7 @@ blood$js_js.compiler.Compiler.store
 blood$js_js.compiler.store_name
 blood$js_js.compiler.load_for_update
 blood$js_js.compiler.Compiler.pop_loop
+blood$js_js.compiler.Compiler.patch_chain
 blood$js_js.run.run_loops
 blood$js_js.loop.run
 blood$js_js.loop.decode
@@ -1535,7 +1533,6 @@ blood$python_python.compiler.Compiler.defaults
 blood$python_python.compiler.Compiler.annotations
 blood$python_python.compiler.Compiler.function_unit
 blood$python_python.compiler.Compiler.keep_doc
-blood$std.Eq_for_u64
 blood$python_python.coll.fast_items
 blood$python_python.nat_coll.of_sequence
 blood$shell_shell.Shell.debug_arith
@@ -1543,7 +1540,6 @@ blood$shell_shell.Shell.arith_part
 blood$shell_shell.Shell.has_others
 blood$python_python.object.is_builtin_class
 blood$python_python.parser.Parser.star_expression
-blood$python_python.mod_floor
 blood$python_python.compiler.Compiler.has_star
 blood$python_python.coll.iter_items
 blood$python_python.nat_coll.one_at_most
@@ -1565,7 +1561,6 @@ blood$shell_shell.cmd.headtail.parse
 blood$shell_shell.Shell.take_in
 blood$python_python.NameMap.place
 blood$python_python.coll.grow_small
-blood$python_python.object.tuple_items
 blood$python_python.compiler.Compiler.sequence
 blood$js_js.compiler.Compiler.enter
 blood$shell_shell.syntax.subs_of
@@ -1607,6 +1602,7 @@ blood$python_python.Vm.prelude_value
 blood$python_python.Vm.prepare_tail
 blood$python_python.ops.fast_truth
 blood$python_python.call.returns_instance
+blood$std.Eq_for_u64
 blood$python_python.Vm.prelude_tail
 blood$python_python.Vm.is_plain_function
 blood$python_python.Outcome.as_frame
@@ -1615,6 +1611,7 @@ __blood_drop_t_ChangedLink
 blood$shell_shell.Shell.volume_file
 blood$shell_shell.Shell.volume_path
 blood$python_python.Arena.list_consts
+blood$python_python.object.tuple_items
 blood$python_python.symtable.Scope.deref_index
 blood$python_python.parser.Parser.is_word
 blood$python_python.Vm.truth_or_call
@@ -1858,7 +1855,6 @@ blood$python_python.ops.compare
 blood$python_python.ops.native_compare
 blood$python_python.ops.repeat
 blood$python_python.ops.int_arg
-blood$python_python.Vm.enter_method
 blood$python_python.Vm.claim_attr_site
 blood$js_js.compiler.declare_parameters
 blood$js_js.compiler.initialize_parameters
@@ -1898,9 +1894,9 @@ blood$python_python.text.count_chars
 blood$python_python.text.new_str_chars_at
 blood$python_python.num.hash_int
 blood$python_python.compiler.Compiler.dict
+blood$python_python.call.Args.count
 blood$python_python.text.next_cp
 blood$python_python.Vm.claim_new_site
-blood$python_python.Heap.store
 blood$js_js.compiler.Compiler.ts_parameter_type
 blood$js_js.compiler.parameter
 blood$js_js.loop.Projection.field
@@ -1922,7 +1918,6 @@ blood$std.clamp_within
 blood$python_python.text.new_str_at
 blood$python_python.Vm.prepared_mode
 blood$python_python.parser.Parser.stmt
-blood$python_python.call.Args.count
 blood$python_python.coll.extend_with
 blood$python_python.ops.num_cmp
 blood$python_python.nat_num.native
@@ -1959,6 +1954,7 @@ blood$python_python.parser.Parser.raise_stmt
 blood$python_python.parser.Parser.expr_list
 blood$python_python.parser.Parser.check_delete
 blood$python_python.compiler.Compiler.delete
+blood$python_python.call.fill_cells
 blood$python_python.ops.set_item
 blood$python_python.seq.native_set_item
 blood$python_python.Vm.reclaim
@@ -1970,7 +1966,6 @@ blood$python_python.Vm.copy_every
 blood$python_python.ops.kind_of
 blood$python_python.text.encode_cp
 blood$python_python.text.new_blank
-blood$python_python.Heap.try_bump
 blood$js_js.compiler.Compiler.function_declaration
 blood$js_js.compiler.Compiler.function_name
 blood$js_js.loop.read_leaf
@@ -1999,7 +1994,6 @@ blood$shell_shell.Shell.bad_combination
 blood$shell_shell.Shell.declare_one
 __blood_drop_t_Operand
 blood$shell_shell.Vars.leave
-blood$std.i64.abs
 __blood_drop_t_Vec_Found
 __blood_drop_t_Buf_Found
 blood$shell_shell.Shell.list_kinds
@@ -2088,7 +2082,6 @@ __blood_drop_t_Option_Block
 blood$python_python.nat_core.exec_or_eval
 blood$std.find_byte_near
 blood$python_python.coll.dict_set_if_native
-blood$python_python.Vm.room
 blood$python_python.trim_start
 blood$python_python.nat_core.issubclass
 blood$python_python.ops.native_repr
@@ -2161,6 +2154,7 @@ blood$shell_shell.glob.simple
 blood$shell_shell.Shell.builtin_printf
 blood$shell_shell.Shell.printf_number
 blood$shell_shell.parse_u32
+blood$std.i64.abs
 blood$shell_shell.Shell.printf_bits
 blood$shell_shell.strto_int
 blood$shell_shell.Printf.pad
@@ -2257,7 +2251,6 @@ blood$std.Vec.copy_within
 blood$python_python.bigint.div_row
 blood$std.div_rem_wide_nonzero_hi
 blood$python_python.call.find_param
-blood$python_python.Vm.new_cells
 blood$python_python.Vm.bind_cells
 blood$python_python.parser.Parser.from_stmt
 blood$python_python.imports.find_on_path
@@ -2290,7 +2283,6 @@ blood$python_python.nat_str.at_most
 blood$python_python.nat_str.int_arg
 blood$python_python.nat_coll.sort_values
 blood$python_python.nat_coll.sort_kind
-blood$python_python.seq.scalar_num
 blood$python_python.text.Buf.cp
 blood$python_python.nat_coll.of_set
 blood$python_python.nat_rand.Order.less
@@ -2408,10 +2400,12 @@ blood$python_python.nat_core.type_qualname
 blood$python_python.object.type_set_attr
 blood$python_python.object.note_special
 blood$python_python.seq.normalize
+blood$python_python.seq.scalar_num
 blood$std.rt.buf_regrow_u8_val_aligned
 blood$python_python.nat_coll.sort_prefix
 blood$python_python.text.write_repr
 blood$python_python.object.plain_slot
+blood$python_python.Vm.enter_method
 blood$python_python.slots.get
 blood$python_python.slots.load
 blood$python_python.nat_coll.set_self
@@ -2447,10 +2441,10 @@ blood$python_python.ops.percent_format
 blood$python_python.nat_str.percent_fast
 blood$python_python.Vm.contains_op
 blood$python_python.seq.native_contains
+blood$python_python.Heap.load
 blood$python_python.nat_coll.index_of
 blood$python_python.nat_coll.list_drop
 blood$python_python.coll.drop_slot
-blood$python_python.div_floor
 blood$python_python.num.floor_divmod
 blood$python_python.bigint.divmod
 blood$python_python.num.cmp
@@ -2820,6 +2814,7 @@ blood$python_python.nat_num.float_from_text
 blood$python_python.nat_num.ascii_digits
 blood$python_python.trim_end
 blood$python_python.num.parse_unsigned
+blood$python_python.nat_misc.set_call_field
 blood$python_python.nat_misc.set_field
 blood$python_python.nat_lib.native
 blood$python_python.nat_lib.unary
@@ -2839,6 +2834,7 @@ blood$python_python.num.write_base
 blood$python_python.bigint.funnel
 blood$python_python.num.format
 blood$python_python.nat_num.format
+blood$python_python.Vals.slot
 blood$python_python.nat_num.kept
 blood$python_python.text.format_str
 blood$python_python.text.checked
@@ -2872,8 +2868,8 @@ blood$python_python.seq.set_op
 blood$python_python.coll.set_merge
 blood$python_python.coll.set_resize
 blood$python_python.seq.set_symmetric_in_place
-__blood_retain_t_Vec_NumberEntry
-__blood_retain_t_Buf_NumberEntry
+__blood_retain_t_Vec_u64
+__blood_retain_t_Buf_u64
 blood$std.copy_u32_plane
 blood$python_python.nat_coll.compare_keys
 blood$python_python.nat_coll.compare_text
@@ -2945,6 +2941,7 @@ blood$js_js.array_loop.prepare
 blood$js_js.trace.Trace.carries_numbers
 blood$js_js.array_loop.data
 blood$js_js.generator.start
+blood$js_js.has_prototype
 blood$js_js.Vm.make_prototype
 blood$js_js.iter.start_protocol
 blood$js_js.symbol.native
