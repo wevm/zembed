@@ -1,4 +1,4 @@
-// Ports src/liveness.zig at 6818f0cd.
+// Ports src/liveness.zig at v0.46.1.
 //
 // Compute local roots at collection, outside dispatch and the serialized program. A pass solves
 // 32 registers over the CFG in registers.zig. Keep the entire temporary window: its operands can

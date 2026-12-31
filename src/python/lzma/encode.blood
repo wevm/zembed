@@ -1,4 +1,4 @@
-// Ports the LZMA1 encoder of src/python/nat_lzma.zig at 540b43a6. It writes each byte as a literal
+// Ports the LZMA1 encoder of src/python/nat_lzma.zig at v0.46.1. It writes each byte as a literal
 // through the range coder, then the end marker, so a stream with no repeats has liblzma's bytes.
 namespace python.lzma
 

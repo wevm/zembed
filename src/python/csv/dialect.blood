@@ -1,4 +1,4 @@
-// Ports the dialects and the fast paths of src/python/nat_csv.zig at 540b43a6.
+// Ports the dialects and the fast paths of src/python/nat_csv.zig at v0.46.1.
 namespace python.csv
 
 /// The quoting rules, as the csv module numbers them.

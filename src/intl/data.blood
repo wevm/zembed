@@ -1,9 +1,9 @@
-// Ports src/intl/data.zig at 6818f0cd: Intl table files, read in place. src/intl/README.md
+// Ports src/intl/data.zig at v0.46.1: Intl table files, read in place. src/intl/README.md
 // documents the layout, which `src/intl/gen/zint.mjs` writes. A file is a header, a directory of
 // u16 tables, string ends and a UTF-8 pool.
 //
 // Blood links no locale data here. `Source` holds every file as a view the program lends, where
-// Zig embeds English and the shared tables: `blood/tools/realm` writes them for a program.
+// Zig embeds English and the shared tables: `tools/realm` writes them for a program.
 namespace intl.data
 
 const VERSION: u16 = 1

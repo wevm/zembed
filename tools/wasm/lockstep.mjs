@@ -1,7 +1,7 @@
 /**
  * @module Compare two builds of zembed-cell.wasm call by call.
  *
- * node --no-warnings blood/tools/wasm/lockstep.mjs EXPECTED ACTUAL [--checks N] [CASE.js ...]
+ * node --no-warnings tools/wasm/lockstep.mjs EXPECTED ACTUAL [--checks N] [CASE.js ...]
  *
  * Both modules run each case of tests/js. Every status, report and waiting list must be equal, and
  * a snapshot may differ only in its clock, seed and checksum bytes. Each module then thaws the other

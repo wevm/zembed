@@ -1,4 +1,4 @@
-// Ports the decoders of src/python/nat_codecs.zig at 540b43a6.
+// Ports the decoders of src/python/nat_codecs.zig at v0.46.1.
 namespace python.codecs
 
 /// Decodes `data` from `at` onto the text `out`. Unless `is_final`, a sequence cut at the end stays

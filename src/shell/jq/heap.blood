@@ -1,4 +1,4 @@
-// Ports the values of src/shell/jq/json.zig at 540b43a6. Objects keep the order of their keys, and a
+// Ports the values of src/shell/jq/json.zig at v0.46.1. Objects keep the order of their keys, and a
 // number keeps the text of its literal until arithmetic replaces it, as in jq 1.7.1.
 //
 // Every value is plain data. Its text, elements or members are a span of one of the lists of a `Heap`,

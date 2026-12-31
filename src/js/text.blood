@@ -1,4 +1,4 @@
-// Ports the string cells of src/heap.zig at 6818f0cd.
+// Ports the string cells of src/heap.zig at v0.46.1.
 namespace js
 
 /// A string of `len` code units, narrow or wide, its units zero.

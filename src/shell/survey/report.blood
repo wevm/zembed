@@ -1,4 +1,4 @@
-// Ports `Report` of src/shell/inspect.zig at 6818f0cd: what an inspection found, and its JSON in the
+// Ports `Report` of src/shell/inspect.zig at v0.46.1: what an inspection found, and its JSON in the
 // SDKs' wire shape.
 namespace shell.survey
 

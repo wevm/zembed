@@ -1,4 +1,4 @@
-// Ports src/python/coll.zig at 540b43a6.
+// Ports src/python/coll.zig at v0.46.1.
 //
 // Lists. `dict.blood` holds the dicts of that file, and `set.blood` its sets.
 namespace python.coll

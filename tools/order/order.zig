@@ -5,9 +5,9 @@
 //! keeps its mark, since it may be fast only for having one: record a second time on a program built
 //! with the new list. This needs Linux on x86-64 and static programs with symbols:
 //!
-//! (cd blood && for app in zembed_cell cell_snap; do blood build apps/$app --release --symbols \
+//! (for app in zembed_cell cell_snap; do blood build src/apps/$app --release --symbols \
 //!     --target x86_64-unknown-linux-musl -o /tmp/$app; done)
-//! zig run blood/tools/order/order.zig -- /tmp/zembed_cell /tmp/cell_snap
+//! zig run tools/order/order.zig -- /tmp/zembed_cell /tmp/cell_snap
 //!
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
 //! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
@@ -16,7 +16,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;
 
-const output = "blood/tools/order/functions.txt";
+const output = "tools/order/functions.txt";
 const workloads = "bench/workloads.txt";
 const breakpoint: u8 = 0xCC;
 /// Where `PTRACE_GETREGS` puts the instruction pointer on x86-64.
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try trace(functions, cell, session, @intCast(cases.len), &place);
     try sample(functions, cell, session, bench);
-    const list = try std.Io.Dir.cwd().readFileAlloc(init.io, "blood/tools/order/natives.js", arena, .unlimited);
+    const list = try std.Io.Dir.cwd().readFileAlloc(init.io, "tools/order/natives.js", arena, .unlimited);
     var scripts = std.mem.tokenizeScalar(u8, list, '\n');
     while (scripts.next()) |source| {
         if (std.mem.startsWith(u8, source, "//")) continue;
@@ -135,7 +135,7 @@ pub fn main(init: std.process.Init) !void {
 
 const Script = struct { name: []const u8, source: []const u8 };
 
-/// The cases of `workloads`, as `bench cells` reads them (blood/apps/bench/text.blood): the lines
+/// The cases of `workloads`, as `bench cells` reads them (src/apps/bench/text.blood): the lines
 /// `## KEY: VALUE` after `## case: NAME`, then the source, or a file beside it that `file` names.
 fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator) ![]const Script {
     const text = try std.Io.Dir.cwd().readFileAlloc(init.io, workloads, arena, .unlimited);

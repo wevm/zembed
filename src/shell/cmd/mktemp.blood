@@ -1,4 +1,4 @@
-// Ports `mktemp` of src/shell/meta.zig at 6818f0cd. A `-t` argument without X's is a prefix, and each
+// Ports `mktemp` of src/shell/meta.zig at v0.46.1. A `-t` argument without X's is a prefix, and each
 // of several templates makes a name, both as BSD does.
 namespace shell.cmd.meta
 

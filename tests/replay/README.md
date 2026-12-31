@@ -24,8 +24,8 @@ the snapshot hashes that cover them.
 
 ```sh
 # Build the replayer, then run each recording. A difference names its cell and exits with 1.
-blood/tools/images.sh realm esnext
-(cd blood && blood build apps/conform --release -o /tmp/conform)
+tools/images.sh realm esnext
+blood build src/apps/conform --release -o /tmp/conform
 for file in tests/replay/*.xz; do xz -dc "$file" | /tmp/conform --replay || echo "$file differs"; done
 ```
 

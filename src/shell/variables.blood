@@ -1,4 +1,4 @@
-// Ports the builtins `unset`, `set` and `shopt` of src/shell/builtins.zig at 6818f0cd.
+// Ports the builtins `unset`, `set` and `shopt` of src/shell/builtins.zig at v0.46.1.
 namespace shell
 
 const SET_USAGE: [u8] = "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]"

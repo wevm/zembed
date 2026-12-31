@@ -1,4 +1,4 @@
-// Ports `Steps` and `Scoped.begin` of src/sdk/root.zig at 6818f0cd: a fresh run or a session's
+// Ports `Steps` and `Scoped.begin` of src/sdk/root.zig at v0.46.1: a fresh run or a session's
 // turn that its host drives by step and settle (006-host-abi). After each step the host runs the
 // work and settles each token once.
 //

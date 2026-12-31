@@ -5,7 +5,7 @@ It checks both reports against independent expectations, including the absence o
 Only Wasm runs the additional connected workspace case.
 
 ```sh
-# Run all three images with Node 24 and the tools of blood/tools/host.sh.
+# Run all three images with Node 24 and the tools of tools/host.sh.
 for lib in esnext web node; do node --no-warnings tests/lib/run.mjs $lib; done
 ```
 

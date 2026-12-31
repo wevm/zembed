@@ -1,4 +1,4 @@
-// Ports the property operations of src/vm.zig at 6818f0cd.
+// Ports the property operations of src/vm.zig at v0.46.1.
 namespace js
 
 /// Property flags: hidden from enumeration, read-only, an accessor whose value is an `Accessor`

@@ -1,4 +1,4 @@
-// Ports src/python/bigint.zig at 540b43a6.
+// Ports src/python/bigint.zig at v0.46.1.
 //
 // Magnitudes as little-endian `u64` limbs in the heap. Every function takes its buffers from the
 // caller and allocates nothing. Multiplication is schoolbook with a linear path for a one-limb

@@ -1,4 +1,4 @@
-// Ports scrypt's memory-hard mix from src/python/nat_hash.zig at 540b43a6 (RFC 7914).
+// Ports scrypt's memory-hard mix from src/python/nat_hash.zig at v0.46.1 (RFC 7914).
 namespace python.digest
 
 /// Salsa20/8's core on 16 words in place.

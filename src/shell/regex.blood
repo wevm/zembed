@@ -1,4 +1,4 @@
-// Ports src/shell/regex.zig at 6818f0cd: POSIX extended regular expressions with `\w`, `\s`, `\b`
+// Ports src/shell/regex.zig at v0.46.1: POSIX extended regular expressions with `\w`, `\s`, `\b`
 // and back references, for `[[ =~ ]]`, grep, sed and awk.
 //
 // An expression becomes postfix tokens and then an automaton of indexed instructions. The search

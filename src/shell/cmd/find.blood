@@ -1,4 +1,4 @@
-// The `find` command: start paths, options, and the walk. Ports src/shell/find.zig at 6818f0cd.
+// The `find` command: start paths, options, and the walk. Ports src/shell/find.zig at v0.46.1.
 //
 // `find_expression.blood` parses the expression into a tree of `Node`, and `find_evaluate.blood`
 // walks it for each file with a stack. An expression with `-exec` becomes a script that runs in a

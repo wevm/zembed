@@ -1,4 +1,4 @@
-// Ports tests/sim/shell.zig at 22f80cc7: the shell's processes and the volume they write, under seeded
+// Ports tests/sim/shell.zig at v0.46.1: the shell's processes and the volume they write, under seeded
 // schedules, volume faults and small memories. A seed draws the script that it draws in Zig, and the
 // generator writes what bash prints for it.
 //

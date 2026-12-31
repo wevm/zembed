@@ -70,7 +70,7 @@ test "a reader that trusts the pool's offset is caught" {
 }
 
 // The offsets of the string ends, the pool and the directory, each past the end or in the header, as
-// the Zig test of src/sdk/root.test.zig at c4ca77f7 sets them.
+// the Zig test of src/sdk/root.test.zig at v0.46.1 sets them.
 test "a locale file whose offsets lie outside it is refused" {
     let world = provide { std.sys.SystemFs } { intl.world_tests.files("de") }
     let len = world.bytes[0].len().to_u32()

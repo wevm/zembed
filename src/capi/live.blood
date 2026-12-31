@@ -1,4 +1,4 @@
-// Ports `zembed_live_claim` and `zembed_live_execute` of src/abi/exports.zig at 6818f0cd: a
+// Ports `zembed_live_claim` and `zembed_live_execute` of src/abi/exports.zig at v0.46.1: a
 // session of one live mount, which its host's worker answers.
 namespace capi
 

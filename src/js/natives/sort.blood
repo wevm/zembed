@@ -1,4 +1,4 @@
-// Ports the merge sort of src/natives.zig at 6818f0cd.
+// Ports the merge sort of src/natives.zig at v0.46.1.
 //
 // `builtins.js`'s `mergeSort` drives a stable bottom-up merge sort with `sort_step`. A state
 // array holds `SORT_HEAD` registers and then a buffer as long as the items. Each pass merges

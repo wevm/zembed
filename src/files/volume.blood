@@ -1,4 +1,4 @@
-// Ports the state and the request path of `Volume` in src/files/volume.zig at 6818f0cd.
+// Ports the state and the request path of `Volume` in src/files/volume.zig at v0.46.1.
 //
 // One in-memory /work tree beside host backends mounted at their own paths, or one host backend
 // in place of the tree. The owner serializes calls and binds versions to its identity. A path

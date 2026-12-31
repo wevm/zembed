@@ -1,5 +1,5 @@
 // Ports `Backend`, `Entries` and `Stat` of src/files/volume.zig and `Overlay.Commit` of
-// src/files/overlay.zig at 6818f0cd as one service. types.blood describes the design.
+// src/files/overlay.zig at v0.46.1 as one service. types.blood describes the design.
 namespace files
 
 /// One entry kind in an external backend. A `Link` reads as its target's path.

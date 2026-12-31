@@ -1,9 +1,9 @@
-// Ports tools/pack.zig, and `prefix` and `unpack` of src/lz.zig, at 6818f0cd.
+// Ports tools/pack.zig, and `prefix` and `unpack` of src/lz.zig, at v0.46.1.
 //
 // `wasm_pack BASE IN OUT` compresses the active data segments of the linked Wasm module IN, which lie
 // at the address BASE and above, and writes the module to OUT. The start function restores the
 // original bytes before the host can call an export: it is the export `zcc_unpack`, which OUT no
-// longer exports. blood/apps/zembed_cell_wasm/shim.c and blood/capi/js.inc.h hold it.
+// longer exports. src/apps/zembed_cell_wasm/shim.c and src/capi/js.inc.h hold it.
 //
 // The packed data unpacks in place. It lies at the end of the restored bytes, after a gap that keeps
 // the reader ahead of the writer, and eight bytes at BASE state where it starts and ends.

@@ -1,4 +1,4 @@
-// Ports the collections and iterators of src/natives.zig at 6818f0cd.
+// Ports the collections and iterators of src/natives.zig at v0.46.1.
 //
 // A collection keeps its entries in insertion order in `a`: `b` entries used, `c` live, a
 // deleted entry's key a hole. From `INDEX_MIN` entries on, `d` holds a hash index over them:

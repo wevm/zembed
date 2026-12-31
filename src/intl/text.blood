@@ -1,5 +1,5 @@
 // The bytes Intl's modules read and write: fields of a list, ASCII letters, code points, and a
-// writer with a fixed room, as the fixed `std.Io.Writer` of src/intl at 6818f0cd.
+// writer with a fixed room, as the fixed `std.Io.Writer` of src/intl at v0.46.1.
 namespace intl
 
 /// Why an operation stopped. A `Range` or `Type` refusal has its message in `intl.spec.Ctx`.

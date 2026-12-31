@@ -1,4 +1,4 @@
-// The SHA-2 digests that src/shell/sums.zig at 540b43a6 takes from Zig's and std.crypto lacks: SHA-224,
+// The SHA-2 digests that src/shell/sums.zig at v0.46.1 takes from Zig's and std.crypto lacks: SHA-224,
 // SHA-512/224 and SHA-512/256 (FIPS 180-4). A build without `files.SPEED` takes SHA-384 and SHA-512
 // from here too.
 namespace shell.sums

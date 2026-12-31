@@ -1,4 +1,4 @@
-// Ports src/loop.zig at 6818f0cd: a register interpreter for hot loops over numeric locals. Each
+// Ports src/loop.zig at v0.46.1: a register interpreter for hot loops over numeric locals. Each
 // operation names both inputs and the destination. The back edge decodes portable bytecode into a
 // temporary block. Only the frame slots survive an exit or pause. Snapshots never contain
 // borrowed views.

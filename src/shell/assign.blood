@@ -1,4 +1,4 @@
-// Ports `assignWord` to `simple` of src/shell/interp.zig at 6818f0cd: assignments, compound arrays,
+// Ports `assignWord` to `simple` of src/shell/interp.zig at v0.46.1: assignments, compound arrays,
 // and the expansion of a simple command.
 namespace shell
 

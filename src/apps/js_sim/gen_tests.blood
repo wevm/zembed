@@ -10,7 +10,7 @@ priv fn gate(first: u64) -> u64 {
 }
 
 test "the gate seeds draw the cells they drew in Zig" {
-    // Printed by a Zig program over tools/jsgen.zig at e9cc2e9a: 913,547 bytes.
+    // Printed by a Zig program over tools/jsgen.zig at v0.46.1: 913,547 bytes.
     assert gate(0) == 7_887_209_587_636_705_306
 }
 

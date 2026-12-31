@@ -1,4 +1,4 @@
-// The guest's half of src/python/capi at 540b43a6: what the C half (`c/bridge.c`) asks of the machine.
+// The guest's half of src/python/capi at v0.46.1: what the C half (`c/bridge.c`) asks of the machine.
 //
 // The machine lies in a box of `std.hot` for the whole run, and nothing borrows it while C runs. A C
 // call leaves the run loop as a question. `run` passes it to `zembed_serve`, and each export below

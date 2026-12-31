@@ -1,4 +1,4 @@
-// Ports `touch` of src/shell/meta.zig at 6818f0cd, and the dates only it reads. Its times are UTC.
+// Ports `touch` of src/shell/meta.zig at v0.46.1, and the dates only it reads. Its times are UTC.
 namespace shell.cmd.meta
 
 const NS_PER_S: i64 = 1_000_000_000

@@ -1,4 +1,4 @@
-// The frame stack of src/shell/interp.zig (`push` to `endPipeline`) at 6818f0cd: the loop that takes
+// The frame stack of src/shell/interp.zig (`push` to `endPipeline`) at v0.46.1: the loop that takes
 // one step of the top frame, how frames end, `break`, `return` and `exit`, sources and lists.
 namespace shell
 

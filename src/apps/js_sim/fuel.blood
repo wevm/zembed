@@ -1,4 +1,4 @@
-// Ports tests/labs/fuel_lab.zig at e9cc2e9a: conformance of the run protocol's fuel
+// Ports tests/labs/fuel_lab.zig at v0.46.1: conformance of the run protocol's fuel
 // (`cell.run_protocol`) with the executable model in specs/javascript/018-cells/lean/Fuel.lean. The
 // theorem `sliced_matches_unsliced` proves that a sliced run ends as an unsliced one. The lab
 // enumerates programs of up to 5 steps over an instruction and matches of 1 to 3 units, every

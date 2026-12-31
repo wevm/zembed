@@ -1,7 +1,7 @@
-// Ports tools/pyimage.zig at 6818f0cd.
+// Ports tools/pyimage.zig at v0.46.1.
 //
 // `pyimage OUT` records the Python startup image: it boots a machine, which builds the builtins, runs
-// the prelude and collects, and writes the machine's image. `blood/tools/pylib/pylib.py` then makes
+// the prelude and collects, and writes the machine's image. `tools/pylib/pylib.py` then makes
 // it the image that `pylib` holds. A boot never reads that one, so the tool builds with an empty one.
 //
 // The tool checks the image before it writes it. A machine that boots with another working directory,

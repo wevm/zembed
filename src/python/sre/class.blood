@@ -1,4 +1,4 @@
-// Ports the character classes and the sets of src/python/sre.zig at 540b43a6. Locale-aware opcodes
+// Ports the character classes and the sets of src/python/sre.zig at v0.46.1. Locale-aware opcodes
 // treat the locale as the C locale, whose classes and cases are ASCII.
 namespace python.sre
 

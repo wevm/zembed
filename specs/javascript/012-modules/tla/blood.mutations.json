@@ -1,6 +1,6 @@
 {
   "about": "Planted bugs in the module records of modules.js, whose text this file counts, so each replacement keeps its length, each against a law of specs/javascript/012-modules/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/js/engine/modules_js.blood",
+  "file": "src/js/engine/modules_js.blood",
   "code": [
     {
       "id": "rerun_async",

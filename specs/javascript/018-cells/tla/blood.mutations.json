@@ -1,6 +1,6 @@
 {
   "about": "Planted bugs in the cell protocol, each against a law of specs/javascript/018-cells/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/cell/run_protocol.blood",
+  "file": "src/cell/run_protocol.blood",
   "code": [
     {
       "id": "fuel_past_slice",

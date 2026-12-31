@@ -9,20 +9,20 @@ fn found_in(check: |mut Vec<str>|) -> Vec<str> {
 
 test "tidy: a package outside apps is pure, and only C libraries declare ffi" {
     let pure = "Package {\n    caps: []\n}\n"
-    assert found_in({ mut p => package_problems("blood/js/package.blood", pure, mut p) }).is_empty()
-    assert found_in({ mut p => package_problems("blood/js/package.blood", "Package {\n    caps: [.Fs]\n}\n", mut p) }).len() == 1
-    assert found_in({ mut p => package_problems("blood/js/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).len() == 1
-    assert found_in({ mut p => package_problems("blood/pages/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).is_empty()
-    assert found_in({ mut p => package_problems("blood/apps/repo/package.blood", "caps: [.Fs]\n", mut p) }).is_empty()
+    assert found_in({ mut p => package_problems("src/js/package.blood", pure, mut p) }).is_empty()
+    assert found_in({ mut p => package_problems("src/js/package.blood", "Package {\n    caps: [.Fs]\n}\n", mut p) }).len() == 1
+    assert found_in({ mut p => package_problems("src/js/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).len() == 1
+    assert found_in({ mut p => package_problems("src/pages/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).is_empty()
+    assert found_in({ mut p => package_problems("src/apps/repo/package.blood", "caps: [.Fs]\n", mut p) }).is_empty()
 }
 
 test "tidy: only the C boundary takes Unsafe, outside comments and strings" {
     let line = "fn f() needs { std.Unsafe } {}\n"
-    assert found_in({ mut p => blood_problems("blood/js/a.blood", line, mut p) }).len() == 1
-    assert found_in({ mut p => blood_problems("blood/capi/a.blood", line, mut p) }).is_empty()
-    assert found_in({ mut p => blood_problems("blood/js/a.blood", "// std.Unsafe\n", mut p) }).is_empty()
+    assert found_in({ mut p => blood_problems("src/js/a.blood", line, mut p) }).len() == 1
+    assert found_in({ mut p => blood_problems("src/capi/a.blood", line, mut p) }).is_empty()
+    assert found_in({ mut p => blood_problems("src/js/a.blood", "// std.Unsafe\n", mut p) }).is_empty()
     assert code_of("let x = \"//\" // y") == "let x = \"//\" // y"
-    assert found_in({ mut p => blood_problems("blood/shell/a.blood", "@export(\"x\")\n", mut p) }).len() == 1
+    assert found_in({ mut p => blood_problems("src/shell/a.blood", "@export(\"x\")\n", mut p) }).len() == 1
 }
 
 test "tidy: the Zig binding uses no removed API and marks each anyerror" {

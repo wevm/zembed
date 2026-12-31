@@ -1,4 +1,4 @@
-// Ports src/peephole.zig at 6818f0cd.
+// Ports src/peephole.zig at v0.46.1.
 //
 // Rewrites a function's resolved bytecode before it moves into the heap: it threads jumps that
 // land on a `Jump`, and drops instructions that change nothing. It drops `Skip2` and `Nop`, a

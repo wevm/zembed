@@ -1,5 +1,5 @@
 // Ports `Runtime.install`, `register`, `environment`, `hosts` and `configure` of
-// src/sdk/root.zig at 6818f0cd.
+// src/sdk/root.zig at v0.46.1.
 namespace sdk
 
 /// What an fs tool mounts.

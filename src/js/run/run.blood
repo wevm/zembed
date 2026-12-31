@@ -1,4 +1,4 @@
-// Ports src/run.zig at 6818f0cd: the dispatch loop and the call, return, await, and throw paths.
+// Ports src/run.zig at v0.46.1: the dispatch loop and the call, return, await, and throw paths.
 //
 // `run` steps until the frame count falls back to its floor, the fuel runs out, `exit()` runs, or
 // the host must answer `Vm.ask`. Fuel counts each call and each jump, taken or not. Each

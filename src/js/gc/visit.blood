@@ -1,4 +1,4 @@
-// Ports the marking context and the field visits of src/gc.zig at 6818f0cd.
+// Ports the marking context and the field visits of src/gc.zig at v0.46.1.
 //
 // Each visit takes its `Mode` as a constant and inlines, so marking and updating compile to code
 // of their own, as Zig's comptime parameter gives. The other modes share one copy.

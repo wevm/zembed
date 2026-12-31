@@ -1,6 +1,6 @@
 // Floats as text, with the rounding of Zig's `std.fmt`: `printf`, `seq`, `sort -g` and `test` read
 // and write them. Ports `formatFloat`, `trimZeros` and `expForm` of src/shell/builtins.zig at
-// 6818f0cd, and the parts of `std.fmt.parseFloat` and `std.fmt.float` that they call.
+// v0.46.1, and the parts of `std.fmt.parseFloat` and `std.fmt.float` that they call.
 namespace shell
 
 /// The shortest digits that read back as a number: `0.DIGITS * 10^point`.

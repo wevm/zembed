@@ -1,4 +1,4 @@
-// Ports src/shell/glob.zig at 6818f0cd: shell patterns. bash 5.3 Reference Manual, section 3.5.8.1.
+// Ports src/shell/glob.zig at v0.46.1: shell patterns. bash 5.3 Reference Manual, section 3.5.8.1.
 //
 // A pattern compiles to a Thompson automaton whose states are indices, so a match takes time
 // linear in the text for each state and no pattern backtracks. `!(..)` runs its own simulation and

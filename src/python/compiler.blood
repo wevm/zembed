@@ -1,4 +1,4 @@
-// Ports src/python/compiler.zig at 540b43a6.
+// Ports src/python/compiler.zig at v0.46.1.
 //
 // Compiles a syntax tree to `Unit`s: bytecode, constants and names for each module, class
 // body, function and comprehension. The machine turns units into code objects on its heap.

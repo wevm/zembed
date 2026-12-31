@@ -1,4 +1,4 @@
-// Ports the runs of src/cell/cell.zig at 6818f0cd: what follows an engine run, and how a host
+// Ports the runs of src/cell/cell.zig at v0.46.1: what follows an engine run, and how a host
 // continues a stopped cell.
 namespace cell
 

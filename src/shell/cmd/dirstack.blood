@@ -1,4 +1,4 @@
-// Ports src/shell/dirstack.zig at 6818f0cd: `pushd`, `popd` and `dirs`. `Env.dirs` holds the
+// Ports src/shell/dirstack.zig at v0.46.1: `pushd`, `popd` and `dirs`. `Env.dirs` holds the
 // directories below the working directory, the nearest last.
 namespace shell.cmd.dirstack
 

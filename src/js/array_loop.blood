@@ -1,4 +1,4 @@
-// Ports src/array_loop.zig at 6818f0cd: guarded execution of dense Array loops from builtins.js
+// Ports src/array_loop.zig at v0.46.1: guarded execution of dense Array loops from builtins.js
 // (ECMA-262 23.1.3). As in the sort comparators, only pure callbacks can skip their frames. A miss
 // leaves the current iteration and every unfinished poll to ordinary dispatch.
 namespace js.array_loop

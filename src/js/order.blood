@@ -1,4 +1,4 @@
-// Ports src/order.zig at 6818f0cd.
+// Ports src/order.zig at v0.46.1.
 //
 // The order of each builtin object's own properties comes from `TABLE`. `apply` moves the
 // realm's properties into that order once the builtins exist. Each line names an object by

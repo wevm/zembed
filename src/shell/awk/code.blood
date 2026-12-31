@@ -1,4 +1,4 @@
-// Ports src/shell/awk/code.zig at 540b43a6: the compiled form of an awk program. It is a list of
+// Ports src/shell/awk/code.zig at v0.46.1: the compiled form of an awk program. It is a list of
 // stack instructions with their constants, the entry points of the rules, and the user's functions.
 //
 // Operands are values or references. A name compiles to a reference, and an operator that needs a

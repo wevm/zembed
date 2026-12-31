@@ -1,4 +1,4 @@
-// Ports `JSON.stringify` of src/json.zig at 6818f0cd.
+// Ports `JSON.stringify` of src/json.zig at v0.46.1.
 //
 // A value is first written straight past the heap's top and claimed as a string. A value that
 // does not fit there, holds a wide unit, or allocates while it is read takes two walks instead:

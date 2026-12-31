@@ -1,4 +1,4 @@
-// Ports src/python/nat_array.zig at 540b43a6.
+// Ports src/python/nat_array.zig at v0.46.1.
 //
 // The byte work behind `lib/array.py`: the items of an `array.array` live in a bytearray, and
 // these natives encode, decode, compare, search and move them in place, as CPython 3.15's

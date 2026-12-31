@@ -1,5 +1,5 @@
 // The directory walk that `rg` and `fd` share, with the ignore rules of ripgrep's `ignore` crate.
-// Ports src/shell/walk.zig at 6818f0cd.
+// Ports src/shell/walk.zig at v0.46.1.
 //
 // The rules of a deeper directory decide before those of a shallower one. Within a directory the
 // tool's own file comes first, then `.ignore`, `.gitignore` and `.git/info/exclude`, and in a file

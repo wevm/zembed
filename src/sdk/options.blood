@@ -1,4 +1,4 @@
-// Ports the option parsers of src/abi/wire.zig at 6818f0cd: a runtime's, a view's and a restored
+// Ports the option parsers of src/abi/wire.zig at v0.46.1: a runtime's, a view's and a restored
 // cell's options as JSON in the TypeScript SDK's shapes.
 //
 // A typed read fails before any option is judged, in the document's order, as Zig's typed parse

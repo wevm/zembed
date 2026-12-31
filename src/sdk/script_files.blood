@@ -1,4 +1,4 @@
-// Ports `before` and `after` of `Pass` in src/sdk/script.zig at 6818f0cd: the file calls of a
+// Ports `before` and `after` of `Pass` in src/sdk/script.zig at v0.46.1: the file calls of a
 // journaled script.
 //
 // The digest of a call covers its paths, its bytes and the working directory. The clock of the

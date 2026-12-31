@@ -1,4 +1,4 @@
-// Ports the natives of src/json.zig at 6818f0cd. js/json/parse.blood holds `JSON.parse` and
+// Ports the natives of src/json.zig at v0.46.1. js/json/parse.blood holds `JSON.parse` and
 // js/json/write.blood the native half of `JSON.stringify`. Both are iterative, so nesting depth
 // costs heap, not native stack. Fixed depth limits bound both walks independently of the host's
 // stack size.

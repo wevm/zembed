@@ -1,9 +1,9 @@
-// Ports src/python/nat_args.zig at 8c6cee9e.
+// Ports src/python/nat_args.zig at v0.46.1.
 //
 // The arguments each `_native` function takes. A `_native` function reads its arguments' layouts,
 // and a guest reaches one through a library module's globals (`gc._native`), so `natives.call`
 // checks every call against the function's row and raises TypeError. `natives_table.ARGS` holds the
-// rows, which blood/tools/pylib/natives.py reads from the Zig file. A function without a row checks
+// rows, which tools/pylib/natives.py reads from the Zig file. A function without a row checks
 // its own arguments.
 namespace python.nat_args
 

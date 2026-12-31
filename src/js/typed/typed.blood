@@ -1,4 +1,4 @@
-// Ports src/typed.zig at 6818f0cd: ArrayBuffer, the twelve typed array kinds behind %TypedArray%,
+// Ports src/typed.zig at v0.46.1: ArrayBuffer, the twelve typed array kinds behind %TypedArray%,
 // and DataView. A buffer's bytes are one raw cell in the heap, so a snapshot carries them with
 // the rest of the run. Callback methods (`map`, `filter`, `from`, and the rest) are JavaScript in
 // `builtins.js`, as Array's are. The immutable ArrayBuffer proposal governs copies and writes:

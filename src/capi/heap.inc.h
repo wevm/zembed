@@ -1,6 +1,6 @@
 // The memory of the library that a wasm32 program links, which `abi.c` includes with
 // ZEMBED_LIBRARY. The program's own allocator owns the memory above `__heap_base`, so each block
-// comes from the host's `zembed_block_*`, as in src/cell/cell.zig, and `blood/tools/wasm/link.zig`
+// comes from the host's `zembed_block_*`, as in src/cell/cell.zig, and `tools/wasm/link.zig`
 // sends the calls of Blood's allocator here.
 //
 // The host takes a block back with its length, so 16 bytes before each address hold both.

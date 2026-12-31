@@ -1,4 +1,4 @@
-// Ports src/python/ast.zig at 540b43a6.
+// Ports src/python/ast.zig at v0.46.1.
 //
 // The syntax tree the parser builds and the compiler reads. Nodes live in the compiler's
 // scratch arena for one source and never reach the heap.

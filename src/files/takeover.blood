@@ -1,4 +1,4 @@
-// Ports src/files/takeover.zig at 6818f0cd: owner generations and effect receipts, per
+// Ports src/files/takeover.zig at v0.46.1: owner generations and effect receipts, per
 // specs/core/007-takeover.
 //
 // One stored head holds a machine's private files, edit receipts and network receipts, so the

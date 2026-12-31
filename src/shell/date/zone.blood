@@ -1,4 +1,4 @@
-// Ports the time zones of src/shell/date.zig at 540b43a6: common zone names and POSIX `TZ` strings,
+// Ports the time zones of src/shell/date.zig at v0.46.1: common zone names and POSIX `TZ` strings,
 // with the daylight saving rules of the US since 2007 and of the EU since 1996. Any other zone is UTC.
 namespace shell.date
 

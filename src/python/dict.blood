@@ -1,4 +1,4 @@
-// The dicts of src/python/coll.zig at 540b43a6: [used, entries, index, count].
+// The dicts of src/python/coll.zig at v0.46.1: [used, entries, index, count].
 //
 // `entries` holds a hash, a key and a value for each entry in insertion order, `count` of them in
 // use. A deleted entry counts, and its key is `EMPTY`. `index` is a raw cell of `u32` slots that a

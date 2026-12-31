@@ -1,4 +1,4 @@
-// Ports the UTF-7 codec of src/python/nat_codecs.zig at 540b43a6. A `+` starts a shift sequence, which holds
+// Ports the UTF-7 codec of src/python/nat_codecs.zig at v0.46.1. A `+` starts a shift sequence, which holds
 // UTF-16 units in base64 up to the first other character.
 namespace python.codecs
 

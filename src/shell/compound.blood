@@ -1,4 +1,4 @@
-// Ports `begin` to `stepCase` of src/shell/interp.zig at 6818f0cd: the compound commands.
+// Ports `begin` to `stepCase` of src/shell/interp.zig at v0.46.1: the compound commands.
 namespace shell
 
 /// Starts command `x` once its words and redirections are ready.

@@ -1,4 +1,4 @@
-// Ports the builtins of src/shell/builtins.zig at 6818f0cd that change what runs next: `exit`,
+// Ports the builtins of src/shell/builtins.zig at v0.46.1 that change what runs next: `exit`,
 // `return`, `break`, `shift`, `eval`, `source`, `exec`, `let`, `caller` and `suspend`.
 namespace shell
 

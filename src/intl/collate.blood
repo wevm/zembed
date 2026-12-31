@@ -1,4 +1,4 @@
-// Ports src/intl/collate.zig at 6818f0cd: the Unicode Collation Algorithm over the CLDR root
+// Ports src/intl/collate.zig at v0.46.1: the Unicode Collation Algorithm over the CLDR root
 // collation, as ICU's root collator computes it. A string goes to NFD through a window of code
 // points, then to collation elements: contractions (with discontiguous matching), prefix mappings,
 // and implicit weights for Han and unassigned code points. `intl.collator` adds a locale's

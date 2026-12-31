@@ -1,5 +1,5 @@
 // Ports `identity` and `parseDate` of src/shell/git/git.zig and `date` of src/shell/git/history.zig at
-// 540b43a6: who makes a commit and when, and the styles that git prints a time in.
+// v0.46.1: who makes a commit and when, and the styles that git prints a time in.
 namespace shell.git
 
 /// Writes `fatal: ` and a message. Returns git's status for it.

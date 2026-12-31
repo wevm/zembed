@@ -1,4 +1,4 @@
-// Ports `nl` of src/shell/nl.zig at 6818f0cd, as GNU coreutils 9.7 numbers lines. A line of `\:`
+// Ports `nl` of src/shell/nl.zig at v0.46.1, as GNU coreutils 9.7 numbers lines. A line of `\:`
 // delimiters starts a header, a body or a footer, each with its own style. The numbers go on from
 // one file to the next.
 namespace shell.cmd.nl

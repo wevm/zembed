@@ -2,7 +2,7 @@
 import PackageDescription
 
 // Zembed for Swift: the runtime core as a static library, driven through its C ABI
-// (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules. `blood/tools/host.sh swift`
+// (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules. `tools/host.sh swift`
 // writes the library to `blood-out/swift` first. Linux has no xcframeworks, so a checkout links the
 // library itself there, through the module map in `Sources/CZembed`. The released package serves
 // Apple systems alone.

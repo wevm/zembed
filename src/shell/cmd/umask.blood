@@ -1,4 +1,4 @@
-// Ports src/shell/umask.zig at 6818f0cd: the `umask` builtin.
+// Ports src/shell/umask.zig at v0.46.1: the `umask` builtin.
 namespace shell.cmd.umask
 
 const ALL: u32 = 511

@@ -1,4 +1,4 @@
-// Ports `Pass` of src/sdk/script.zig at 3f7b3592: what a script asks of the runtime while
+// Ports `Pass` of src/sdk/script.zig at v0.46.1: what a script asks of the runtime while
 // it runs, and the journal that repeats a script up to its next call without an answer.
 //
 // A script runs in one of two ways. A journaled script keeps no interpreter while it waits. Its

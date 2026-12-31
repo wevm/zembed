@@ -1,4 +1,4 @@
-// Ports `File` of src/files/blocks.zig at 6818f0cd: private file data, per specs/core/003-files.
+// Ports `File` of src/files/blocks.zig at v0.46.1: private file data, per specs/core/003-files.
 //
 // Only the volume owns pages. Prefix counts locate a byte or line without reading earlier
 // pages. A splice stages its boundary pages and the replacement before publication. Unchanged

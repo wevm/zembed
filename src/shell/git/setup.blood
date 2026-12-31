@@ -1,4 +1,4 @@
-// Ports `init`, `rev-parse` and `config` of src/shell/git/cmds.zig at 540b43a6.
+// Ports `init`, `rev-parse` and `config` of src/shell/git/cmds.zig at v0.46.1.
 namespace shell.git
 
 const CONFIG: str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"

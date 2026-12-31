@@ -51,7 +51,7 @@ The imported cases keep each project's commands and inputs. Three changes apply 
 
 ## Fixture
 
-[`fixture.blood`](../../blood/apps/bench/fixture.blood) writes 1,455 files from a fixed seed: a TypeScript project of 384 source files in 24 modules, tests and docs, a 40,000-line log, 8,000 JSON events, 20,000 CSV rows, just-bash's text input and its two find trees. Every byte is ASCII.
+[`fixture.blood`](../../src/apps/bench/fixture.blood) writes 1,455 files from a fixed seed: a TypeScript project of 384 source files in 24 modules, tests and docs, a 40,000-line log, 8,000 JSON events, 20,000 CSV rows, just-bash's text input and its two find trees. Every byte is ASCII.
 
 ## Method
 

@@ -1,6 +1,6 @@
 """Copies src/python to DIR with the natives that Blood lacks replaced by Blood's stubs.
 
-usage: python3 blood/tools/pyprobe/stub.py DIR
+usage: python3 tools/pyprobe/stub.py DIR
 
 A native of a Blood file that is still a stub raises the NotImplementedError that `natives.missing`
 raises in Blood, so both programs run any source to the same output, fuel and heap while the port is
@@ -12,7 +12,7 @@ import shutil
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")
-BLOOD = os.path.join(ROOT, "blood/python")
+BLOOD = os.path.join(ROOT, "src/python")
 
 
 def stub(name):

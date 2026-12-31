@@ -40,20 +40,20 @@ fn rows_of(path: str) -> Vec<Row> needs { std.sys.Fs } fails { Fault } {
 /// A config that a Blood test explores, and the text before the number of states it asserts.
 struct Count { config: str, file: str, marker: str }
 
-const PROTOCOL: str = "blood/cell/run_protocol_tests.blood"
+const PROTOCOL: str = "src/cell/run_protocol_tests.blood"
 
 const COUNTS: [Count; 11] = [
-    Count { config: "takeover", file: "blood/files/takeover_tests.blood", marker: "const STATES: u64 = " },
-    Count { config: "mounts", file: "blood/files/live_tests.blood", marker: "const STATES: u64 = " },
-    Count { config: "mounts-overlay", file: "blood/files/overlay_tests.blood", marker: "const OVERLAY_STATES: u64 = " },
-    Count { config: "volume", file: "blood/files/volume_packet_tests.blood", marker: "const COMMIT_STATES: u64 = " },
+    Count { config: "takeover", file: "src/files/takeover_tests.blood", marker: "const STATES: u64 = " },
+    Count { config: "mounts", file: "src/files/live_tests.blood", marker: "const STATES: u64 = " },
+    Count { config: "mounts-overlay", file: "src/files/overlay_tests.blood", marker: "const OVERLAY_STATES: u64 = " },
+    Count { config: "volume", file: "src/files/volume_packet_tests.blood", marker: "const COMMIT_STATES: u64 = " },
     Count { config: "cellrun", file: PROTOCOL, marker: "cellrun.cfg\" { prove(Config {}, " },
     Count { config: "cellrun-whole", file: PROTOCOL, marker: "cellrun-whole.cfg\" { prove(Config { slice: 0 }, " },
     Count { config: "cellrun-tight", file: PROTOCOL, marker: "prove(Config { budget: 3, slice: 1, max_resolves: 2, max_crashes: 2 }, " },
-    Count { config: "budget", file: "blood/cell/budget_tests.blood", marker: "assert space.states_len() == " },
-    Count { config: "jobs-lab", file: "blood/js/promise_tests.blood", marker: "assert space.states_len() == " },
-    Count { config: "modules-lab", file: "blood/js/module_tests.blood", marker: "assert space.states_len() == " },
-    Count { config: "capi", file: "blood/pyext/calls_model_tests.blood", marker: "const STATES: u64 = " },
+    Count { config: "budget", file: "src/cell/budget_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "jobs-lab", file: "src/js/promise_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "modules-lab", file: "src/js/module_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "capi", file: "src/pyext/calls_model_tests.blood", marker: "const STATES: u64 = " },
 ]
 
 /// The number of states that a Blood test asserts for a config, if one explores it.
@@ -62,7 +62,7 @@ fn asserted_states(config: str) -> Option<u64> needs { std.sys.Fs } fails { Faul
         if count.config != config { continue }
         let text = read_text(count.file)?
         if number_after(text, count.marker) is .Some(states) { return .Some(states) }
-        fail .Malformed { path: count.file.clone(), why: "no number after `${count.marker}`: update COUNTS in blood/apps/repo/tlc.blood" }
+        fail .Malformed { path: count.file.clone(), why: "no number after `${count.marker}`: update COUNTS in src/apps/repo/tlc.blood" }
     }
     .None
 }

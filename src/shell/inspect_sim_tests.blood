@@ -1,4 +1,4 @@
-// Ports tests/sim/inspect.zig at 22f80cc7: what `inspect` reports of a script against what a run of
+// Ports tests/sim/inspect.zig at v0.46.1: what `inspect` reports of a script against what a run of
 // the script reaches. A seed draws the script that it draws in Zig, from blocks whose verdicts the
 // tables below hold. The tables follow from the options each utility documents and from the grants.
 //

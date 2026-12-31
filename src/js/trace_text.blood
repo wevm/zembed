@@ -1,4 +1,4 @@
-// Ports the stack traces of src/vm.zig at 6818f0cd.
+// Ports the stack traces of src/vm.zig at v0.46.1.
 namespace js
 
 /// What a stack trace lists: the running native first, and where it starts.

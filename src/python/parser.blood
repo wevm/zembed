@@ -1,4 +1,4 @@
-// Ports src/python/parser.zig at 540b43a6.
+// Ports src/python/parser.zig at v0.46.1.
 //
 // A recursive descent parser for Python 3.14's grammar, from tokens to the syntax tree in
 // `ast.zig`. It follows the precedence of CPython's PEG grammar (`Grammar/python.gram`) and

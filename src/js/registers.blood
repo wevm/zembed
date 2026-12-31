@@ -1,4 +1,4 @@
-// Ports src/registers.zig at 6818f0cd.
+// Ports src/registers.zig at v0.46.1.
 //
 // Lowers resolved expressions to frame-relative register windows. The input uses the expression
 // effects of bytecode.blood. At a join, temporary `i` always occupies register `nslots + i`. No

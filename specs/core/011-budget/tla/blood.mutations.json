@@ -1,6 +1,6 @@
 {
   "about": "Planted bugs in the trees that lend fuel and the scripts that spend it, each against a law of specs/core/011-budget/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/cell/budget.blood",
+  "file": "src/cell/budget.blood",
   "code": [
     {
       "id": "loan_unpaid",
@@ -19,7 +19,7 @@
     {
       "id": "python_c_free",
       "breaks": "B1",
-      "file": "blood/sdk/python_runs.blood",
+      "file": "src/sdk/python_runs.blood",
       "find": "    let fuel = call.fuel - nested[0].spent()\n",
       "replace": "    let fuel = call.fuel\n",
       "check": ["test", "sdk", "-k", "a script pays for each command that runs apart"]
@@ -27,7 +27,7 @@
     {
       "id": "fork_copy",
       "breaks": "B1",
-      "file": "blood/shell/process.blood",
+      "file": "src/shell/process.blood",
       "find": "    sh.k.fuel = r.fuel_left\n",
       "replace": "",
       "check": ["test", "sdk", "-k", "a script pays for each command that runs apart"]
@@ -35,7 +35,7 @@
     {
       "id": "script_hop",
       "breaks": "B2",
-      "file": "blood/sdk/scripts.blood",
+      "file": "src/sdk/scripts.blood",
       "find": "    if depth >= MAX_DEPTH { fail .Limit }\n    let loan",
       "replace": "    if depth > MAX_DEPTH { fail .Limit }\n    let loan",
       "check": ["test", "sdk", "-k", "a script at the deepest level cannot start another"]

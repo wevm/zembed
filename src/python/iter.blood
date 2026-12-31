@@ -1,4 +1,4 @@
-// The iterators of src/python/ops.zig at 540b43a6: the native iterators of the builtin containers
+// The iterators of src/python/ops.zig at v0.46.1: the native iterators of the builtin containers
 // and what a loop, `yield from` and `await` ask of a value.
 namespace python.ops
 

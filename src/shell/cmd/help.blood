@@ -1,4 +1,4 @@
-// Ports src/shell/help.zig at 6818f0cd: the `help` builtin, whose topics have the order and the
+// Ports src/shell/help.zig at v0.46.1: the `help` builtin, whose topics have the order and the
 // synopses of bash 5.3. Of the long texts only that of `help` itself is present.
 namespace shell.cmd.help
 

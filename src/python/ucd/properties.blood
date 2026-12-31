@@ -1,4 +1,4 @@
-// Ports the property lookups of src/python/nat_ucd.zig at 540b43a6. The tables
+// Ports the property lookups of src/python/nat_ucd.zig at v0.46.1. The tables
 // are runs sorted by their first code point.
 namespace python.ucd
 

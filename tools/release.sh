@@ -1,5 +1,5 @@
 #!/bin/sh
-# blood/tools/release.sh TARGET OUT - build the runtime core as the library one SDK links.
+# tools/release.sh TARGET OUT - build the runtime core as the library one SDK links.
 #
 # TARGET is a Rust target, whose library `bindings/rust` links, or a Swift one, whose library goes
 # into the xcframework with SQLite:
@@ -9,15 +9,15 @@
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
 #   aarch64-unknown-linux-musl  ios-arm64-simulator
 #
-# Run it from anywhere, on Linux or a Mac, after `blood/tools/images.sh realm IMAGE`, which selects the
-# image the library holds, and `blood/tools/images.sh python`. It needs the pinned `blood`
-# (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's and Microsoft's
+# Run it from anywhere, on Linux or a Mac, after `tools/images.sh realm IMAGE`, which selects the
+# image the library holds, and `tools/images.sh python`. It needs the pinned `blood`
+# (tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's and Microsoft's
 # SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
-# sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
+# sh leaves the shell and Python, or Python alone, out of the library (tools/without/apply.sh).
 # ZEMBED_PY_EXT names a directory of C extensions that a Linux library links into
-# Python, as `-Dpy-ext` does (blood/tools/pyext/apply.sh). ZEMBED_SYMBOLS=1 keeps the line tables of an
-# ELF library, for blood/tools/coverage.sh.
+# Python, as `-Dpy-ext` does (tools/pyext/apply.sh). ZEMBED_SYMBOLS=1 keeps the line tables of an
+# ELF library, for tools/coverage.sh.
 set -eu
 [ $# -eq 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
@@ -56,19 +56,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 mkdir "$work/objects"
-blood=$root/blood
+tree=$root
 if [ "${ZEMBED_INTERPRETERS:-py}" != py ]; then
-  blood=$work/blood
-  cp -R "$root/blood" "$blood"
-  "$tools/without/apply.sh" "$blood" "$ZEMBED_INTERPRETERS"
+  tree=$work/tree
+  "$tools/copy.sh" "$tree"
+  "$tools/without/apply.sh" "$tree" "$ZEMBED_INTERPRETERS"
 elif [ -n "${ZEMBED_PY_EXT:-}" ]; then
   [ $format = elf ] || { echo "release: C extensions link into Linux libraries alone" >&2; exit 1; }
-  blood=$work/blood
-  cp -R "$root/blood" "$blood"
-  "$tools/pyext/apply.sh" "$blood" "$ZEMBED_PY_EXT" -Dtarget="$triple" -Dcpu=baseline -Doptimize=ReleaseSafe
+  tree=$work/tree
+  "$tools/copy.sh" "$tree"
+  "$tools/pyext/apply.sh" "$tree" "$ZEMBED_PY_EXT" -Dtarget="$triple" -Dcpu=baseline -Doptimize=ReleaseSafe
   # Blood refuses a static library of a package that names one, so its objects join the rest below.
-  sed '/common: Link/d' "$blood/pyext/package.blood" >"$work/package.blood"
-  mv "$work/package.blood" "$blood/pyext/package.blood"
+  sed '/common: Link/d' "$tree/src/pyext/package.blood" >"$work/package.blood"
+  mv "$work/package.blood" "$tree/src/pyext/package.blood"
 fi
 
 # `--strip-blame` keeps each check and leaves out the source location that a trap prints, as in the
@@ -102,15 +102,15 @@ if [ $format = elf ]; then
   # A traced library keeps its lines, and any other drops them.
   lines=--strip-blame
   [ -z "${ZEMBED_SYMBOLS:-}" ] || lines=--symbols
-  (cd "$blood" && blood build capi --release $lines --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
-  zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
+  (cd "$tree" && blood build src/capi --release $lines --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/src/capi/abi.c" -o "$work/objects/abi.o"
 else
   # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
   # read it.
   log=$work/log
   export BLOOD_CC="$tools/link/clang"
   if [ $format = coff ]; then
-    (cd "$blood" && blood build capi --release --strip-blame --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+    (cd "$tree" && blood build src/capi --release --strip-blame --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   else
     # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
     # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
@@ -124,7 +124,7 @@ else
     # shared one stops at the missing `/usr/bin/clang`.
     case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-    (cd "$blood" && blood build capi --release --strip-blame --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+    (cd "$tree" && blood build src/capi --release --strip-blame --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
     "$ar" rcsD "$work/blood.a" "$work"/apple/*
   fi
@@ -137,19 +137,19 @@ else
   else
     set -- "$@" -isystem "$headers/any-darwin-any"
   fi
-  "$clang" --target="$triple" "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
-  [ $format = coff ] || "$clang" --target="$triple" "$@" -c "$root/blood/capi/wait.c" -o "$work/objects/wait.o"
+  "$clang" --target="$triple" "$@" -c "$root/src/capi/abi.c" -o "$work/objects/abi.o"
+  [ $format = coff ] || "$clang" --target="$triple" "$@" -c "$root/src/capi/wait.c" -o "$work/objects/wait.o"
 fi
 
 ls "$work/objects" >"$work/own"
 count=$("$ar" t "$work/blood.a" | cat - "$work/own" | wc -l)
 (cd "$work/objects" && "$ar" x "$work/blood.a")
 [ "$(ls "$work/objects" | wc -l)" -eq "$count" ] || { echo "release: two objects share a name" >&2; exit 1; }
-if [ -f "$blood/pyext/lib/libpyext.a" ]; then
+if [ -f "$tree/src/pyext/lib/libpyext.a" ]; then
   # Blood keeps the exports of `capi` alone, and the C of the extensions calls those of `pyext`.
   for object in "$work"/objects/*; do "$objcopy" --wildcard --globalize-symbol='px_*' --globalize-symbol='pxn_*' "$object"; done
   mkdir "$work/pyext"
-  (cd "$work/pyext" && "$ar" x "$blood/pyext/lib/libpyext.a")
+  (cd "$work/pyext" && "$ar" x "$tree/src/pyext/lib/libpyext.a")
   for object in "$work"/pyext/*; do mv "$object" "$work/objects/pyext-${object##*/}"; done
 fi
 

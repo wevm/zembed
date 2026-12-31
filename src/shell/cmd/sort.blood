@@ -1,4 +1,4 @@
-// Ports src/shell/sort.zig at 6818f0cd: `sort` of GNU coreutils 9.4 in the C locale.
+// Ports src/shell/sort.zig at v0.46.1: `sort` of GNU coreutils 9.4 in the C locale.
 namespace shell.cmd.sort
 
 /// How a key compares.

@@ -1,5 +1,5 @@
 // The names the runtime runs scripts through: src/shell/root.zig and src/shell/curl.zig at
-// 6818f0cd over `Process`.
+// v0.46.1 over `Process`.
 //
 // A run never calls its host. `Running.advance` returns when the script ends, when its slice is
 // spent, or when it reaches a command the host may provide, as `Stop` says. The caller answers a

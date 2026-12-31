@@ -1,4 +1,4 @@
-/* The C half of the C API bridge (PY-001), from src/python/capi at 540b43a6: one file for each
+/* The C half of the C API bridge (PY-001), from src/python/capi at v0.46.1: one file for each
  * Zig file, with its functions under the same names in snake case. `bridge.c` includes the others,
  * so every function here is static except the C API and the entry points that Blood calls.
  *
@@ -47,7 +47,7 @@ _Noreturn static void panic(const char *format, ...);
 #define assert(x) ((x) ? (void)0 : panic("%s:%d: %s", __FILE__, __LINE__, #x))
 #define unreachable() panic("%s:%d: unreachable", __FILE__, __LINE__)
 
-/* The bits of a guest value (blood/python/value.blood). */
+/* The bits of a guest value (src/python/value.blood). */
 #define NONE 0xFFF9000000000000ull
 #define NOT_IMPLEMENTED 0xFFF9000000000001ull
 #define ELLIPSIS 0xFFF9000000000002ull

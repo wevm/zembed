@@ -1,4 +1,4 @@
-// Ports the inflater that src/python/nat_zlib.zig at 540b43a6 drives, Zig 0.17.1's
+// Ports the inflater that src/python/nat_zlib.zig at v0.46.1 drives, Zig 0.17.1's
 // std.compress.flate.Decompress. It decodes from the start of a stream at each call and stops at the
 // same byte and for the same reason, which the zlib messages name.
 namespace python.deflate

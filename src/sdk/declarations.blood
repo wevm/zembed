@@ -1,4 +1,4 @@
-// Ports src/sdk/declarations.zig at 6818f0cd: the TypeScript declarations of a runtime's tools,
+// Ports src/sdk/declarations.zig at v0.46.1: the TypeScript declarations of a runtime's tools,
 // from each action's JSON Schema.
 //
 // `type_of` renders a schema as Codex CLI renders a nested tool's arguments. A local `$ref`

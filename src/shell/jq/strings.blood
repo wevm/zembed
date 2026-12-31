@@ -1,4 +1,4 @@
-// Ports src/shell/jq/strings.zig at 540b43a6: the builtin functions of jq 1.7.1 on strings and times,
+// Ports src/shell/jq/strings.zig at v0.46.1: the builtin functions of jq 1.7.1 on strings and times,
 // and its formats. Regular expressions run on the shell's engine, which finds the longest match at the
 // leftmost place, where Oniguruma finds the first.
 namespace shell.jq

@@ -1,4 +1,4 @@
-// Ports the command of src/shell/jq/jq.zig at 540b43a6: `jq` as jq 1.7.1 behaves, with its options and
+// Ports the command of src/shell/jq/jq.zig at v0.46.1: `jq` as jq 1.7.1 behaves, with its options and
 // its statuses (src/main.c). `shell.jq` has the language.
 namespace shell.cmd.jq
 

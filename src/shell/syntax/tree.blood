@@ -1,4 +1,4 @@
-// The parsed form of src/shell/syntax.zig at 6818f0cd.
+// The parsed form of src/shell/syntax.zig at v0.46.1.
 //
 // A tree owns the bytes and nodes of one source. A text is a span of `Tree.text`, and a list is a
 // run of one vector, so nodes are `Copy` values that hold indices where Zig holds pointers. A word

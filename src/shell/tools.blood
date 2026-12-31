@@ -1,5 +1,5 @@
 // What the commands of /usr/bin share: messages in GNU's form, options, operands and lines. Ports
-// `flags`, `toolError` and `volumeOp` of src/shell/builtins.zig at 6818f0cd.
+// `flags`, `toolError` and `volumeOp` of src/shell/builtins.zig at v0.46.1.
 namespace shell
 
 /// Reports why a tool failed on `path`, as `NAME: PATH: REASON`. Returns status 1.

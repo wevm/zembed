@@ -1,4 +1,4 @@
-// Ports `Invoking` of src/sdk/root.zig at 6818f0cd: one admitted call of a custom action whose
+// Ports `Invoking` of src/sdk/root.zig at v0.46.1: one admitted call of a custom action whose
 // handler runs in the host.
 namespace sdk
 

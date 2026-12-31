@@ -1,4 +1,4 @@
-// Ports `Running` and `Bridge` of src/sdk/python.zig at 3f7b3592: Python on a runtime's volume.
+// Ports `Running` and `Bridge` of src/sdk/python.zig at v0.46.1: Python on a runtime's volume.
 //
 // A run never calls its host. `Running.advance` returns when the script ends, when its slice is
 // spent, or when it calls a tool, a clock or the entropy source, as `Stop` says. The caller answers

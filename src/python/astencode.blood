@@ -1,4 +1,4 @@
-// Ports src/python/astencode.zig at 540b43a6.
+// Ports src/python/astencode.zig at v0.46.1.
 //
 // Encodes a syntax tree that the parser built for `ast` as a wire program (`astwire.blood`). The
 // walk keeps its own stack: it writes each node, then visits its fields right to left, so the

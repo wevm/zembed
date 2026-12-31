@@ -1,5 +1,5 @@
 // Ports `Owner` of src/sdk/stores.zig and the store parts of `Runtime.install`, `Shared` and
-// `CellContext` of src/sdk/root.zig at 6818f0cd.
+// `CellContext` of src/sdk/root.zig at v0.46.1.
 //
 // One owner proposes a new head for each change of its volume and serves nothing the store did
 // not acknowledge (specs/core/005-store). A refused or lost proposal leaves the image pending,

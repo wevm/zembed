@@ -1,4 +1,4 @@
-// The opcodes of src/ops.zig at 6818f0cd that build arrays, objects, closures and iterators.
+// The opcodes of src/ops.zig at v0.46.1 that build arrays, objects, closures and iterators.
 namespace js.ops
 
 /// A new array of the stack slots `items`. The caller keeps each item live until the array and its

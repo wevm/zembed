@@ -1,4 +1,4 @@
-// Ports tools/jsgen.zig at e9cc2e9a: a seeded generator of Code Mode cells. Each cell is a list of
+// Ports tools/jsgen.zig at v0.46.1: a seeded generator of Code Mode cells. Each cell is a list of
 // top-level statements over a few `let` bindings, built from literals, operators, closures,
 // bounded loops, `try` and calls of builtins, so it ends and reads no clock or entropy. Every
 // statement appends what it computes to an output list, which the cell prints as one text at its

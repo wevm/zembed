@@ -1,4 +1,4 @@
-// Exceptions and their tracebacks, from src/python/object.zig at 540b43a6.
+// Exceptions and their tracebacks, from src/python/object.zig at v0.46.1.
 namespace python.object
 
 // Exception fields.

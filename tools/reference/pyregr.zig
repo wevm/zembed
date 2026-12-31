@@ -531,7 +531,7 @@ fn finish(w: *std.Io.Writer, result: python.Result, err: Bytes, slices: u64, lef
 }
 
 /// What another engine sends: the operations of `python.Files` and `python.Host` in the order of
-/// `AskOp` in blood/python/ask.blood, then a slice's output and the end of the run.
+/// `AskOp` in src/python/ask.blood, then a slice's output and the end of the run.
 const Request = enum(u8) { read, read_range, write, write_at, stat, lstat, list, remove, mkdir, rename, utime, chmod, chown, symlink, readlink, link, clock, entropy, tool, output, done };
 
 /// The errors of a reply by their position here, counted from 1. 0 is success.

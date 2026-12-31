@@ -1,4 +1,4 @@
-// Ports src/cell/cellrun.zig at 6818f0cd: the run protocol of a Code Mode cell.
+// Ports src/cell/cellrun.zig at v0.46.1: the run protocol of a Code Mode cell.
 //
 // It decides when a run gets fuel and how much, whether a run that stopped on its fuel pauses or
 // fails, which stage a paused cell continues, and which host calls each stop allows. The cell

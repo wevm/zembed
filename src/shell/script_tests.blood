@@ -1,4 +1,4 @@
-// Scripts with what src/shell at aaaef8a1 printed for them, its exit status and the fuel it spent. A
+// Scripts with what src/shell at v0.46.1 printed for them, its exit status and the fuel it spent. A
 // Zig program over `shell.process` recorded them. Each runs over three small files in /work/case, once
 // in one piece and once a few steps at a time.
 namespace shell

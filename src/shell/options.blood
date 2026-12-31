@@ -1,5 +1,5 @@
 // The options of `set -o` and `shopt`: the parts of src/shell/builtins.zig and `setOption` to
-// `setFlag` of src/shell/interp.zig at 6818f0cd.
+// `setFlag` of src/shell/interp.zig at v0.46.1.
 namespace shell
 
 /// The names `set -o` lists, in order.

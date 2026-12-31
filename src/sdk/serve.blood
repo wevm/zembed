@@ -1,4 +1,4 @@
-// Ports the calls that `Machine` of src/sdk/root.zig at 6818f0cd answers or hands to its owner:
+// Ports the calls that `Machine` of src/sdk/root.zig at v0.46.1 answers or hands to its owner:
 // files, actions, nested runs, fetches and `search`, and the settling of the owner's work.
 namespace sdk
 

@@ -1,5 +1,5 @@
 // Ports `parseExec`, `parseSession`, `parseTurn`, `parseReply` and `deliveries` of
-// src/abi/wire.zig at 6818f0cd: the options of runs and turns, and the host's answers.
+// src/abi/wire.zig at v0.46.1: the options of runs and turns, and the host's answers.
 namespace sdk
 
 /// The options of a fresh run.

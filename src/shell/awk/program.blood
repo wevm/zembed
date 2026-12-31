@@ -1,4 +1,4 @@
-// Ports the runner of src/shell/awk/awk.zig at 540b43a6: the first values of the special variables, and
+// Ports the runner of src/shell/awk/awk.zig at v0.46.1: the first values of the special variables, and
 // the order of BEGIN, the records and END.
 namespace shell.awk
 

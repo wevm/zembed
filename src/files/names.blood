@@ -1,4 +1,4 @@
-// Ports the name table of src/files/volume.zig at 6818f0cd, which is `std.HashMapUnmanaged` of
+// Ports the name table of src/files/volume.zig at v0.46.1, which is `std.HashMapUnmanaged` of
 // Zig 0.17.1 (lib/std/hash_map.zig) with FNV-1a and murmur3's finalizer.
 //
 // A stored catalog lists the names in the table's slot order, so its probes, growth,

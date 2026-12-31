@@ -85,7 +85,7 @@ test "the general categories split the code points" {
 /// both.
 priv struct Vector { name: str, value: str, points: u64, strings: u64, hash: u64 }
 
-// Recorded from `unicode.lookup` of src/unicode.zig at 6818f0cd.
+// Recorded from `unicode.lookup` of src/unicode.zig at v0.46.1.
 priv const VECTORS: [Vector; 19] = [
     Vector { name: "L", value: "", points: 145672, strings: 0, hash: 0xe55b03e24407a82b },
     Vector { name: "Lu", value: "", points: 1886, strings: 0, hash: 0x205fdf12d5541c4c },

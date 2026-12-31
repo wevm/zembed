@@ -1,4 +1,4 @@
-// The `ulimit` builtin over the limits each process holds. Ports src/shell/ulimit.zig at 6818f0cd.
+// The `ulimit` builtin over the limits each process holds. Ports src/shell/ulimit.zig at v0.46.1.
 // A subshell or job copies its shell's limits, and a change in one stays there.
 namespace shell.cmd.ulimit
 

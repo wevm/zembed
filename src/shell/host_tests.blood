@@ -1,4 +1,4 @@
-// Scripts whose commands the host runs, with what src/shell at d9b0f9aa printed for each script, its
+// Scripts whose commands the host runs, with what src/shell at v0.46.1 printed for each script, its
 // exit status and its fuel when its owner gave the answers of `answer`.
 namespace shell
 

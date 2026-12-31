@@ -1,4 +1,4 @@
-// The attributes an instance keeps, from src/python/object.zig at 540b43a6: inline values or a dict.
+// The attributes an instance keeps, from src/python/object.zig at v0.46.1: inline values or a dict.
 namespace python.object
 
 // Inline values. An instance of a Python class with instance dicts starts with its

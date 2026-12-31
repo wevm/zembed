@@ -1,4 +1,4 @@
-// Ports the setup images of src/cell/cell.zig at 6818f0cd.
+// Ports the setup images of src/cell/cell.zig at v0.46.1.
 //
 // A setup image holds the realm after trusted scripts ran on the linked one. A stamp ends the
 // padding before its heap: the build's fingerprint at 32 bytes before the heap, a magic number,

@@ -1,5 +1,5 @@
 // Let a script fetch a price through one registered transport, then replay its receipt. Fetch
-// needs an xcframework built with `ZEMBED_IMAGE=web blood/tools/host.sh swift`, as Rust needs its
+// needs an xcframework built with `ZEMBED_IMAGE=web tools/host.sh swift`, as Rust needs its
 // `web` feature.
 import Foundation
 import Zembed

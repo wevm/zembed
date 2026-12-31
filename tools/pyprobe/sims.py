@@ -8,7 +8,7 @@ tests/sim/durability.zig and tests/sim/budget.zig link the Zig SDK, which no oth
 stand behind. This driver runs their schedules on any library, with the same sources, cuts and
 expected results. A seed of `durability` names the same schedule here as there. The C API opens only
 its own stores, so the three schedules that refuse a store's commit run in
-blood/sdk/store_tests.blood. `budget` covers the shell and Python. `--trace` prints each wait and
+src/sdk/store_tests.blood. `budget` covers the shell and Python. `--trace` prints each wait and
 result, so the traces of two libraries compare line by line.
 """
 import ctypes as C

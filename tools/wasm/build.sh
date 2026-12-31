@@ -1,5 +1,5 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh KIND OUT - build WebAssembly from Blood, a drop-in for what Zig builds
+# tools/wasm/build.sh KIND OUT - build WebAssembly from Blood, a drop-in for what Zig builds
 # (`cellWasm` and `coreWasm` in build.zig). KIND is one of these:
 #
 #   cell       cell-ts     `zembed-cell.wasm`, and `zembed-cell-ts.wasm` with the TypeScript parser
@@ -9,21 +9,21 @@
 #
 # A `core` is a module for JavaScript hosts, and a `lib` a static library for a wasm32 program.
 #
-# Run it from anywhere after `blood/tools/images.sh realm IMAGE`, which selects the image the output
-# holds, and for Python `blood/tools/images.sh python`. An Intl image takes `english`, since a host
+# Run it from anywhere after `tools/images.sh realm IMAGE`, which selects the image the output
+# holds, and for Python `tools/images.sh python`. An Intl image takes `english`, since a host
 # supplies the other locales. The script needs BLOOD_CC, zig and wasm-opt 133 on the machine, and
 # LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes about two minutes. ZEMBED_RAW
 # names a file that receives the linked module with its symbol names, before wasm-opt and the
 # packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
 # ZEMBED_PY_EXT names a directory of C extensions that `core-py` links into Python, as `-Dpy-ext` does
-# (blood/tools/pyext/apply.sh).
+# (tools/pyext/apply.sh).
 #
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
 # cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh KIND OUT" >&2; exit 1; }
+usage() { echo "usage: tools/wasm/build.sh KIND OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
@@ -32,22 +32,22 @@ case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 # A release's BLOOD_CPU=generic is for native code. Here it would add 111 KB to the cell.
 unset BLOOD_CPU
 case $1 in
-cell) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES\|TYPESCRIPT' ;;
-cell-ts) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES' ;;
-core | core-sh | core-py | lib | lib-sh | lib-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+cell) entry=src/apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES\|TYPESCRIPT' ;;
+cell-ts) entry=src/apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES' ;;
+core | core-sh | core-py | lib | lib-sh | lib-py) entry=src/capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 # Setup scripts of a custom image hash with a native that Web Crypto uses too.
-if [ $entry != capi ] && grep -q '^pub const LIB: u32 = 0$' "$root/blood/realm/image.blood"; then
+if [ $entry != src/capi ] && grep -q '^pub const LIB: u32 = 0$' "$root/src/realm/image.blood"; then
   off="$off\|CUSTOM_IMAGE"
 fi
 
 # The path stays the same between runs, so Blood's cache holds.
 tree=${ZEMBED_WASM_TREE:-${TMPDIR:-/tmp}/zembed-wasm-tree}
 rm -rf "$tree"
-cp -R "$root/blood" "$tree"
-sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blood/js/features.blood" >"$tree/js/features.blood"
-sed "s/^pub const SPEED: bool = true\$/pub const SPEED: bool = false/" "$root/blood/files/features.blood" >"$tree/files/features.blood"
+"$root/tools/copy.sh" "$tree"
+sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/src/js/features.blood" >"$tree/src/js/features.blood"
+sed "s/^pub const SPEED: bool = true\$/pub const SPEED: bool = false/" "$root/src/files/features.blood" >"$tree/src/files/features.blood"
 case $1 in
 core | lib) "$tools/../without/apply.sh" "$tree" none ;;
 core-sh | lib-sh) "$tools/../without/apply.sh" "$tree" sh ;;
@@ -57,8 +57,8 @@ extensions=
 if [ -n "$extensions" ]; then
   "$tools/../pyext/apply.sh" "$tree" "$extensions" -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
   # The C library of the extensions allocates in the C heap and writes to the guest, unlike Blood's.
-  export ZEMBED_LINK_APART="$tree/pyext/lib/symbols"
-  "${ZEMBED_LLVM_BIN:-/usr/lib/llvm-22/bin}/llvm-nm" --defined-only --extern-only --just-symbol-name "$tree/pyext/lib/libpyext.a" 2>/dev/null |
+  export ZEMBED_LINK_APART="$tree/src/pyext/lib/symbols"
+  "${ZEMBED_LLVM_BIN:-/usr/lib/llvm-22/bin}/llvm-nm" --defined-only --extern-only --just-symbol-name "$tree/src/pyext/lib/libpyext.a" 2>/dev/null |
     sed '/:$/d; /^$/d' | sort -u >"$ZEMBED_LINK_APART"
 fi
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
@@ -69,22 +69,22 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
 # Every function the module exports.
-if [ "$entry" != capi ]; then
+if [ "$entry" != src/capi ]; then
   # The shim is a native object, so it keeps the exports it declares.
-  sed -n 's/^@export("\([a-z_]*\)").*/\1/p' "$root/blood/apps/zembed_cell_wasm/exports.blood" >"$work/exports"
+  sed -n 's/^@export("\([a-z_]*\)").*/\1/p' "$root/src/apps/zembed_cell_wasm/exports.blood" >"$work/exports"
   [ "$1" = cell-ts ] || sed -i.all '/^zcc_start_ts$/d' "$work/exports"
   # A host reads the module's library and Intl from the exports that only such an image has.
-  grep -q '^pub const LIB: u32 = 0$' "$root/blood/realm/image.blood" && sed -i.all '/^zcc_bind$/d; /^zcc_lib$/d' "$work/exports"
-  grep -q '^pub const INTL: bool = true$' "$root/blood/realm/image.blood" || sed -i.all '/^zcc_intl$/d' "$work/exports"
+  grep -q '^pub const LIB: u32 = 0$' "$root/src/realm/image.blood" && sed -i.all '/^zcc_bind$/d; /^zcc_lib$/d' "$work/exports"
+  grep -q '^pub const INTL: bool = true$' "$root/src/realm/image.blood" || sed -i.all '/^zcc_intl$/d' "$work/exports"
 else
   grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | tr -d '(' | sort -u >"$work/exports"
   # A program that links the library passes function pointers, so it needs no export for JavaScript.
   define=
   case $1 in
   lib*) define=-DZEMBED_LIBRARY; rm -f "$out"; export ZEMBED_LINK_ARCHIVE="$out" ;;
-  *) sed -n '/#define/!s/.*EXPORT(\([a-z_]*\)).*/\1/p' "$root/blood/capi/js.inc.h" >>"$work/exports" ;;
+  *) sed -n '/#define/!s/.*EXPORT(\([a-z_]*\)).*/\1/p' "$root/src/capi/js.inc.h" >>"$work/exports" ;;
   esac
-  "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -flto=full -mbulk-memory $define -c "$root/blood/capi/abi.c" -o "$work/abi.bc"
+  "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -flto=full -mbulk-memory $define -c "$root/src/capi/abi.c" -o "$work/abi.bc"
   export ZEMBED_LINK_EXTRA="$work/abi.bc"
 fi
 
@@ -110,7 +110,7 @@ if [ -z "$extensions" ]; then set -- --flatten --rereloop; else set -- --enable-
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
 
 # wasm_pack compresses the data segments and makes `zcc_unpack` the start function.
-(cd "$root/blood" && blood build apps/wasm_pack --release -o "$work/wasm_pack")
+(cd "$root" && blood build src/apps/wasm_pack --release -o "$work/wasm_pack")
 "$work/wasm_pack" 16777216 "$work/small.wasm" "$work/packed.wasm"
 
 # pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core. It

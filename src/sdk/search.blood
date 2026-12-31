@@ -1,4 +1,4 @@
-// Ports src/sdk/search.zig at 6818f0cd: the guest's `search`, which ranks a runtime's custom
+// Ports src/sdk/search.zig at v0.46.1: the guest's `search`, which ranks a runtime's custom
 // tool actions for a query.
 //
 // Ranking is field-weighted BM25 with k1 1.2 and b 0.75 over the action's name (weight 3), its

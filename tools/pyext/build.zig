@@ -1,8 +1,8 @@
 //! The C half of the bridge between Blood's Python and C extensions, as one archive that Blood links.
 //! `apply.sh` beside this file runs it:
 //!
-//! zig build --build-file blood/tools/pyext/build.zig -Droot=REPOSITORY -Dpy-ext=DIR [--prefix OUT]
-//! zig build --build-file blood/tools/pyext/build.zig -Droot=REPOSITORY test
+//! zig build --build-file tools/pyext/build.zig -Droot=REPOSITORY -Dpy-ext=DIR [--prefix OUT]
+//! zig build --build-file tools/pyext/build.zig -Droot=REPOSITORY test
 //!
 //! The archive holds each extension directory in DIR, the C runtime under them and a registry of their
 //! PyInit functions. For wasm the runtime is an archive of its own, whose members a link takes as it

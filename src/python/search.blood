@@ -1,4 +1,4 @@
-// Ports src/python/search.zig at 540b43a6.
+// Ports src/python/search.zig at v0.46.1.
 //
 // Substring search in linear time for `str` and `bytes`: `find`, `rfind`, `count`, `split`,
 // `replace`, `partition` and `in`. A needle of at least `two_way_min` bytes uses the

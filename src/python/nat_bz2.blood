@@ -1,4 +1,4 @@
-// Ports src/python/nat_bz2.zig at 540b43a6.
+// Ports src/python/nat_bz2.zig at v0.46.1.
 //
 // The byte work behind `lib/_bz2.py`: the bzip2 format, which `python.bz2` reads block by block and
 // writes. These natives keep no state between calls. The decoder starts at a bit position and returns

@@ -1,6 +1,6 @@
 namespace js.lzma
 
-// The constants hold what src/lzma.zig at 6818f0cd returned, written by a Zig program that called
+// The constants hold what src/lzma.zig at v0.46.1 returned, written by a Zig program that called
 // its public functions.
 // Each row holds the length and mask of `made`, then the length and FNV-1a hash of the stream.
 const PACKED: [(u64, u64, u64, u64); 7] = [

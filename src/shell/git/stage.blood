@@ -1,4 +1,4 @@
-// Ports `add`, `rm`, `mv` and `commit` of src/shell/git/cmds.zig at 540b43a6, after git's builtin/*.c.
+// Ports `add`, `rm`, `mv` and `commit` of src/shell/git/cmds.zig at v0.46.1, after git's builtin/*.c.
 namespace shell.git
 
 /// Stores an item in a sorted index.

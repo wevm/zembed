@@ -1,5 +1,5 @@
 // The `rg` command, as ripgrep 15.2.0 behaves where its output is no terminal. Ports the options and
-// the run of src/shell/rg.zig at 6818f0cd.
+// the run of src/shell/rg.zig at v0.46.1.
 //
 // `rg_search.blood` finds the files and searches them in path order, and `rg_json.blood` writes the
 // messages of `--json`. A Rust regex becomes the shell's own, so a match is the longest one where

@@ -1,4 +1,4 @@
-// Ports src/shell/jq/lex.zig at 540b43a6: the tokens of a jq program as jq 1.7.1's lexer reads them.
+// Ports src/shell/jq/lex.zig at v0.46.1: the tokens of a jq program as jq 1.7.1's lexer reads them.
 // A string with interpolations becomes `TextStart`, the tokens of each `\(...)`, `TextMiddle` between
 // them, and `TextEnd`.
 namespace shell.jq

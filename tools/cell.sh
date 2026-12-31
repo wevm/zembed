@@ -1,18 +1,18 @@
 #!/bin/sh
-# blood/tools/cell.sh TARGET OUT - build the standalone cell that a release ships.
+# tools/cell.sh TARGET OUT - build the standalone cell that a release ships.
 #
 # TARGET is x86_64-linux-musl, aarch64-linux-musl, x86_64-macos or aarch64-macos, as the release
 # workflow names them. Every function follows `order/functions.txt`: its place in the text, and
 # whether it compiles for speed or for size.
 #
-# Run it from anywhere, on Linux, after `blood/tools/images.sh realm esnext`. It needs the pinned
-# `blood` (blood/tools/toolchain.sh) and `zig` on PATH, LLVM 22's tools, and musl-dev for this
+# Run it from anywhere, on Linux, after `tools/images.sh realm esnext`. It needs the pinned
+# `blood` (tools/toolchain.sh) and `zig` on PATH, LLVM 22's tools, and musl-dev for this
 # system's processor. Zig supplies musl for the other processor, and the headers and the symbol list
 # of macOS.
 set -eu
 [ $# -eq 2 ] || { sed -n '2,11s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-blood=$(CDPATH='' cd "$tools/.." && pwd)
+root=$(CDPATH='' cd "$tools/.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-cell.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -35,7 +35,7 @@ if [ -z "${apple:-}" ]; then
     "$tools/link/musl" "$1" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  (cd "$blood" && blood build apps/zembed_cell --release --strip-blame --target "$target" -o "$out")
+  (cd "$root" && blood build src/apps/zembed_cell --release --strip-blame --target "$target" -o "$out")
   exit
 fi
 
@@ -44,10 +44,10 @@ fi
 printf '#!/bin/sh\nunset ZEMBED_CLANG\nexec "%s" "$@"\n' "$tools/order/clang" >"$work/clang"
 chmod +x "$work/clang"
 mkdir "$work/objects"
-(cd "$blood" && BLOOD_CC="$tools/link/clang" ZEMBED_CLANG="$work/clang" ZEMBED_OBJECTS="$work/objects" \
+(cd "$root" && BLOOD_CC="$tools/link/clang" ZEMBED_CLANG="$work/clang" ZEMBED_OBJECTS="$work/objects" \
   ZEMBED_TRIPLE="$apple-apple-macosx$version.0" ZEMBED_HEADERS="$lib/include/any-darwin-any" \
   BLOOD_CACHE_DIR="$work/cache" \
-  blood build apps/zembed_cell --release --strip-blame --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
+  blood build src/apps/zembed_cell --release --strip-blame --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
   grep -Eq 'native link failed|codesign' "$work/log" || { cat "$work/log" >&2; exit 1; }
 
 # `order/clang` orders the functions of a Linux link the same way. A macOS symbol starts with `_`.

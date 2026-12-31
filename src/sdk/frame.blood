@@ -1,4 +1,4 @@
-// Ports src/sdk/checkpoint.zig at 6818f0cd: the portable driver state before a cell's VM image.
+// Ports src/sdk/checkpoint.zig at v0.46.1: the portable driver state before a cell's VM image.
 // Counts and byte lengths are little-endian `u32`s. The reader bounds each table by its least
 // size on the wire, since the bytes come from outside.
 namespace sdk

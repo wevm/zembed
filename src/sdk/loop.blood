@@ -1,4 +1,4 @@
-// Ports `Cell.Loop` of src/sdk/root.zig at 6818f0cd: a manual cell whose supplied tools and
+// Ports `Cell.Loop` of src/sdk/root.zig at v0.46.1: a manual cell whose supplied tools and
 // timers the runtime runs, and whose other calls its host answers.
 //
 // The loop never lends the cell's budget, since a lending cell cannot snapshot. A nested run

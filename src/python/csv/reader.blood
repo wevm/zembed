@@ -1,4 +1,4 @@
-// Ports the reader of src/python/nat_csv.zig at 540b43a6, which runs the state machine of CPython 3.15's
+// Ports the reader of src/python/nat_csv.zig at v0.46.1, which runs the state machine of CPython 3.15's
 // `Modules/_csv.c`. The machine collects the text of a record's fields, and the caller makes the values.
 // It must make those of the fields so far before it raises a fault, since CPython converts each number as
 // its field ends.

@@ -1,5 +1,5 @@
 // The `bind` builtin over readline's keymaps, as bash 5.3's builtins/bind.def drives readline 8.3
-// (lib/readline/bind.c). Ports src/shell/bind.zig at 6818f0cd. The shell has no line editor, so
+// (lib/readline/bind.c). Ports src/shell/bind.zig at v0.46.1. The shell has no line editor, so
 // `bind` warns that editing is off, as a shell without a terminal does, and keeps the keymaps only
 // for `bind` to list and change.
 //

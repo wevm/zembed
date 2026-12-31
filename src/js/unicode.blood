@@ -1,4 +1,4 @@
-// Ports src/unicode.zig at 6818f0cd: the Unicode properties of the regular expression escapes
+// Ports src/unicode.zig at v0.46.1: the Unicode properties of the regular expression escapes
 // `\p{...}` and `\P{...}` (ECMA-262 22.2.2.9), read from the bytes of src/unicode.bin, which
 // `tools/unicode.zig` writes from the Unicode Character Database 17.0.0.
 //

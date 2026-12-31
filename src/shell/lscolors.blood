@@ -1,5 +1,5 @@
 // The styles of LS_COLORS for `fd --color`, as the lscolors 0.21.0 crate reads them and
-// nu-ansi-term 0.50.1 writes them. Ports src/shell/lscolors.zig at 6818f0cd.
+// nu-ansi-term 0.50.1 writes them. Ports src/shell/lscolors.zig at v0.46.1.
 namespace shell.lscolors
 
 /// One of the eight basic colors, one of 256, or red, green and blue.

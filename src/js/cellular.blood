@@ -1,4 +1,4 @@
-// Ports the cell's natives of src/builtins.zig at 6818f0cd: tool calls, synchronous calls, and
+// Ports the cell's natives of src/builtins.zig at v0.46.1: tool calls, synchronous calls, and
 // the calls an image's own scripts make.
 namespace js.cellular
 

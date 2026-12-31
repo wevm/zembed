@@ -1,4 +1,4 @@
-// Ports src/uri.zig at 6818f0cd: `encodeURI`, `encodeURIComponent`, `decodeURI`,
+// Ports src/uri.zig at v0.46.1: `encodeURI`, `encodeURIComponent`, `decodeURI`,
 // `decodeURIComponent`, `escape` and `unescape`.
 //
 // Each runs its transform twice over the input: once to measure the result, then into a string

@@ -1,4 +1,4 @@
-// Ports src/shell/git/work.zig at 540b43a6: trees as lists of paths, the work tree with the rules of
+// Ports src/shell/git/work.zig at v0.46.1: trees as lists of paths, the work tree with the rules of
 // gitignore.txt, and pathspecs.
 namespace shell.git
 

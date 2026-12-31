@@ -1,4 +1,4 @@
-// Ports src/sdk/guest_files.zig at 6818f0cd: the prelude's file actions and the synchronous
+// Ports src/sdk/guest_files.zig at v0.46.1: the prelude's file actions and the synchronous
 // protocol of src/lib/fs.js, as JSON in and out. Only the second one carries base64.
 namespace sdk
 

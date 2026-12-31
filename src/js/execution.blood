@@ -1,4 +1,4 @@
-// Ports src/execution.zig at 6818f0cd: host calls shared by script execution and the module loader.
+// Ports src/execution.zig at v0.46.1: host calls shared by script execution and the module loader.
 // The caller owns the stack below `base` and the frames below `floor` until a paused call finishes.
 //
 // Difference from Zig: a call that waits for the host's answer to `Vm.ask` returns `Asking`. When

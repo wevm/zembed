@@ -1,4 +1,4 @@
-//! The twin of `blood/apps/py_probe/host.blood`: an in-memory host for the machine. Both keep their
+//! The twin of `src/apps/py_probe/host.blood`: an in-memory host for the machine. Both keep their
 //! files in a list and answer alike, so a comparison of two runs covers the file natives, and a hash
 //! of the list covers what the runs wrote. Its memory is an arena's, which a run drops whole.
 const std = @import("std");

@@ -1,4 +1,4 @@
-// Ports src/python/symtable.zig at 540b43a6.
+// Ports src/python/symtable.zig at v0.46.1.
 //
 // Scopes and name resolution, as CPython's `symtable.c` resolves them: a name is local to the
 // function that binds it, free in a nested function that reads it, and a cell in the function

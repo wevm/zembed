@@ -1,6 +1,6 @@
 namespace js.compiler
 
-// CORPUS holds what src/compiler.zig at 22157f2f wrote, recorded by a Zig program that compiled
+// CORPUS holds what src/compiler.zig at v0.46.1 wrote, recorded by a Zig program that compiled
 // each source on an empty heap: as a classic script, an async script with imports, a module, a
 // TypeScript module, and a module for a linker. A number is the FNV-1a hash of every heap byte
 // and then the linker's entries, or of `message@position` for a source it refused.

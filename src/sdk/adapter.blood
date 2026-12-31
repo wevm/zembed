@@ -1,4 +1,4 @@
-// Ports `Adapter` of src/sdk/root.zig and `workspace` of src/sdk/guest_files.zig at 6818f0cd: a
+// Ports `Adapter` of src/sdk/root.zig and `workspace` of src/sdk/guest_files.zig at v0.46.1: a
 // guest's synchronous calls, which its cell makes in the middle of an instruction. They run the
 // host's synchronous tools, Node's `fs` on the private tree, and the random source.
 //

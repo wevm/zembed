@@ -1,4 +1,4 @@
-// Ports src/intl/tz.zig at 6818f0cd: time zones for DateTimeFormat, their canonical names, the UTC
+// Ports src/intl/tz.zig at v0.46.1: time zones for DateTimeFormat, their canonical names, the UTC
 // offset of a zone at an instant, and the names of its historical periods. `zones.zint` holds the
 // shared tables, which `src/intl/gen/dates.mjs` writes: every zone with its current POSIX rule,
 // the aliases ICU resolves, and a history of offsets and metazone names since 1800, varint coded.

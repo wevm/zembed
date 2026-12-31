@@ -1,7 +1,7 @@
 namespace js.regexp
 
 // Each row holds a pattern, its flags, and the hexadecimal bytes of its program or the text of its
-// SyntaxError, as compile of src/regexp.zig at 6818f0cd returned them to a Zig program.
+// SyntaxError, as compile of src/regexp.zig at v0.46.1 returned them to a Zig program.
 const PROGRAMS: [(str, str, str); 22] = [
     ("", "", "000100000100000000000000727a653100"),
     ("a|b|cd", "", "000100002d00000000000000727a65310a1b0000000a0b0000000100610000000c060000000100620000000c0c00000001006300000001006400000000"),

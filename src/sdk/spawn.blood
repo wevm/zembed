@@ -1,5 +1,5 @@
 // Ports `CellContext.create`, `JavaScript.spawn` and `restoreWith` of src/sdk/root.zig at
-// 6818f0cd: the cells a host drives itself.
+// v0.46.1: the cells a host drives itself.
 namespace sdk
 
 /// The prelude's initializer reads this JSON once. Handles travel as base64 strings.

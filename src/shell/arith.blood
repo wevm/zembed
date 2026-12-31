@@ -1,4 +1,4 @@
-// Ports src/shell/arith.zig at 6818f0cd: shell arithmetic. bash 5.3 Reference Manual, section 6.5.
+// Ports src/shell/arith.zig at v0.46.1: shell arithmetic. bash 5.3 Reference Manual, section 6.5.
 //
 // An expression compiles to instructions for a stack machine, and a variable whose value is itself
 // an expression runs in a frame of the same machine, so neither nests on Blood's stack. Values are

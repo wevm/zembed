@@ -1,4 +1,4 @@
-// The parser of src/shell/syntax.zig at 6818f0cd: it turns one complete command at a time into
+// The parser of src/shell/syntax.zig at v0.46.1: it turns one complete command at a time into
 // nodes of a tree. POSIX.1-2024, Shell Command Language sections 2.3, 2.9 and 2.10, with the bash
 // 5.3 forms the corpus uses: `[[ ]]`, `(( ))`, `for (( ))`, `function`, `|&`, `&>`, here-strings
 // and `;&`.

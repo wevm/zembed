@@ -11,7 +11,7 @@ const STORED: [str; 3] = [
 /// The sum of the image that `name` states, built from the files of the repository.
 fn sum_of(name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { jsimage.Fault } {
     let scripts = jsimage.library_scripts("..", jsimage.image_named(name)?)?
-    let prelude = jsimage.read("../src/cell/prelude.js")?
+    let prelude = jsimage.read("src/cell/prelude.js")?
     std.enc.hex_str(std.crypto.sha256(jsimage.record(prelude, "", scripts, jsimage.Locales {})?.stored))
 }
 
@@ -58,7 +58,7 @@ test "the generated source states the image's places and escapes its scripts" {
 
 test "locales are sorted by tag, not by file name" {
     provide { std.sys.SystemFs } {
-        let tags = jsimage.locale_tags("../src/intl/data")?
+        let tags = jsimage.locale_tags("src/intl/data")?
         assert !tags.contains("zones")
         assert tags.contains("de")
         for i in 1..tags.len() { assert tags[i - 1] < tags[i] }
@@ -72,7 +72,7 @@ const HASHES: str = "globalThis.sum = __zembedSha256(new Uint8Array([97, 98, 99]
 fn sums(contract: str, first: str, second: str) -> (str, str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsimage.Fault } {
     let scripts: Vec<jsimage.Script> = []
     for text in [first.clone(), DEFERS, second.clone()] { scripts.push(jsimage.Script { path: "setup.js", text: std.bytes.of_str(text) }) }
-    let prelude = std.sys.Fs.read("../src/cell/prelude.js")?
+    let prelude = std.sys.Fs.read("src/cell/prelude.js")?
     let made = jsimage.record(prelude, contract, scripts, jsimage.Locales {})?
     (std.enc.hex_str(std.crypto.sha256(made.stored)), std.enc.hex_str(std.crypto.sha256(made.deferred)))
 }

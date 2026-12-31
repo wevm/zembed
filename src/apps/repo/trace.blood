@@ -12,8 +12,8 @@
 //
 // A test is one of these kinds, for a law whose bug a host can reach:
 //
-//     blood:FOLDER/FILE#NAME   the test NAME of blood/FOLDER/FILE.blood
-//     schedule:NAME            the schedules NAME of blood/tools/pyprobe/sims.py on the C library
+//     blood:FOLDER/FILE#NAME   the test NAME of src/FOLDER/FILE.blood
+//     schedule:NAME            the schedules NAME of tools/pyprobe/sims.py on the C library
 //     sim:NAME                 a simulation, tests/sim/NAME.zig
 //     jsdiff:NAME              a case of the file in tests/js that NAME starts with, up to `-`
 //     jsmod:NAME               a graph of tests/js/modules.txt
@@ -162,10 +162,10 @@ fn test_place(kind: str, name: str) -> Option<Place> {
             if parts.len() != 2 { return .None }
             let folder = std.path.parent(parts[0]) ?? ""
             // The tests of `pyext` link C, so a program of the tree runs them.
-            let program = "blood/tools/$folder/test.sh"
-            .Some(Place { file: "blood/${parts[0]}.blood", holds: "\ntest \"${parts[1]}\" ", runs: [folder, program] })
+            let program = "tools/$folder/test.sh"
+            .Some(Place { file: "src/${parts[0]}.blood", holds: "\ntest \"${parts[1]}\" ", runs: [folder, program] })
         },
-        "schedule" => .Some(Place { file: "blood/tools/pyprobe/sims.py", holds: "\ndef $name(", runs: ["blood/tools/pyprobe/sims.sh"] }),
+        "schedule" => .Some(Place { file: "tools/pyprobe/sims.py", holds: "\ndef $name(", runs: ["tools/pyprobe/sims.sh"] }),
         // A simulation with its own step, such as `sim-durability`, may run alone.
         "sim" => .Some(Place { file: "tests/sim/$name.zig", holds: "", runs: ["sim", "sim-$name"] }),
         "jsdiff" => {

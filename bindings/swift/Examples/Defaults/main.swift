@@ -7,7 +7,7 @@ let session = try runtime.js.session.create()
 let turn = try await session.exec("text(await tools.market.echo('hello'))", TurnOptions(maxChecks: 10))
 precondition(turn.output == [.text("hello")])
 
-// An xcframework built with `ZEMBED_IMAGE=node blood/tools/host.sh swift` links Node. A scope
+// An xcframework built with `ZEMBED_IMAGE=node tools/host.sh swift` links Node. A scope
 // keeps only LABEL.
 if let node = try? await Runtime.create(
   Create(tools: [javascript(JavaScriptOptions(lib: [.node])), echo], env: ["LABEL": "hello", "OTHER": "private"]))

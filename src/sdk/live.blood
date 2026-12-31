@@ -1,4 +1,4 @@
-// Ports src/sdk/live.zig and the live half of src/abi/backend.zig at 6818f0cd: a live mount,
+// Ports src/sdk/live.zig and the live half of src/abi/backend.zig at v0.46.1: a live mount,
 // whose files, revisions and effect journal belong to one outside worker
 // (specs/core/008-mounts).
 //

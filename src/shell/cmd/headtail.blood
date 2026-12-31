@@ -1,4 +1,4 @@
-// Ports src/shell/headtail.zig at 6818f0cd: `head` and `tail` of GNU coreutils 9.4.
+// Ports src/shell/headtail.zig at v0.46.1: `head` and `tail` of GNU coreutils 9.4.
 namespace shell.cmd.headtail
 
 /// The bytes one read of a file takes.

@@ -1,4 +1,4 @@
-// Ports src/shell/copy.zig at 6818f0cd: `cp` and `mv` of GNU coreutils 9.4.
+// Ports src/shell/copy.zig at v0.46.1: `cp` and `mv` of GNU coreutils 9.4.
 namespace shell.cmd.copy
 
 const MAX_ENTRIES: u64 = 1 << 20

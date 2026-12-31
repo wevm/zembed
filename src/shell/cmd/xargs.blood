@@ -1,4 +1,4 @@
-// The `xargs` command. Ports src/shell/xargs.zig at 6818f0cd.
+// The `xargs` command. Ports src/shell/xargs.zig at v0.46.1.
 //
 // The commands run as one script in a subshell, which maps their statuses to those of xargs: 123
 // when one failed, 124 and a message when one exited 255, and 125 when a signal killed one. Empty

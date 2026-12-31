@@ -1,4 +1,4 @@
-// Ports `launch` to `defaults` of src/shell/interp.zig at 6818f0cd: the arguments of `bash`, a shell
+// Ports `launch` to `defaults` of src/shell/interp.zig at v0.46.1: the arguments of `bash`, a shell
 // inside a shell, and the variables a shell starts with.
 namespace shell
 

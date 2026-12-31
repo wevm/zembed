@@ -1,4 +1,4 @@
-// Ports `Tape` of src/sdk/root.zig at 6818f0cd: a deterministic cell's answers and its replay.
+// Ports `Tape` of src/sdk/root.zig at v0.46.1: a deterministic cell's answers and its replay.
 //
 // Settlements, synchronous calls and clock reads share one tape, in the order the run makes
 // them. A replay takes each recorded answer at the point the run asks for it, and a call or a

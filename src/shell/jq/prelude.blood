@@ -1,4 +1,4 @@
-// Ports src/shell/jq/prelude.zig at 540b43a6: the builtins that jq 1.7.1 defines in jq itself
+// Ports src/shell/jq/prelude.zig at v0.46.1: the builtins that jq 1.7.1 defines in jq itself
 // (src/builtin.jq). The program follows these definitions, so one of its own hides one of them.
 namespace shell.jq
 

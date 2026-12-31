@@ -1,4 +1,4 @@
-// Ports src/python/vm.zig at 540b43a6.
+// Ports src/python/vm.zig at v0.46.1.
 //
 // The machine: frames on the heap, a run loop that charges one unit of fuel per instruction,
 // and the unwinding of exceptions through runtime handler blocks.

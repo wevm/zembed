@@ -1,4 +1,4 @@
-// Ports src/python/nat_io.zig at 540b43a6.
+// Ports src/python/nat_io.zig at v0.46.1.
 //
 // The text file fast paths behind the prelude's `open()` and `lib/_io.py`. A text file keeps a
 // state list with its UTF-8 text and a byte cursor: the prelude's file holds its decoded text, and

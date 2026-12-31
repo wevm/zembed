@@ -1,4 +1,4 @@
-// Ports src/bytecode.zig at 6818f0cd: one byte of opcode, then little-endian operands of fixed
+// Ports src/bytecode.zig at v0.46.1: one byte of opcode, then little-endian operands of fixed
 // width. Each opcode's operand bytes and stack effect live in `INFOS`, which the compiler, the
 // interpreter and the verifier share.
 //

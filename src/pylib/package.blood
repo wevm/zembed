@@ -1,5 +1,5 @@
 /// The Python sources and the startup image the machine links: the prelude, the library modules,
-/// the packed standard library and the image. `blood/tools/pylib/pylib.py` writes `lib.blood` and
+/// the packed standard library and the image. `tools/pylib/pylib.py` writes `lib.blood` and
 /// `image.blood`, which git ignores: their headers state the command.
 Package {
     name: "pylib"

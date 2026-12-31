@@ -1,4 +1,4 @@
-// Ports src/shell/rm.zig at 6818f0cd: `rm` and `rmdir` of GNU coreutils 9.4.
+// Ports src/shell/rm.zig at v0.46.1: `rm` and `rmdir` of GNU coreutils 9.4.
 namespace shell.cmd.rm
 
 const MAX_ENTRIES: u64 = 1 << 20

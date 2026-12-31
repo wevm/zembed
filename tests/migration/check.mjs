@@ -7,7 +7,7 @@ import * as wasi from 'node:wasi'
 
 // node check.mjs SNAP CELL
 //
-// SNAP is `cell-snap` (blood/apps/cell_snap/exchange.blood) and CELL is `zembed-cell.wasm`. Each step runs in
+// SNAP is `cell-snap` (src/apps/cell_snap/exchange.blood) and CELL is `zembed-cell.wasm`. Each step runs in
 // a process of its own, so the next host holds nothing but the snapshot.
 const [, , snap, cell, ...step] = process.argv
 const loops = url.fileURLToPath(new URL('loops.js', import.meta.url))
@@ -74,7 +74,7 @@ if (step.length) {
   )
 }
 
-/** The fuel a snapshot holds with its overdraft, at the offsets blood/js/snapshot/snapshot.blood writes. */
+/** The fuel a snapshot holds with its overdraft, at the offsets src/js/snapshot/snapshot.blood writes. */
 function fuel(snapshot) {
   assert.equal(snapshot.readUInt32LE(10), 0x7a6a7372)
   assert.equal(snapshot.readUInt32LE(14), 13)

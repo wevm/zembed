@@ -1,4 +1,4 @@
-// Ports src/sdk/github.zig at 3f7b3592: a read-only backend that serves one GitHub repository at
+// Ports src/sdk/github.zig at v0.46.1: a read-only backend that serves one GitHub repository at
 // a pinned commit. github_git.blood holds its `.git` directory.
 //
 // The first call resolves `ref` to a commit with one request and loads every path and size with

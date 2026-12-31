@@ -1,4 +1,4 @@
-// `conform --replay` runs the operations that blood/tools/replay/record.zig wrote on standard
+// `conform --replay` runs the operations that tools/replay/record.zig wrote on standard
 // input, and compares each result with the Zig engine's: the state, the report, the fuel, the
 // heap's top, the collections and the hash of each snapshot. A cell that differs is reported once
 // and its later operations are skipped, so one run lists every seed that fails.

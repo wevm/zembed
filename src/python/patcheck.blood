@@ -1,4 +1,4 @@
-// Ports src/python/patcheck.zig at 540b43a6.
+// Ports src/python/patcheck.zig at v0.46.1.
 //
 // Checks the patterns of a `match` statement as CPython's compiler does before it emits code:
 // each name binds once, alternatives bind the same names, an irrefutable pattern comes last,

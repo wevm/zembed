@@ -1,4 +1,4 @@
-// Ports src/shell/git/changes.zig at 540b43a6: `git status`, `git diff`, `git ls-files` and `git grep`,
+// Ports src/shell/git/changes.zig at v0.46.1: `git status`, `git diff`, `git ls-files` and `git grep`,
 // after git's wt-status.c, builtin/diff.c, builtin/ls-files.c and builtin/grep.c.
 namespace shell.git
 

@@ -1,4 +1,4 @@
-// Ports the output formats of src/shell/diff.zig at 540b43a6: normal, unified, context and side by
+// Ports the output formats of src/shell/diff.zig at v0.46.1: normal, unified, context and side by
 // side (GNU diff's side.c), and the colors of `--color=always`.
 namespace shell.diff
 

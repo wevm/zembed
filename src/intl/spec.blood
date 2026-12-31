@@ -1,4 +1,4 @@
-// Ports src/intl/spec.zig at 6818f0cd: option lists, the text between the JavaScript surface
+// Ports src/intl/spec.zig at v0.46.1: option lists, the text between the JavaScript surface
 // (src/lib/intl/native.js) and the formatters. A list is `name U+0002 value` pairs joined by
 // U+0001. A raw list holds the options a constructor read, in ECMA-402 order. A resolved list
 // holds the resolved options: a string, a number (`#12`), a boolean (`!t`, `!f`) or a list

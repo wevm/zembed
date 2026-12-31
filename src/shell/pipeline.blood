@@ -1,4 +1,4 @@
-// Ports `stepPipeline` and its parts of src/shell/interp.zig at 6818f0cd.
+// Ports `stepPipeline` and its parts of src/shell/interp.zig at v0.46.1.
 //
 // A stage of a simple command runs to its end before the next one starts, and its output is the
 // next stage's input. A compound stage, and a command that reads and writes as it goes, runs as a

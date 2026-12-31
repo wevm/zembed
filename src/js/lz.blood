@@ -1,4 +1,4 @@
-// Ports src/lz.zig at 6818f0cd: the LZ77 codec of the realm image and of snapshots.
+// Ports src/lz.zig at v0.46.1: the LZ77 codec of the realm image and of snapshots.
 //
 // Each sequence starts with a token. The high nibble holds the literal count and the low nibble
 // holds the match length minus 4. A count of 15 takes extension bytes, each worth up to 255. The

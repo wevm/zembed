@@ -1,5 +1,5 @@
 // Tests of `js.wyhash`. The first seven answers come from wyhash's own `test_vector.cpp` at
-// 77e50f26. The others are `std.hash.Wyhash.hash(0x7a6a73, b)` in Zig 0.17.1 on the first `n` bytes
+// v0.46.1. The others are `std.hash.Wyhash.hash(0x7a6a73, b)` in Zig 0.17.1 on the first `n` bytes
 // of `i * 7 + 3`, at the lengths where the algorithm changes path.
 namespace js.wyhash
 

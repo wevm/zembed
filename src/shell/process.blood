@@ -1,4 +1,4 @@
-// Ports `Process` and `runSync` of src/shell/interp.zig at 6818f0cd: one run of the shell from its
+// Ports `Process` and `runSync` of src/shell/interp.zig at v0.46.1: one run of the shell from its
 // arguments to its result.
 namespace shell
 

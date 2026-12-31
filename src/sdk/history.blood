@@ -1,4 +1,4 @@
-// Ports src/sdk/history.zig at 3f7b3592: Git objects and an index rebuilt from GitHub's REST
+// Ports src/sdk/history.zig at v0.46.1: Git objects and an index rebuilt from GitHub's REST
 // replies, for the `.git` directory that github_git.blood serves.
 //
 // Trees and blobs rebuild exactly. GitHub reports a commit's times in UTC, so `commit_text` tries

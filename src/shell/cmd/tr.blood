@@ -1,4 +1,4 @@
-// Ports src/shell/tr.zig at 6818f0cd: `tr` of GNU coreutils 9.4, on characters as macOS has it.
+// Ports src/shell/tr.zig at v0.46.1: `tr` of GNU coreutils 9.4, on characters as macOS has it.
 namespace shell.cmd.tr
 
 /// A byte outside UTF-8 is a character of its own past the last scalar value.

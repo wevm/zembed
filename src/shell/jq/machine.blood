@@ -1,4 +1,4 @@
-// Ports src/shell/jq/eval.zig at 540b43a6: the machine that runs a parsed program on one input and
+// Ports src/shell/jq/eval.zig at v0.46.1: the machine that runs a parsed program on one input and
 // yields each output in turn, by the backtracking of jq 1.7.1 (src/execute.c). A generator returns a
 // value to what follows it, and asking for the next value goes back to the last choice.
 //

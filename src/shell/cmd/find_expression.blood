@@ -1,5 +1,5 @@
 // The expression of `find`, which an operator stack builds into a tree, as a shunting yard does.
-// Ports `parse` to `reduce` of src/shell/find.zig at 6818f0cd.
+// Ports `parse` to `reduce` of src/shell/find.zig at v0.46.1.
 namespace shell.cmd.find
 
 @derive(Copy, Eq)

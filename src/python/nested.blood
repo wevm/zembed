@@ -1,4 +1,4 @@
-// Ports src/python/nested.zig at 540b43a6.
+// Ports src/python/nested.zig at v0.46.1.
 //
 // Nested runs of the interpreter. `subprocess` starts `sys.executable` as a fresh machine inside its
 // parent, so a child shares its parent's files and clock and spends its fuel. The child parses

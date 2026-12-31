@@ -1,4 +1,4 @@
-// Ports `Runtime.Files` and `Shared.machine` of src/sdk/root.zig at 6818f0cd: volume calls under
+// Ports `Runtime.Files` and `Shared.machine` of src/sdk/root.zig at v0.46.1: volume calls under
 // a view's grants. The caller holds the runtime's lock.
 namespace sdk
 

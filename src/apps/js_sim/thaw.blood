@@ -1,10 +1,10 @@
-// Ports tests/thaw_fuzz.zig and src/snapshot_fuzz.zig at e9cc2e9a: forged checkpoints. A cell's
+// Ports tests/thaw_fuzz.zig and src/snapshot_fuzz.zig at v0.46.1: forged checkpoints. A cell's
 // snapshot ends in an unkeyed Wyhash, so anyone can edit it and write a fresh sum. Each seed edits
 // two real snapshots and repairs their sums.
 //
 // - The cell of the first waits on a nested call with a pending promise. A forgery is refused, or
 //   the cell it thaws settles each call and runs every slice to a stop. The edits are those of
-//   blood/tools/replay/forge.zig, so a range of seeds opens the snapshots it opened in Zig.
+//   tools/replay/forge.zig, so a range of seeds opens the snapshots it opened in Zig.
 // - The cell of the second paused inside two calls. A forgery is refused, or its heap passes the
 //   heap check, also after a collection. The run does not go on, since its bytecode is the
 //   writer's own.

@@ -1,4 +1,4 @@
-// Ports `Cell.Tree` of src/cell/cell.zig at 6818f0cd: the fuel and heap a tree of cells shares.
+// Ports `Cell.Tree` of src/cell/cell.zig at v0.46.1: the fuel and heap a tree of cells shares.
 //
 // Each suspended caller lends fuel to its children. All live heaps count against every enclosing
 // ceiling, except their frozen image, which the cells share. A node keeps a reference for each

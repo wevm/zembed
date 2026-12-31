@@ -2,7 +2,7 @@
 
 fuzz.py ZIG BLOOD compile|run|lzma COUNT FIRST LAST    from the repository's root
 
-ZIG is `pyprobe`, which `tools/reference.sh` builds, and BLOOD is `blood/apps/py_probe`. Each seed from FIRST to
+ZIG is `pyprobe`, which `tools/reference.sh` builds, and BLOOD is `src/apps/py_probe`. Each seed from FIRST to
 LAST draws COUNT inputs. The first are the target's corpus in tests/python/fuzz as it stands, and
 the rest cut, splice, reorder and corrupt its entries. `compile` compares the code or the error.
 `run` and `lzma` compare status, output, fuel and heap, under the limits below.

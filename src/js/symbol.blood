@@ -1,4 +1,4 @@
-// Ports src/symbol.zig at 6818f0cd.
+// Ports src/symbol.zig at v0.46.1.
 //
 // Symbols: `Symbol()`, `Symbol.for`, the well-known symbols, and symbol-keyed properties. A
 // symbol is a string cell flagged `SYMBOL_FLAG` that holds its description, so a property

@@ -1,4 +1,4 @@
-// Ports the packing and unpacking of numbers and text of src/python/nat_struct.zig at 540b43a6. The machine
+// Ports the packing and unpacking of numbers and text of src/python/nat_struct.zig at v0.46.1. The machine
 // reads each value first, and these functions write its bytes.
 namespace python.structs
 

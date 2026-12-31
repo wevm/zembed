@@ -1,4 +1,4 @@
-// Ports `Space` and `Page` of src/files/blocks.zig at 6818f0cd: the pages that hold file data.
+// Ports `Space` and `Page` of src/files/blocks.zig at v0.46.1: the pages that hold file data.
 //
 // Pages have fixed numbers, and a page's bytes never move while a file holds it, so the number
 // stands for Zig's page address. Pages lie in slabs, and neighbors in one slab read as one run.

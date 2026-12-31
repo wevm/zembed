@@ -1,6 +1,6 @@
 namespace js.date
 
-// The constants hold what src/date.zig at 6818f0cd returned, written by a Zig program that called
+// The constants hold what src/date.zig at v0.46.1 returned, written by a Zig program that called
 // its public functions. A row of WRITTEN holds the ISO, string, date, time and UTC texts.
 const PARSED: [(str, u64); 29] = [
     ("2024-02-29", 0x4278df2292800000),

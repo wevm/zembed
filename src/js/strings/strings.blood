@@ -1,4 +1,4 @@
-// Ports the `String` natives of src/strings.zig at 6818f0cd. js/strings/patterns.blood holds the
+// Ports the `String` natives of src/strings.zig at v0.46.1. js/strings/patterns.blood holds the
 // `RegExp` natives and the string methods that take a pattern, js/strings/replace.blood the
 // replacements, and js/strings/guard.blood the property guards of `builtins.js`.
 //

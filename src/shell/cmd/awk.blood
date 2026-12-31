@@ -1,4 +1,4 @@
-// Ports src/shell/awk/awk.zig at 540b43a6: the `awk` command as GNU awk 5.3 behaves, with its options,
+// Ports src/shell/awk/awk.zig at v0.46.1: the `awk` command as GNU awk 5.3 behaves, with its options,
 // the order of BEGIN, the records and END, and its statuses. `shell.awk` has the language.
 namespace shell.cmd.awk
 

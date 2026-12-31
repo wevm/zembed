@@ -1,6 +1,6 @@
 .zig-cache/
 zig-out/
-# What blood/tools/host.sh builds for the bindings.
+# What tools/host.sh builds for the bindings.
 /blood-out/
 /target/
 *_TTrace_*
@@ -14,9 +14,9 @@ vendor/rustpython
 /bindings/swift/.build/
 /bindings/swift/.swiftpm/
 zig-pkg/
-# The realm image and locale files a Blood program links (blood/tools/images.sh).
-/blood/realm/image.blood
-/blood/realm/*.inc
-# The Python sources and image a Blood program links (blood/tools/images.sh).
-/blood/pylib/image.blood
-/blood/pylib/lib.blood
+# The realm image and locale files a Blood program links (tools/images.sh).
+/src/realm/image.blood
+/src/realm/*.inc
+# The Python sources and image a Blood program links (tools/images.sh).
+/src/pylib/image.blood
+/src/pylib/lib.blood

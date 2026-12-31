@@ -1,4 +1,4 @@
-// Ports src/cell/main.zig at 6818f0cd.
+// Ports src/cell/main.zig at v0.46.1.
 //
 // `zembed-cell` runs cells in their own process. It reads one JSON request per line on stdin,
 // `{"id":...,"source":...,"context":...}` to start a cell,

@@ -1,4 +1,4 @@
-// Ports src/python/nat_hash.zig at 4e1e466a.
+// Ports src/python/nat_hash.zig at v0.46.1.
 //
 // The hash functions behind `_md5`, `_sha1`, `_sha2`, `_sha3` and `_blake2`. A hash object keeps its
 // state in a bytearray on the Python heap, so snapshots carry it. `python.digest` defines the state,

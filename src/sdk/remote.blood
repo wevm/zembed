@@ -1,4 +1,4 @@
-// Ports `Remote` of src/abi/backend.zig at 6818f0cd: host file storage behind one call.
+// Ports `Remote` of src/abi/backend.zig at v0.46.1: host file storage behind one call.
 //
 // `op` is a backend operation of src/abi/contract.zon: read, write (the argument holds the
 // data), list, stat, mkdir, remove, rename (the argument holds the target) and version. Bits 8

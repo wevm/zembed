@@ -1,4 +1,4 @@
-// Ports the state of src/vm.zig at 6818f0cd: the VM, its frames, handlers and caches.
+// Ports the state of src/vm.zig at v0.46.1: the VM, its frames, handlers and caches.
 //
 // The interpreter never recurses on the native stack for a JavaScript call. Frames live in a
 // bounded array and the dispatch loop returns to the host between any two instructions, so a run

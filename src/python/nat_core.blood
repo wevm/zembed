@@ -1,4 +1,4 @@
-// Ports src/python/nat_core.zig at 540b43a6.
+// Ports src/python/nat_core.zig at v0.46.1.
 //
 // Natives of `object`, `type` and `super`, and the builtin functions that need the machine:
 // `print`, `len`, `isinstance`, `getattr`, `iter`, `next` and their relatives.

@@ -1,4 +1,4 @@
-// The processes of src/shell/jobs.zig at 6818f0cd: jobs, stages of pipelines, process
+// The processes of src/shell/jobs.zig at v0.46.1: jobs, stages of pipelines, process
 // substitutions and coprocesses, the pipes between them, and the scheduler.
 //
 // `Kernel.procs` holds the processes in the order they started. The running one is `sh` itself,

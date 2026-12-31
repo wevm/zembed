@@ -9,7 +9,7 @@
 // conform --test ROOT TEST [--all]         one test262 test, by its path under `test/`
 // conform --jsmod CASES                    the module graphs of tests/js/modules.txt
 //
-// conform --replay                         the operations of blood/tools/replay/record.zig on stdin
+// conform --replay                         the operations of tools/replay/record.zig on stdin
 //
 // conform --python                         a Python program for tools/pyregr.zig, over the standard streams
 namespace conform

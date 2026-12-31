@@ -1,4 +1,4 @@
-// Ports src/python/root.zig at 540b43a6.
+// Ports src/python/root.zig at v0.46.1.
 //
 // The Python machine's surface. `Machine.new` restores the builtins and the prelude, `start`
 // compiles a source as `__main__`, and `run` executes up to a slice of fuel and reports whether the

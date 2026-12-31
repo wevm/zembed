@@ -1,5 +1,5 @@
 // The builtin classes, the interned names and the fields of the machine's cells, from
-// src/python/vm.zig at 540b43a6.
+// src/python/vm.zig at v0.46.1.
 namespace python
 
 /// Builtin classes, which natives create and raise without a lookup.

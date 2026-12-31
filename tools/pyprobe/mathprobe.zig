@@ -1,7 +1,7 @@
-//! Writes the vectors of `blood/libm/libm_tests.blood`: for each function, a hash of its results
+//! Writes the vectors of `src/libm/libm_tests.blood`: for each function, a hash of its results
 //! over seeded inputs.
 //!
-//! usage: zig run -OReleaseSafe blood/tools/pyprobe/mathprobe.zig [-- FUNCTION INDEX]
+//! usage: zig run -OReleaseSafe tools/pyprobe/mathprobe.zig [-- FUNCTION INDEX]
 //!
 //! With an index it writes the inputs and the result of that one step, which finds a difference.
 const std = @import("std");

@@ -1,5 +1,5 @@
 // Ports `changes`, `apply` and `record` of src/sdk/guest_files.zig and `Files.changes` and
-// `Files.apply` of src/sdk/root.zig at 6818f0cd: the edits a read-only mount keeps, and a
+// `Files.apply` of src/sdk/root.zig at v0.46.1: the edits a read-only mount keeps, and a
 // Hand's edits merged into them.
 namespace sdk
 

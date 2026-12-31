@@ -1,5 +1,5 @@
 // The files `rg` searches, and how it prints what it finds. Ports `typeGlobs` to `searchTarget` of
-// src/shell/rg.zig at 6818f0cd.
+// src/shell/rg.zig at v0.46.1.
 namespace shell.cmd.rg
 
 /// A `-g` or a glob of a file type.

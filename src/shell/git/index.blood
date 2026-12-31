@@ -1,4 +1,4 @@
-// Ports src/shell/git/index.zig at 540b43a6: the index in version 2 of
+// Ports src/shell/git/index.zig at v0.46.1: the index in version 2 of
 // Documentation/gitformat-index.txt. It has the entries in the order of their paths and then a SHA-1 of
 // all before it. The times, the inode and the owner of an entry are zero, since the volume keeps none.
 namespace shell.git

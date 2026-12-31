@@ -1,4 +1,4 @@
-// Ports the hash states of src/python/nat_hash.zig at 540b43a6. A hash object keeps its state in bytes
+// Ports the hash states of src/python/nat_hash.zig at v0.46.1. A hash object keeps its state in bytes
 // on the Python heap, so snapshots carry it. The first byte names the algorithm, and the rest holds
 // fixed-width little-endian fields.
 namespace python.digest

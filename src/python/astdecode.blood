@@ -1,4 +1,4 @@
-// Ports src/python/astdecode.zig at 540b43a6.
+// Ports src/python/astdecode.zig at v0.46.1.
 //
 // Reads the wire program (`astwire.blood`) that `_ast` serializes from a tree of node objects back
 // into the syntax tree in `python.ast`, which the compiler then compiles. `_ast` validates the tree

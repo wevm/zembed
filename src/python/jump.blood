@@ -1,4 +1,4 @@
-// Ports src/python/jump.zig at 540b43a6.
+// Ports src/python/jump.zig at v0.46.1.
 //
 // Jumps that a trace function makes by setting `frame.f_lineno`.
 //

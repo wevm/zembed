@@ -1,4 +1,4 @@
-// Ports the generator of src/python/nat_rand.zig at 540b43a6: CPython's MT19937, with its seeding by
+// Ports the generator of src/python/nat_rand.zig at v0.46.1: CPython's MT19937, with its seeding by
 // `init_by_array`, its floats of 53 bits and its `getrandbits` words. A state is the bytes of 624
 // little-endian words and the index of the next one, which the Python object keeps in a bytearray.
 namespace python.twister

@@ -1,4 +1,4 @@
-// Ports the stream headers, trailers and the inflate entry of src/python/nat_zlib.zig at 540b43a6.
+// Ports the stream headers, trailers and the inflate entry of src/python/nat_zlib.zig at v0.46.1.
 namespace python.deflate
 
 /// The outcome of reading a stream header. It ends at `len`, and a zlib header may name a dictionary by

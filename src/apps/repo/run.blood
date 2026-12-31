@@ -63,7 +63,7 @@ fn steps_of(names: [str]) -> Vec<Step> fails { Fault } {
         if !opened {
             // A group still open below this entry names itself.
             if stack.any({ entry => entry.0 == name && entry.1 }) {
-                fail .Malformed { path: "blood/apps/repo/groups.blood", why: "$name names itself" }
+                fail .Malformed { path: "src/apps/repo/groups.blood", why: "$name names itself" }
             }
             stack.push((name.clone(), true))
             for i in 0..parts.groups.len() { stack.push((parts.groups[parts.groups.len() - 1 - i].clone(), false)) }

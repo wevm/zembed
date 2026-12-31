@@ -1,4 +1,4 @@
-// The tailoring half of src/intl/collator.zig at 6818f0cd: a locale's tailored letters and Han
+// The tailoring half of src/intl/collator.zig at v0.46.1: a locale's tailored letters and Han
 // order, and the rules that stay code, which a collation row's flags select: zh's pinyin tones,
 // vi's tone marks, ko's Han by Hangul reading, hu's doubled digraphs, tr's dotted capital I and
 // ja's kana.

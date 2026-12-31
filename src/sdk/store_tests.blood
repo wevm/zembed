@@ -292,7 +292,7 @@ test "a saved reply answers a rerun and a lost one stays uncertain" {
 
 // The schedules of specs/core/009-durability whose store refuses a head, which no host of the C library can
 // open: `stored`, `sh_wait` and `py_wait`, each killed during its commit or after it. The other shell and
-// Python schedules run in blood/tools/pyprobe/sims.py.
+// Python schedules run in tools/pyprobe/sims.py.
 
 /// What leaves the owner once its commit returns: the status of an applied reply, a script's wait, or the end
 /// of a script that runs in place.

@@ -1,4 +1,4 @@
-// Ports `Effects`, `State` and the tables of names of src/shell/inspect.zig at 6818f0cd: what a
+// Ports `Effects`, `State` and the tables of names of src/shell/inspect.zig at v0.46.1: what a
 // command may change that decides what a later name runs.
 namespace shell.survey
 

@@ -1,4 +1,4 @@
-// The text of builtin values that need no Python, from src/python/ops.zig at 540b43a6.
+// The text of builtin values that need no Python, from src/python/ops.zig at v0.46.1.
 namespace python.ops
 
 /// `str(v)` when no `__str__` or `__repr__` in Python is involved, else none.

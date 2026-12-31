@@ -1,4 +1,4 @@
-// Ports src/shell/clock.zig at 6818f0cd: calendar fields of a UTC time and `strftime` in the C
+// Ports src/shell/clock.zig at v0.46.1: calendar fields of a UTC time and `strftime` in the C
 // locale. The date follows Howard Hinnant's `civil_from_days`.
 namespace shell
 

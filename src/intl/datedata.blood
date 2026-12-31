@@ -1,4 +1,4 @@
-// Ports src/intl/datedata.zig at 6818f0cd: the DateTimeFormat tables of the Intl files, as
+// Ports src/intl/datedata.zig at v0.46.1: the DateTimeFormat tables of the Intl files, as
 // `src/intl/gen/dates.mjs` writes them. A locale file with date data holds its names, its pattern
 // tables cut into rows of 16, its zone names, its calendars and its range tables. `en.zint` holds
 // English, which formats from its own tables, and `zones.zint` the tables every locale shares.

@@ -1,4 +1,4 @@
-// Ports the encoders of src/python/nat_codecs.zig at 540b43a6.
+// Ports the encoders of src/python/nat_codecs.zig at v0.46.1.
 namespace python.codecs
 
 /// Encodes `text` from code point `from` onto `out`. The outcome counts code points.

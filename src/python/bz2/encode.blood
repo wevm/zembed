@@ -1,4 +1,4 @@
-// Ports the encoder of src/python/nat_bz2.zig at 540b43a6. It runs the stages of bzip2 in order: the
+// Ports the encoder of src/python/nat_bz2.zig at v0.46.1. It runs the stages of bzip2 in order: the
 // run-length pass, a Burrows-Wheeler transform sorted by prefix doubling, move-to-front with zero runs,
 // and one Huffman table of codes up to 17 bits. It writes two copies of the table, since the format
 // needs two, and selects the first for every group of 50 symbols. Its bytes differ from libbzip2's and

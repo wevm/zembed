@@ -1,5 +1,5 @@
 // Ports `type`, `command`, `builtin`, `alias` and `unalias` of src/shell/builtins.zig at
-// 6818f0cd, and what else tells which command a name runs.
+// v0.46.1, and what else tells which command a name runs.
 namespace shell
 
 const KEYWORDS: [[u8]; 22] = [

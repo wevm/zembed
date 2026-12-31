@@ -1,5 +1,5 @@
 // Answer a synchronous call that the runtime does not supply, while the cell waits inside it. Sync
-// tools need an xcframework built with `ZEMBED_IMAGE=web blood/tools/host.sh swift`, as Rust needs
+// tools need an xcframework built with `ZEMBED_IMAGE=web tools/host.sh swift`, as Rust needs
 // its `web` feature.
 import Zembed
 

@@ -1,4 +1,4 @@
-// Ports src/shell/git/revs.zig at 540b43a6: the names of revisions as Documentation/revisions.txt has
+// Ports src/shell/git/revs.zig at v0.46.1: the names of revisions as Documentation/revisions.txt has
 // them, short names, the commits between two, and a branch's distance from its upstream.
 namespace shell.git
 

@@ -1,4 +1,4 @@
-// Ports src/intl/intl.zig and src/intl/dtf.zig at 6818f0cd: Intl's resolution and formatting for
+// Ports src/intl/intl.zig and src/intl/dtf.zig at v0.46.1: Intl's resolution and formatting for
 // the JavaScript surface (src/lib/intl/native.js), which reads options in ECMA-402 order and asks
 // through the engine's `%Intl%` native. Every argument and the reply are UTF-8 text: the reply
 // starts with `v` and the value, or with `R` or `T` and the message of a RangeError or TypeError.

@@ -2,7 +2,7 @@
 // include/zembed.h, each SDK's table and the core's own constants from it, and `repo abi --check`
 // fails when one differs. Never renumber a code: snapshots, stores and older hosts read them.
 //
-// `repo` reads this file when it runs, so an edit needs no build. blood/apps/repo/contract.blood
+// `repo` reads this file when it runs, so an edit needs no build. src/apps/repo/contract.blood
 // states the type of each field, and a field it does not know fails the read.
 //
 // A name is PascalCase. Rust and Zig use it as written, Swift in lowerCamelCase, and
@@ -37,13 +37,13 @@ Contract {
         Code { code: 38, name: "Storage" },
         Code { code: 39, name: "Uncertain" },
     ],
-    // Operations of a private volume call, in `Operation` order (blood/files/types.blood).
+    // Operations of a private volume call, in `Operation` order (src/files/types.blood).
     file_ops: [
         "Scope", "Seed", "Read", "Text", "Append", "Create", "Replace", "Edit", "All", "Put",
         "Overwrite", "Upsert", "Stat", "List", "Mkdir", "Rename", "Remove", "Copy", "Truncate",
         "Glob", "Mkdtemp", "Chmod", "Utimes", "Symlink", "Readlink", "Lstat", "Link", "Chown",
     ],
-    // Calls to a host fs backend (`Backends` in blood/sdk/remote.blood).
+    // Calls to a host fs backend (`Backends` in src/sdk/remote.blood).
     // `Version` asks for the revision the backend serves. `NotFound` means it names none.
     // `Fetch` asks a GitHub mount's host for one GET: the path holds the URL and the argument
     // the headers, one `Name: value` line each. The reply holds the status as a little-endian
@@ -65,14 +65,14 @@ Contract {
         "Conflict", "Fenced", "Uncertain", "Limit", "Unavailable", "Invalid", "Unsupported",
     ],
     // A live mount worker's journal entry for an effect's ID, and its decision (`Record` and
-    // `Action` in blood/files/live.blood). `zembed_live_decide` takes and returns these codes.
+    // `Action` in src/files/live.blood). `zembed_live_decide` takes and returns these codes.
     live_records: ["Vacant", "Intent", "Saved"],
     live_actions: ["RejectBinding", "Fenced", "Conflict", "Uncertain", "Replay", "Retry", "Commit"],
     // A JavaScript store's answer to an exchange, which `zembed_store_exchanged` takes. `Stored`
     // carries a new token, and `Unknown` covers a refusal, a thrown error and a reply the host
     // cannot read.
     store_outcomes: ["Stored", "Conflict", "Replayed", "Unknown"],
-    // A cell's stop after a step (`State` in blood/cell/cell.blood).
+    // A cell's stop after a step (`State` in src/cell/cell.blood).
     states: ["Waiting", "Ok", "Failed", "Paused"],
     // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
     // each in camelCase, as the guest wire does.

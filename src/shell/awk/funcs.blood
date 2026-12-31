@@ -1,4 +1,4 @@
-// Ports src/shell/awk/funcs.zig at 540b43a6: awk's builtin functions as in gawk 5.3. Lengths and
+// Ports src/shell/awk/funcs.zig at v0.46.1: awk's builtin functions as in gawk 5.3. Lengths and
 // positions count characters.
 namespace shell.awk
 

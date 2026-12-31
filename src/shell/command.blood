@@ -1,4 +1,4 @@
-// Ports `dispatch` to `runUtility` of src/shell/interp.zig at 6818f0cd: what a command's name
+// Ports `dispatch` to `runUtility` of src/shell/interp.zig at v0.46.1: what a command's name
 // means, the search of PATH, and commands of the host.
 namespace shell
 

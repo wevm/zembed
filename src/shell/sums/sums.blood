@@ -1,4 +1,4 @@
-// Ports src/shell/sums.zig at 540b43a6: the lines that md5sum, the sha*sum commands, b2sum and shasum
+// Ports src/shell/sums.zig at v0.46.1: the lines that md5sum, the sha*sum commands, b2sum and shasum
 // write and check, apart from their options and files.
 namespace shell.sums
 

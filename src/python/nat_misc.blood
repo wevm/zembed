@@ -1,4 +1,4 @@
-// Ports src/python/nat_misc.zig at 540b43a6.
+// Ports src/python/nat_misc.zig at v0.46.1.
 //
 // Natives of exceptions, functions, methods, generators, descriptors, modules, cells, code
 // and frame objects, and the singletons `None`, `NotImplemented` and `Ellipsis`.

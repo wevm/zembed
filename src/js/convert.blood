@@ -1,4 +1,4 @@
-// Ports the conversions and comparisons of src/vm.zig at 6818f0cd.
+// Ports the conversions and comparisons of src/vm.zig at v0.46.1.
 namespace js
 
 /// The object that boxes primitive `v`, as `Object(v)` returns it.

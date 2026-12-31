@@ -66,7 +66,7 @@ test "trace: each planted bug of a Blood table runs a test of its law" {
 test "trace: a Blood check runs the law's test" {
     let name = "files/takeover_tests#takeover packet: every law holds"
     let place = test_place("blood", name) ?? { assert false; return }
-    assert place.file == "blood/files/takeover_tests.blood"
+    assert place.file == "src/files/takeover_tests.blood"
     assert runs_test(["test", "files"], place, "blood", name)
     assert runs_test(["test", "files", "-k", "takeover packet"], place, "blood", name)
     assert !runs_test(["test", "files", "-k", "volume"], place, "blood", name)

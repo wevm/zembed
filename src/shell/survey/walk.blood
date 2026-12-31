@@ -1,4 +1,4 @@
-// Ports `Walker` of src/shell/inspect.zig at 6818f0cd: every command of a script in the order it
+// Ports `Walker` of src/shell/inspect.zig at v0.46.1: every command of a script in the order it
 // would first run, substitutions before the command that holds them, with the scopes around each
 // construct.
 //

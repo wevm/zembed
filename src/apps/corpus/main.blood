@@ -9,7 +9,7 @@
 // corpus coverage DIR PREFIX=FLOOR...          a merged kcov report against floors, in percent
 //
 // Flags: --only PREFIX,... --jobs N --shard K/N, --update to rewrite the lists of expected failures, and
-// --under PROGRAM to start each worker as an argument of PROGRAM (blood/tools/coverage.sh).
+// --under PROGRAM to start each worker as an argument of PROGRAM (tools/coverage.sh).
 namespace corpus
 
 /// Why a run cannot go on: a file, or a list or golden that does not parse.

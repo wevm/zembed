@@ -1,4 +1,4 @@
-// Ports src/shell/utils/scalars.zig at 6818f0cd: `basename`, `dirname` and `expr`. numfmt.blood holds
+// Ports src/shell/utils/scalars.zig at v0.46.1: `basename`, `dirname` and `expr`. numfmt.blood holds
 // `factor` and `numfmt`.
 namespace shell.cmd.scalars
 

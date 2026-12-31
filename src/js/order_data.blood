@@ -1,4 +1,4 @@
-// The own properties of each builtin object in their order, from src/order.txt at 6818f0cd.
+// The own properties of each builtin object in their order, from src/order.txt at v0.46.1.
 namespace js.order
 
 const TABLE: str = """

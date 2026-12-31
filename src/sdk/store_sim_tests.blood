@@ -1,4 +1,4 @@
-// Ports tests/sim/store.zig at 22f80cc7: owners of one stored machine (specs/core/007-takeover) over a
+// Ports tests/sim/store.zig at v0.46.1: owners of one stored machine (specs/core/007-takeover) over a
 // store in memory, one schedule per seed. A step runs a named fetch, takes the head over, ends an
 // owner, writes a file, lists the uncertain hops or settles one from what the transport sent. A
 // fenced owner keeps running, so its attempts reach the store.

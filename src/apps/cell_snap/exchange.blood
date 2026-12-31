@@ -1,4 +1,4 @@
-// Ports tests/migration/main.zig at 28c16803: the native half of the exchange in
+// Ports tests/migration/main.zig at v0.46.1: the native half of the exchange in
 // tests/migration/check.mjs, whose other half is the module `zembed-cell.wasm`. The process ends after each
 // step, so the next host holds nothing but the bytes on standard input.
 //

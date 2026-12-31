@@ -1,4 +1,4 @@
-// The threaded dispatch loop of src/run.zig at 6818f0cd.
+// The threaded dispatch loop of src/run.zig at v0.46.1.
 //
 // `fast` runs the instructions that need no retry and no exception, and leaves every other one, and
 // each miss of a guard, to `step` with the pc and the live registers intact. The verifier bounds

@@ -1,4 +1,4 @@
-// The tables of src/libm.zig at 6818f0cd, each double as its bits. A generator wrote them.
+// The tables of src/libm.zig at v0.46.1, each double as its bits. A generator wrote them.
 namespace js.libm
 
 /// For each subinterval, 1/c, round(2^43 * log(c)) / 2^43, and the rest of log(c).

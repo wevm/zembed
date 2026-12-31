@@ -1,4 +1,4 @@
-// Ports src/realm.zig at 6818f0cd.
+// Ports src/realm.zig at v0.46.1.
 //
 // Private transport for the Wasm cell's template. The build checks the decoded heap byte for byte
 // before embedding it. No snapshot or host input uses this format. A group of cells splits into

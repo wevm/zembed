@@ -1,4 +1,4 @@
-// Ports src/shell/utils/lines.zig at 6818f0cd: `rev`, `tac`, `expand`, `unexpand`, `fold`, `column`
+// Ports src/shell/utils/lines.zig at v0.46.1: `rev`, `tac`, `expand`, `unexpand`, `fold`, `column`
 // and `fmt`, which read all of their input and count widths in bytes. fmt.blood holds `fmt`. The
 // `sort` of the Zig module never runs, as the tool of that name comes first.
 namespace shell.cmd.lines

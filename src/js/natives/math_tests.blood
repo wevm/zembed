@@ -1,5 +1,5 @@
 // Laws of the logarithms, the trigonometric functions and the exact sum, over doubles of every
-// exponent, and answers recorded from the Zig engine at 6818f0cd.
+// exponent, and answers recorded from the Zig engine at v0.46.1.
 namespace js.natives.math_tests
 
 priv fn double(mut t: std.Tape) -> f64 {

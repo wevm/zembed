@@ -1,5 +1,5 @@
 // Ports `trace` to `traceRaw` and the DEBUG, RETURN and signal traps of src/shell/interp.zig at
-// 6818f0cd.
+// v0.46.1.
 namespace shell
 
 /// `set -x`: shows a command after PS4, whose first character shows how many captures enclose it.

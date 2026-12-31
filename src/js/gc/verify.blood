@@ -1,4 +1,4 @@
-// Ports the heap check of src/gc.zig at 6818f0cd: every cell has a known kind and an aligned size
+// Ports the heap check of src/gc.zig at v0.46.1: every cell has a known kind and an aligned size
 // inside the heap, and every reference lands on the start of a cell. Stress runs call it after
 // each collection, and a thaw before anything runs.
 namespace js.gc

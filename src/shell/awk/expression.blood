@@ -1,4 +1,4 @@
-// Ports the expressions of src/shell/awk/compile.zig at 540b43a6: operator precedence with a stack
+// Ports the expressions of src/shell/awk/compile.zig at v0.46.1: operator precedence with a stack
 // of operators, so a nested expression costs an entry of the stack and no call.
 namespace shell.awk
 

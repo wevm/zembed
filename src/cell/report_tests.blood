@@ -1,4 +1,4 @@
-// Checks the reports of src/cell/cell.zig at 6818f0cd. `std.json` reads each report as an
+// Checks the reports of src/cell/cell.zig at v0.46.1. `std.json` reads each report as an
 // independent parser, and the two escaping vectors are keys that `JSON.stringify` wrote in the
 // Zig program's reports.
 namespace cell.report_tests

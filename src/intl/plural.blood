@@ -1,4 +1,4 @@
-// Ports src/intl/plural.zig at 6818f0cd: plural categories (ECMA-402 17, Intl.PluralRules) from
+// Ports src/intl/plural.zig at v0.46.1: plural categories (ECMA-402 17, Intl.PluralRules) from
 // CLDR 48's rules, which ICU 78 evaluates. `locale.zint` holds every language's rules as text, and
 // this module evaluates them in place with CLDR's operands (UTS #35 part 3, Plural Operand
 // Meanings).

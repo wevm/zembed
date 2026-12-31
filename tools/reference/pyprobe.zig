@@ -1,4 +1,4 @@
-//! The Zig side of the Python port's comparison. `blood/apps/py_probe` is its twin, and both
+//! The Zig side of the Python port's comparison. `src/apps/py_probe` is its twin, and both
 //! write the same bytes for the same input.
 //!
 //! pyprobe compile PACK [START]   compiles each source of PACK and writes its code or its error
@@ -10,7 +10,7 @@
 //!     runs each module of PACK as `run` does, on a host with the files of VOLUME and in the directory
 //!     CWD, and writes a hash of the files it leaves. The first line of a record names its script.
 //!     `plain` serves only the operations that every host has. A program that links C extensions takes
-//!     C_HEAP and FAIL_AFTER, as `blood/apps/py_ext` does.
+//!     C_HEAP and FAIL_AFTER, as `src/apps/py_ext` does.
 //! pyprobe image                  boots a machine and writes its startup image
 //!
 //! A pack is a run of records: a mode byte (`m` module, `e` eval, `s` single), a `u32` length and

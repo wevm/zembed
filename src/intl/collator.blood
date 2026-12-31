@@ -1,4 +1,4 @@
-// Ports src/intl/collator.zig at 6818f0cd: Intl.Collator and String.prototype.localeCompare,
+// Ports src/intl/collator.zig at v0.46.1: Intl.Collator and String.prototype.localeCompare,
 // option resolution (ECMA-402 InitializeCollator, as Node does over ICU 78) and comparison over
 // `intl.collate`.
 //

@@ -1,4 +1,4 @@
-// Ports src/files/overlay.zig at 6818f0cd: copy-on-write over a read-only backend.
+// Ports src/files/overlay.zig at v0.46.1: copy-on-write over a read-only backend.
 //
 // The backend serves `read`, `list` and `stat`, and a private volume keeps every edit: written
 // files, made directories and symbolic links under `/work/f`, a whiteout file under `/work/w`

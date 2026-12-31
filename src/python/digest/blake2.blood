@@ -1,4 +1,4 @@
-// Ports BLAKE2b and BLAKE2s of src/python/nat_hash.zig at 540b43a6. A state holds the chain value, the
+// Ports BLAKE2b and BLAKE2s of src/python/nat_hash.zig at v0.46.1. A state holds the chain value, the
 // counter as two words, the last block, its length, the last-node flag and the digest size. The last
 // block stays in the buffer until the digest, which flags it.
 namespace python.digest

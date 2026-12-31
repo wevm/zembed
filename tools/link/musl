@@ -1,5 +1,5 @@
 #!/bin/sh
-# blood/tools/link/musl TARGET DIR - write a sysroot of Zig's musl for BLOOD_MUSL_SYSROOT, on a system
+# tools/link/musl TARGET DIR - write a sysroot of Zig's musl for BLOOD_MUSL_SYSROOT, on a system
 # without the musl of that processor. TARGET is x86_64-linux-musl or aarch64-linux-musl.
 set -eu
 [ $# -eq 2 ] || { sed -n '2,3s/^# \{0,1\}//p' "$0" >&2; exit 1; }

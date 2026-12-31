@@ -1,4 +1,4 @@
-// Ports the part of `Cell` that shares a budget in src/cell/cell.zig at 6818f0cd.
+// Ports the part of `Cell` that shares a budget in src/cell/cell.zig at v0.46.1.
 //
 // Difference from Zig: the host owns the `Trees` and any lock around it, so a cell's functions
 // take it as an argument. Zig brackets each engine run inside `start`, `resolve` and `proceed`

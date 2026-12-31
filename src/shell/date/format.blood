@@ -1,4 +1,4 @@
-// Ports the output of src/shell/date.zig at 540b43a6: GNU date's conversions with their flags and
+// Ports the output of src/shell/date.zig at v0.46.1: GNU date's conversions with their flags and
 // widths.
 namespace shell.date
 

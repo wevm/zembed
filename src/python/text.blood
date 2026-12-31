@@ -1,4 +1,4 @@
-// Ports src/python/text.zig at 540b43a6.
+// Ports src/python/text.zig at v0.46.1.
 //
 // Strings: UTF-8 cells that count their code points, interning, CPython's string hash,
 // `repr`, the format specification mini-language and `str`'s methods. Text is WTF-8, so a

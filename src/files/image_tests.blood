@@ -225,7 +225,7 @@ test "a ticket applies its edit once and answers a repeat from the head" {
     assert send_ticket(mut next.image, mut next.v, 1, b"two") is .Err(.Mismatch)
 }
 
-// Recorded from `Image.pack` and `Image.create` of the Zig core at 6818f0cd, in hexadecimal,
+// Recorded from `Image.pack` and `Image.create` of the Zig core at v0.46.1, in hexadecimal,
 // after the same requests as `recorded_volume` makes.
 const ZIG_PACK: [str; 9] = [
     "070000008d01000044495234ed4100000000000000000000000000000000000070170000000000007017000000000000000000000000000009000000",

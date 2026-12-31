@@ -1,4 +1,4 @@
-// Ports the dynamic code and the realms of src/natives.zig at 6818f0cd.
+// Ports the dynamic code and the realms of src/natives.zig at v0.46.1.
 namespace js.natives
 
 /// CreateDynamicFunction (ECMA-262 20.2.1.1.1) for `Function` and the constructors of

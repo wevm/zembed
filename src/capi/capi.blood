@@ -1,4 +1,4 @@
-// Ports src/abi/exports.zig at 6818f0cd: the runtimes, jobs and files behind the C ABI
+// Ports src/abi/exports.zig at v0.46.1: the runtimes, jobs and files behind the C ABI
 // (specs/core/006-host-abi). Each export translates JSON and handles onto `sdk` and never decides
 // a rule itself.
 //

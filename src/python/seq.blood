@@ -1,4 +1,4 @@
-// Ports src/python/seq.zig at 540b43a6.
+// Ports src/python/seq.zig at v0.46.1.
 //
 // Sequences and sets on the native path: subscripts and slices of lists, tuples, strings,
 // bytes and ranges, concatenation and repetition, membership, and the set algebra in the

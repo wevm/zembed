@@ -1,4 +1,4 @@
-// What `JSON.parse` of src/json.zig at 6818f0cd answers: the message it throws, or an empty string
+// What `JSON.parse` of src/json.zig at v0.46.1 answers: the message it throws, or an empty string
 // for a text it accepts. Recorded by running the Zig natives on each text.
 namespace js.json.json_vectors_tests
 

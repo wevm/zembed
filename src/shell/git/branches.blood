@@ -1,4 +1,4 @@
-// Ports src/shell/git/branches.zig at 540b43a6: `git branch`, `checkout`, `switch` and `restore`. A move
+// Ports src/shell/git/branches.zig at v0.46.1: `git branch`, `checkout`, `switch` and `restore`. A move
 // to another commit keeps a local change of a file that both commits have alike. It refuses to overwrite
 // one of a file that they differ in, as git's unpack-trees.c does.
 namespace shell.git

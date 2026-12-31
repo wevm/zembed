@@ -10,9 +10,9 @@ test "mutate: only a failed check is a catch" {
     assert outcome_from(137, "") == .Killed
     assert outcome_from(1, "+- compile exe a\na.zig:1:2: error: no\n") == .Unbuilt
     assert outcome_from(1, "a.lean:1:2: error: no\n") == .Caught
-    assert package_dir("blood/files/a.blood") == "files"
-    assert package_dir("blood/apps/repo/a.blood") == "apps/repo"
-    assert package_dir("blood/pages/pages.c") == ""
+    assert package_dir("src/files/a.blood") == "files"
+    assert package_dir("src/apps/repo/a.blood") == "src/apps/repo"
+    assert package_dir("src/pages/pages.c") == ""
 }
 
 test "mutate: the evidence names the test and its failure" {

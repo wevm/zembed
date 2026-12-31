@@ -61,7 +61,7 @@ export function zig(name: string, options: Realm = {}): string {
 
 function build(options: library.Options, ...args: readonly string[]): string {
   const { contract = '', scripts = [], sqlite = false } = options
-  return child.execFileSync('blood/tools/host.sh', args, {
+  return child.execFileSync('tools/host.sh', args, {
     cwd: root,
     encoding: 'utf8',
     env: {

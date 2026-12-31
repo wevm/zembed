@@ -1,4 +1,4 @@
-// The protocol of `zembed-cell`, as src/cell/main.zig at 6818f0cd serves it, without the process
+// The protocol of `zembed-cell`, as src/cell/main.zig at v0.46.1 serves it, without the process
 // around it: a request line in, a completion line out.
 namespace zembed_cell
 

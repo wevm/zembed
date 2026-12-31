@@ -1,5 +1,5 @@
 // Scripts whose output bash 5.2.37, GNU coreutils 9.7, sed 4.9 and diff, rg 14.1.0, git 2.55.0 and jq 1.7
-// printed. The rows are those of the Zig tests in src/sdk/root.test.zig at 22f80cc7.
+// printed. The rows are those of the Zig tests in src/sdk/root.test.zig at v0.46.1.
 namespace shell
 
 const ORACLE_ROWS: [(str, str, str, str, str); 27] = [

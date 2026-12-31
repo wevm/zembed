@@ -268,7 +268,7 @@ public struct Tool: Sendable {
 
 extension Library {
   /// Whether this build links the library, as the core's image reports it. The xcframework
-  /// links the libraries `blood/tools/host.sh swift` builds.
+  /// links the libraries `tools/host.sh swift` builds.
   public var linked: Bool {
     guard let bytes = try? Core.buffer({ zembed_libraries($0) }),
       case .array(let names) = Json(parsing: Data(bytes))

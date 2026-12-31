@@ -1,4 +1,4 @@
-// Ports `enumerate`, `children` and `joinNames` of `Volume` in src/files/volume.zig at 6818f0cd.
+// Ports `enumerate`, `children` and `joinNames` of `Volume` in src/files/volume.zig at v0.46.1.
 //
 // A reply's names come in byte order, joined by NUL. A typed listing writes each name's kind
 // letter before it: `d` for a directory, `l` for a link, `p` for a FIFO and `f` otherwise.

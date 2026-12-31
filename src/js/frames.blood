@@ -1,4 +1,4 @@
-// Ports src/activation.zig at 6818f0cd: suspended frames shared by generators and async jobs. An
+// Ports src/activation.zig at v0.46.1: suspended frames shared by generators and async jobs. An
 // activation owns its registers and handlers on the heap until a caller with enough stack space
 // restores them.
 namespace js.frames

@@ -1,4 +1,4 @@
-// Ports the commands of src/shell/sums.zig at 540b43a6: md5sum, the sha*sum commands and b2sum as in
+// Ports the commands of src/shell/sums.zig at v0.46.1: md5sum, the sha*sum commands and b2sum as in
 // GNU coreutils 9.4, Perl's shasum 6.02, and BSD's md5. `shell.sums` has the lines they share.
 namespace shell.cmd.sums
 

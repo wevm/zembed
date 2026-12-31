@@ -1,4 +1,4 @@
-// Ports the matcher of src/python/sre.zig at 540b43a6. It runs the code that CPython's `re` compiler
+// Ports the matcher of src/python/sre.zig at v0.46.1. It runs the code that CPython's `re` compiler
 // emits (`re/_compiler.py`, magic 20230612) and follows the design of RustPython's port of CPython's
 // `sre` (`crates/sre_engine/src/engine.rs` at RustPython `b20b72c`, MIT).
 //

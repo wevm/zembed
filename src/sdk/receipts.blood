@@ -1,5 +1,5 @@
 // Ports `Runtime.Net` and `Job.receipts` of src/sdk/root.zig, `adopt` of src/sdk/journal.zig and
-// `zembed_runtime_net` of src/abi/exports.zig at 6818f0cd.
+// `zembed_runtime_net` of src/abi/exports.zig at v0.46.1.
 namespace sdk
 
 /// Takes the receipts of a legacy journal into a claimed head that predates it. Runs after a

@@ -1,4 +1,4 @@
-// The sets of src/python/coll.zig at 540b43a6: [used, fill, mask, table, finger, hash].
+// The sets of src/python/coll.zig at v0.46.1: [used, fill, mask, table, finger, hash].
 //
 // The table holds a hash and a key for each slot. A free slot's key is `EMPTY`, and a deleted one's
 // is `DUMMY` with the hash -1. A set's order is its table's, so the probes, the sizes and the merges

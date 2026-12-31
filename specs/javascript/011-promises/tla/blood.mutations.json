@@ -1,11 +1,11 @@
 {
   "about": "Planted bugs in promises and the job queue, each against a law of specs/javascript/011-promises/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/js/promise.blood",
+  "file": "src/js/promise.blood",
   "code": [
     {
       "id": "reject_after_resolve",
       "breaks": "J1",
-      "file": "blood/js/builtins/builtins.blood",
+      "file": "src/js/builtins/builtins.blood",
       "find": "    if vm.obj(pair).b != 0 { return js.UNDEFINED }\n    js.promise.reject(",
       "replace": "    js.promise.reject(",
       "check": ["test", "js", "-k", "a settling function changes nothing once either of the pair ran"]

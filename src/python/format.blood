@@ -1,4 +1,4 @@
-// The text of floats and the format specs of numbers, from src/python/num.zig at 540b43a6.
+// The text of floats and the format specs of numbers, from src/python/num.zig at v0.46.1.
 namespace python.num
 
 /// Writes `repr(x)`: the shortest digits that read back as `x`, in fixed notation when the

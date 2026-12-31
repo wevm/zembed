@@ -1,4 +1,4 @@
-// Ports `grep` of src/shell/grep.zig at 6818f0cd, as GNU grep 3.11 behaves: its options, its inputs
+// Ports `grep` of src/shell/grep.zig at v0.46.1, as GNU grep 3.11 behaves: its options, its inputs
 // and a recursive search. grep_patterns.blood compiles the patterns and grep_search.blood searches
 // one text. Each command compiles its patterns once.
 namespace shell.cmd.grep

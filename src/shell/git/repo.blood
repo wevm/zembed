@@ -1,4 +1,4 @@
-// Ports src/shell/git/repo.zig at 540b43a6: a repository on the volume. It covers the search for one
+// Ports src/shell/git/repo.zig at v0.46.1: a repository on the volume. It covers the search for one
 // from a directory up, as git's setup.c does it, loose objects, refs, HEAD and the config file.
 namespace shell.git
 

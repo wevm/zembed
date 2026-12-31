@@ -1,4 +1,4 @@
-// Ports the generator exchange of src/loop.zig at 6818f0cd.
+// Ports the generator exchange of src/loop.zig at v0.46.1.
 namespace js.loop
 
 /// The caller's bytecode, `len` bytes from heap offset `at`, its constants' heap offset, the

@@ -1,4 +1,4 @@
-// Ports src/shell/awk/lex.zig at 540b43a6: the tokens of an awk program as gawk 5.3 reads them
+// Ports src/shell/awk/lex.zig at v0.46.1: the tokens of an awk program as gawk 5.3 reads them
 // (POSIX.1-2024, awk, "Lexical Conventions"), and the numbers that strings read as.
 //
 // A `/` starts a regular expression unless the token before it ends an operand. Strings decode

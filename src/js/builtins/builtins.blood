@@ -1,4 +1,4 @@
-// Ports the natives and helpers of src/builtins.zig at 6818f0cd.
+// Ports the natives and helpers of src/builtins.zig at v0.46.1.
 //
 // Each native has a path, such as `Array.prototype.push`, and `setup` installs every one at its
 // path. Builtins that call functions are JavaScript, in `builtins.js`, which the image build

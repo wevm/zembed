@@ -1,4 +1,4 @@
-// Ports src/intl/numrange.zig at 6818f0cd: formatRange and formatRangeToParts (ECMA-402 16.5.8,
+// Ports src/intl/numrange.zig at v0.46.1: formatRange and formatRangeToParts (ECMA-402 16.5.8,
 // PartitionNumberRangePattern), the way ICU's range formatter with its default collapse (auto) and
 // identity fallback (approximately) builds them. A formatted number splits into ICU's modifiers:
 // the outer one (a unit's or currency name's text), the middle one (sign, symbol, percent sign,

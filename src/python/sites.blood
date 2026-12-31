@@ -1,4 +1,4 @@
-// What an instruction found the last time it ran, from the caches of src/python/vm.zig at 540b43a6:
+// What an instruction found the last time it ran, from the caches of src/python/vm.zig at v0.46.1:
 // globals, instance attributes, methods and classes by code object and program counter.
 //
 // No entry is trusted past its epoch. `move_epoch` advances at each collection, which moves cells,

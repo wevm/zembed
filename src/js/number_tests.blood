@@ -1,6 +1,6 @@
 namespace js.number
 
-// The constants hold what src/number.zig at 6818f0cd returned, written by a Zig program that called
+// The constants hold what src/number.zig at v0.46.1 returned, written by a Zig program that called
 // its public functions. Row i of NUMBERS holds a number, then its text, its text in radix
 // 2 + 7 * (i % 5), and toFixed(d), toPrecision(d + 1), toExponential(d) and toExponential() of it
 // for d = i % 22. A row of TEXTS holds the bits of Number(text), parseFloat(text) and

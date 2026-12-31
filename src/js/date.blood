@@ -1,4 +1,4 @@
-// Ports src/date.zig at 6818f0cd: date arithmetic and formatting on time values, pure. MakeTime,
+// Ports src/date.zig at v0.46.1: date arithmetic and formatting on time values, pure. MakeTime,
 // MakeDay, MakeDate, and TimeClip (ECMA-262 21.4.1.27 to 21.4.1.31), the field split of 21.4.1.3 to
 // 21.4.1.14, the string forms of Date.prototype.toString, toDateString, toTimeString, toUTCString,
 // and toISOString (21.4.4.35 to 21.4.4.43), and Date.parse (21.4.3.2). A time value is an `f64` of

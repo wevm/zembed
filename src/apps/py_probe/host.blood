@@ -1,4 +1,4 @@
-// The twin of `blood/tools/pyprobe/host.zig`: an in-memory host for the machine's questions. Both keep
+// The twin of `tools/pyprobe/host.zig`: an in-memory host for the machine's questions. Both keep
 // their files in a list and answer alike, so a comparison of two runs covers the file natives, and a
 // hash of the list covers what the runs wrote.
 namespace py_probe

@@ -1,4 +1,4 @@
-// Ports src/mappings.zig at 6818f0cd: Unicode 17.0 default case conversion and UAX #15
+// Ports src/mappings.zig at v0.46.1: Unicode 17.0 default case conversion and UAX #15
 // normalization for strings.
 //
 // `tools/unicode.zig` writes six tables. Each directory indexes blocks of 32 mappings by first

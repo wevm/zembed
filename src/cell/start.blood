@@ -1,4 +1,4 @@
-// Ports the start of a run in src/cell/cell.zig at 6818f0cd: the prelude's boot, the compiled
+// Ports the start of a run in src/cell/cell.zig at v0.46.1: the prelude's boot, the compiled
 // module a repeated source reuses, and a session's turns.
 namespace cell
 

@@ -1,6 +1,6 @@
 namespace js.libm
 
-// The constants hold what src/libm.zig at 6818f0cd returned, written by a Zig program that called
+// The constants hold what src/libm.zig at v0.46.1 returned, written by a Zig program that called
 // its public functions.
 const INPUTS: [u64; 46] = [
     0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x000fffffffffffff,

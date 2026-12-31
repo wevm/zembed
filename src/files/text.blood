@@ -1,4 +1,4 @@
-// Ports the path and pattern functions of src/files/volume.zig at 6818f0cd.
+// Ports the path and pattern functions of src/files/volume.zig at v0.46.1.
 namespace files
 
 @inline

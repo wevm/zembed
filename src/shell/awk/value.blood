@@ -1,4 +1,4 @@
-// Ports src/shell/awk/value.zig at 540b43a6 and the memory that src/shell/awk/vm.zig keeps values
+// Ports src/shell/awk/value.zig at v0.46.1 and the memory that src/shell/awk/vm.zig keeps values
 // in: numbers, strings, and the strings from input that look numeric and so compare as numbers.
 //
 // A string is a span of a segment. Segment 0 is scratch, which empties after each record. The others

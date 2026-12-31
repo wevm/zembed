@@ -1,4 +1,4 @@
-// Ports src/errors.zig at 6818f0cd.
+// Ports src/errors.zig at v0.46.1.
 //
 // Error stacks: `Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`,
 // and `Error.prepareStackTrace`. An error keeps its stack text in its `value`, which the

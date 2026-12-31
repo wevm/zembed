@@ -1,4 +1,4 @@
-// Ports the patterns of src/shell/grep.zig at 6818f0cd: their errors, and the one expression that
+// Ports the patterns of src/shell/grep.zig at v0.46.1: their errors, and the one expression that
 // they make together.
 namespace shell.cmd.grep
 

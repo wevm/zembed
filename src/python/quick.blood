@@ -1,5 +1,5 @@
 // What the hot loop computes on builtin containers without a frame, from the `quick` handlers of
-// src/python/vm.zig at 540b43a6: subscripts, membership, iteration, appends, slices and `super()`.
+// src/python/vm.zig at v0.46.1: subscripts, membership, iteration, appends, slices and `super()`.
 //
 // Each function returns none or false for a case that the slow path must decide, and changes
 // nothing then.

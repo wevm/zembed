@@ -1,5 +1,5 @@
 /// The Python programs of `py-probe` on a machine that links C extensions, for the comparison with the Zig
-/// bridge. It links in a tree that `blood/tools/pyext/apply.sh` prepared.
+/// bridge. It links in a tree that `tools/pyext/apply.sh` prepared.
 Package {
     name: "py_ext"
     entry: "py_ext.main"

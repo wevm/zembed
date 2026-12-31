@@ -1,5 +1,5 @@
 // Ports the code construction of Zig 0.17.1's std.compress.flate.Compress, whose bytes
-// src/python/nat_zlib.zig at 540b43a6 returns. Ties between equal frequencies follow its heap, so a
+// src/python/nat_zlib.zig at v0.46.1 returns. Ties between equal frequencies follow its heap, so a
 // block gets the same codes. The approach is zlib's (trees.c, v1.3.1, line 625).
 namespace python.deflate
 

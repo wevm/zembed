@@ -1,4 +1,4 @@
-// Ports `fmt` of src/shell/utils/lines.zig at 6818f0cd. A paragraph breaks where the sum of the
+// Ports `fmt` of src/shell/utils/lines.zig at v0.46.1. A paragraph breaks where the sum of the
 // squared shortfalls and differences of its lines is least, without GNU's penalties for punctuation.
 namespace shell.cmd.lines
 

@@ -1,4 +1,4 @@
-// Ports the native calls of src/builtins.zig at 6818f0cd.
+// Ports the native calls of src/builtins.zig at v0.46.1.
 namespace js.builtins
 
 /// Whether `id` is a native the call path treats specially.

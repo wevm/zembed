@@ -1,4 +1,4 @@
-// Ports the `RegExp` natives of src/strings.zig at 6818f0cd and the string methods that take a
+// Ports the `RegExp` natives of src/strings.zig at v0.46.1 and the string methods that take a
 // pattern. A RegExp keeps its compiled program in `a`, its flags string in `b`, its source in
 // `value`, and `lastIndex` as an own property. Matching runs on the program of js/regexp with the
 // VM's scratch limit and its fuel. Replacement callbacks run in `builtins.js`, which reads the

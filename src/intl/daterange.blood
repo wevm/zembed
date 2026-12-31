@@ -1,4 +1,4 @@
-// Ports src/intl/daterange.zig at 6818f0cd: DateTimeFormat's formatRange and formatRangeToParts,
+// Ports src/intl/daterange.zig at v0.46.1: DateTimeFormat's formatRange and formatRangeToParts,
 // as V8 drives ICU's interval formats. The greatest field that differs between the two dates picks
 // the locale's interval pattern for the format's fields, or the fallback, which formats both dates
 // in one pattern joined by the range separator. When no field the pattern shows differs, the start

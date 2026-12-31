@@ -1,4 +1,4 @@
-// Ports the Keccak sponge of src/python/nat_hash.zig at 540b43a6: SHA-3 pads with the suffix 0x06 and
+// Ports the Keccak sponge of src/python/nat_hash.zig at v0.46.1: SHA-3 pads with the suffix 0x06 and
 // SHAKE with 0x1F, as FIPS 202 defines.
 namespace python.digest
 

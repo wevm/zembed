@@ -43,11 +43,11 @@ On current main, `bench cells --markdown yes --rounds 16` with the same engines 
 
 ## Compare like with like
 
-The [runner](../blood/apps/bench/rows.blood) rotates the first engine each round. Each script starts a fresh process. The file CLIs map `text` to `console.log(String(v))`. File creation precedes timing. zembed reads the same script through its JSON protocol. These numbers include the CLI and its transport.
+The [runner](../src/apps/bench/rows.blood) rotates the first engine each round. Each script starts a fresh process. The file CLIs map `text` to `console.log(String(v))`. File creation precedes timing. zembed reads the same script through its JSON protocol. These numbers include the CLI and its transport.
 
 The runner rejects a failed process or a result that differs from the expected text after it trims file output. The [cases](workloads.txt) include [a four-batch window](batches.js), [64 buffers](pages.js) and 1,000 searches through a log line. Each buffer writes and reads one byte per 4 KiB page.
 
-The [session driver](../blood/apps/bench/sessions.blood) keeps one process per sample. It checks every wait, tool input, output, store and yield flag. The host returns echoes in order for sequential calls and in reverse for parallel calls. Journal replay feeds the first cell's answers to the second.
+The [session driver](../src/apps/bench/sessions.blood) keeps one process per sample. It checks every wait, tool input, output, store and yield flag. The host returns echoes in order for sequential calls and in reverse for parallel calls. Journal replay feeds the first cell's answers to the second.
 
 ## Read the data
 
@@ -132,7 +132,7 @@ zig build-exe -OReleaseSafe -fstrip --dep lattice -Mroot=bench/storage/lattice.z
 cargo bench --locked --manifest-path bench/storage/Cargo.toml --bench files --no-run
 
 # Run serially on one idle CPU. Rotate the first backend between trials.
-library=$(blood/tools/host.sh lib host esnext)
+library=$(tools/host.sh lib host esnext)
 (cd bindings/zig && taskset -c 2 zig build bench-files -Doptimize=ReleaseSafe -Dlibrary="$library")
 taskset -c 2 "$L/bench-lattice"
 for backend in zembed wasmer vfs; do
@@ -229,7 +229,7 @@ Every call awaits a promise. Zembed, Node VFS, memfs and tmpfs return a new buff
 | RustPython | 0.6.0 | `cargo install rustpython --locked`, Rust 1.100.1 | `rustpython FILE` |
 | MicroPython | 1.29.0 | `make -C ports/unix MICROPY_PY_FFI=0`, GCC 14.2.0 | `micropython -X heapsize=128M FILE` |
 
-Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap. MicroPython's default heap of 2 MiB fails most workloads, so it runs with 128 MiB. [`bench usage`](../blood/apps/bench/usage.blood) starts each command and reports its CPU and peak RSS. Linux counts the exec caller's resident set as a child's starting peak, so a Python runner would add its own 17 MiB to every sample.
+Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap. MicroPython's default heap of 2 MiB fails most workloads, so it runs with 128 MiB. [`bench usage`](../src/apps/bench/usage.blood) starts each command and reports its CPU and peak RSS. Linux counts the exec caller's resident set as a child's starting peak, so a Python runner would add its own 17 MiB to every sample.
 
 ```sh
 # Install the rivals, build Zembed's host, then run five rounds on one core.

@@ -1,4 +1,4 @@
-// Ports the operators and the paths of src/shell/jq/natives.zig at 540b43a6, as jq 1.7.1 defines them
+// Ports the operators and the paths of src/shell/jq/natives.zig at v0.46.1, as jq 1.7.1 defines them
 // (src/builtin.c). Nested values are walked with stacks in place of recursion.
 namespace shell.jq
 

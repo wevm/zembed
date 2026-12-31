@@ -1,6 +1,6 @@
 // ECMAScript regular expressions: a compiler from a pattern of UTF-16 code units to a flat
 // program (parser.blood, class_set.blood, program.blood), and a backtracking matcher that runs the
-// program on a Latin-1 or UTF-16 subject (matcher.blood). Port of src/regexp.zig at 6818f0cd.
+// program on a Latin-1 or UTF-16 subject (matcher.blood). Port of src/regexp.zig at v0.46.1.
 //
 // The parser implements ECMAScript 2024 section 22.2 and the Annex B extensions. It uses an
 // explicit group stack. The matcher records changes on an undo trail.

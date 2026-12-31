@@ -1,4 +1,4 @@
-// Ports src/promise.zig at 6818f0cd: promises, the job queue, and async resumption.
+// Ports src/promise.zig at v0.46.1: promises, the job queue, and async resumption.
 //
 // A promise keeps its state in `b` (0 pending, 1 fulfilled, 2 rejected), its result in `value`,
 // and its reactions in the raw cell `a`, `c` of them, four values each: the fulfill handler, the

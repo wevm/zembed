@@ -1,4 +1,4 @@
-// Ports the parser of src/shell/sed.zig at 6818f0cd: a script as a flat list of commands, in which
+// Ports the parser of src/shell/sed.zig at v0.46.1: a script as a flat list of commands, in which
 // `{`, `b`, `t` and `T` name the command they jump to.
 namespace shell.cmd.sed
 

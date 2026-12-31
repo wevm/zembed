@@ -1,4 +1,4 @@
-// Ports the regular expressions of src/shell/jq/strings.zig at 540b43a6: `_match_impl`, on which the
+// Ports the regular expressions of src/shell/jq/strings.zig at v0.46.1: `_match_impl`, on which the
 // prelude builds `test`, `match`, `capture`, `scan`, `split/2`, `sub` and `gsub`.
 namespace shell.jq
 

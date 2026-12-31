@@ -1,4 +1,4 @@
-// What a build of the volume links. `blood/tools/wasm/build.sh` overlays this file, as it overlays
+// What a build of the volume links. `tools/wasm/build.sh` overlays this file, as it overlays
 // `js/features.blood`, since a page downloads every byte.
 namespace files
 

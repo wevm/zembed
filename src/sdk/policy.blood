@@ -1,4 +1,4 @@
-// Ports `Policy`, `Branch` and `Scope` of src/sdk/root.zig at 6818f0cd: the grants of a view,
+// Ports `Policy`, `Branch` and `Scope` of src/sdk/root.zig at v0.46.1: the grants of a view,
 // which each narrower view may only lose.
 namespace sdk
 

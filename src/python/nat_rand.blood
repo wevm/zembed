@@ -1,4 +1,4 @@
-// Ports src/python/nat_rand.zig at 540b43a6.
+// Ports src/python/nat_rand.zig at v0.46.1.
 //
 // The natives behind `lib/_random.py`, `lib/_bisect.py`, `lib/_heapq.py` and the prelude's
 // `min` and `max`. The Mersenne Twister is CPython's MT19937: the same seeding by

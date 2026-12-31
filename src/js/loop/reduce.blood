@@ -1,4 +1,4 @@
-// Ports the reductions of src/loop.zig at 6818f0cd.
+// Ports the reductions of src/loop.zig at v0.46.1.
 namespace js.loop
 
 /// The whole number in `x` when it lies in `0..end` and `end` is a whole number below 2^31.

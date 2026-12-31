@@ -1,4 +1,4 @@
-// Ports src/shell/git/history.zig at 540b43a6: `git log` and `git show`. It covers the formats of
+// Ports src/shell/git/history.zig at v0.46.1: `git log` and `git show`. It covers the formats of
 // Documentation/pretty-formats.txt and the pairs of a commit against its first parent.
 namespace shell.git
 

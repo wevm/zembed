@@ -1,4 +1,4 @@
-// The trace events of src/python/vm.zig at 540b43a6: what `sys.settrace` functions receive.
+// The trace events of src/python/vm.zig at v0.46.1: what `sys.settrace` functions receive.
 namespace python
 
 @inline

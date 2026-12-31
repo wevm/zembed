@@ -1,4 +1,4 @@
-// Ports src/members.zig at 6818f0cd: classes, accessors, and private names for `js.run`: the
+// Ports src/members.zig at v0.46.1: classes, accessors, and private names for `js.run`: the
 // opcodes that build a class, define its members, run `super`, and read and write `#names`, and
 // the getter and setter calls that property reads and writes make. A getter or setter runs in a
 // frame of its own, so the instruction that reached it returns true: it moved the pc itself.

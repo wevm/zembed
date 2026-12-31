@@ -1,4 +1,4 @@
-// Ports src/python/nat_sre.zig at 4e1e466a.
+// Ports src/python/nat_sre.zig at v0.46.1.
 //
 // The natives behind `lib/_sre.py`: packing a compiled pattern's code, running the engine of
 // `python.sre` over a `str` or a bytes-like subject, and the case functions the `re` compiler

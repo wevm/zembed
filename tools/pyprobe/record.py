@@ -1,7 +1,7 @@
 """Records what Zig answers for each program in `programs`, as the vectors of `vm_tests.blood`, or in
 `natives`, as those of `native_tests.blood`.
 
-usage: python3 blood/tools/pyprobe/record.py PROBE [natives]
+usage: python3 tools/pyprobe/record.py PROBE [natives]
 
 PROBE is `pyprobe`, which `tools/reference.sh` builds. Run it again only when a program is new.
 """
@@ -17,7 +17,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUP = sys.argv[2] if len(sys.argv) > 2 else "programs"
 NAME = {"programs": "vm_vectors_tests", "natives": "native_vectors_tests"}[GROUP]
-OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / f"blood/python/{NAME}.blood"
+OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / f"src/python/{NAME}.blood"
 # A small heap forces collections in the programs that allocate much.
 RUNS = [(16777216, 5000000), (1703936 if GROUP == "programs" else 4800000, 5000000)]
 
@@ -65,10 +65,10 @@ def main():
     }},
 """)
     with open(OUT, "w") as f:
-        f.write(f"""// What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/{GROUP}: the
+        f.write(f"""// What the Zig engine of src/python answers for the programs in tools/pyprobe/{GROUP}: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 8c3c2fcc. Do not edit.
+// Recorded by tools/pyprobe/record.py at v0.46.1. Do not edit.
 namespace python.{NAME}
 
 @derive(Copy, Eq, Show)

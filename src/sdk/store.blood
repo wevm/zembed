@@ -1,4 +1,4 @@
-// Ports `Store`, `Exchange` and `Memory` of src/sdk/stores.zig at 6818f0cd: the heads and blocks
+// Ports `Store`, `Exchange` and `Memory` of src/sdk/stores.zig at v0.46.1: the heads and blocks
 // that keep a runtime's private files across owners.
 //
 // The program holds the store and answers `Host.store_load` and the calls beside it. A store

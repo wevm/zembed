@@ -1,4 +1,4 @@
-// Ports `stepExec` to `openPath` of src/shell/interp.zig at 6818f0cd: a command collects its
+// Ports `stepExec` to `openPath` of src/shell/interp.zig at v0.46.1: a command collects its
 // substitutions, runs each in a capture, expands its words, redirects, and then runs.
 namespace shell
 

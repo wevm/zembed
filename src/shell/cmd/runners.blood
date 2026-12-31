@@ -1,5 +1,5 @@
 // The commands that run another command: `env`, `nice`, `nohup` and `stdbuf`. Ports
-// src/shell/runners.zig at 6818f0cd.
+// src/shell/runners.zig at v0.46.1.
 //
 // Each writes its command as a script that runs in a subshell, so its changes to the environment and
 // the directory end with the command. `command` runs it, which skips functions as an exec does.

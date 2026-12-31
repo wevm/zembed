@@ -1,5 +1,5 @@
 // The `fd` command, as fd 10.5.1 behaves where its output is no terminal. Ports src/shell/fd.zig at
-// 6818f0cd.
+// v0.46.1.
 //
 // `walk.blood` lists the names below the search paths, and this file filters, sorts and prints them.
 // Commands of `-x` and `-X` run in a shell of their own on the same volume.

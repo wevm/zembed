@@ -1,4 +1,4 @@
-// Ports src/python/nat_str.zig at 540b43a6.
+// Ports src/python/nat_str.zig at v0.46.1.
 //
 // Natives of `str`, `bytes` and `bytearray`.
 //

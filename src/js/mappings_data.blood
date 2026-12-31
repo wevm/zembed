@@ -1,4 +1,4 @@
-// Generated from src/mappings.bin at 6818f0cd: the Unicode 17.0.0 case and normalization tables that
+// Generated from src/mappings.bin at v0.46.1: the Unicode 17.0.0 case and normalization tables that
 // `tools/unicode.zig` writes. Do not edit.
 namespace js.mappings
 

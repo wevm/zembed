@@ -1,4 +1,4 @@
-// Ports the run of src/shell/sed.zig at 6818f0cd: each line of an input goes through the commands of
+// Ports the run of src/shell/sed.zig at v0.46.1: each line of an input goes through the commands of
 // a script, with a pattern space and a hold space.
 namespace shell.cmd.sed
 

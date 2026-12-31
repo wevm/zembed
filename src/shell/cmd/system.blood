@@ -1,4 +1,4 @@
-// Ports `which` and the commands of fixed facts of src/shell/builtins.zig at 6818f0cd.
+// Ports `which` and the commands of fixed facts of src/shell/builtins.zig at v0.46.1.
 namespace shell.cmd.system
 
 pub fn which(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {

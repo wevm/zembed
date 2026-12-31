@@ -1,4 +1,4 @@
-// Ports src/python/nat_bin.zig at 4e1e466a.
+// Ports src/python/nat_bin.zig at v0.46.1.
 //
 // The byte work behind `lib/binascii.py`: hex, base64, uuencode and quoted-printable
 // conversions and the CRC-32 and CRC-CCITT checksums, as CPython 3.15's `binascii` computes

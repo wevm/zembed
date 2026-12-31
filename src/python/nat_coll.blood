@@ -1,4 +1,4 @@
-// Ports src/python/nat_coll.zig at 540b43a6.
+// Ports src/python/nat_coll.zig at v0.46.1.
 //
 // Natives of `list`, `tuple`, `dict`, `set`, `range`, `slice`, their views and iterators, and
 // `enumerate`.

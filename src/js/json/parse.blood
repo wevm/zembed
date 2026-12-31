@@ -1,4 +1,4 @@
-// Ports `JSON.parse` of src/json.zig at 6818f0cd.
+// Ports `JSON.parse` of src/json.zig at v0.46.1.
 //
 // `parse` reads one token ahead, so a token error takes precedence over an error in the enclosing
 // value. Positions count UTF-8 bytes. A parse runs no collection, so each heap offset it holds

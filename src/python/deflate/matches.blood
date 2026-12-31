@@ -1,5 +1,5 @@
 // Ports the match finder of Zig 0.17.1's std.compress.flate.Compress, whose bytes
-// src/python/nat_zlib.zig at 540b43a6 returns: chains of the positions that share the hash of three
+// src/python/nat_zlib.zig at v0.46.1 returns: chains of the positions that share the hash of three
 // bytes, and a second look one byte later. The Zig code slides a 64 KiB buffer over its input. This
 // one reads the input in place and stops where that buffer would have ended, since where it stops
 // decides which matches it finds.

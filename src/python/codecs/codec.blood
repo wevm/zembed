@@ -1,4 +1,4 @@
-// Ports the shared parts of src/python/nat_codecs.zig at 540b43a6. A decoder or encoder runs from a position
+// Ports the shared parts of src/python/nat_codecs.zig at v0.46.1. A decoder or encoder runs from a position
 // and stops at the first error that its handler cannot settle here. The built-in handlers that need no
 // Python code run inline. Any other handler, `strict` included, stops the run, and `lib/_codecs.py` builds
 // the exception, calls the handler and resumes at the position it returns.

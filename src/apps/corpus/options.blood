@@ -11,7 +11,7 @@ pub struct Options {
     jobs: u64 = 2
     shard: u64 = 0
     shards: u64 = 1
-    /// Start each worker as an argument of this program, as blood/tools/coverage.sh does.
+    /// Start each worker as an argument of this program, as tools/coverage.sh does.
     under: str = ""
     /// Keep each module's lines in this directory.
     out: str = ""

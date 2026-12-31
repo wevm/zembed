@@ -1,4 +1,4 @@
-// Ports src/shell/git/patch.zig at 540b43a6: the paths that differ between two sides and their output as
+// Ports src/shell/git/patch.zig at v0.46.1: the paths that differ between two sides and their output as
 // patches, `--stat` and `--check`, as git's diff.c prints them 80 columns wide. The caller reads the
 // files, so each function here takes the bytes of both sides.
 namespace shell.git

@@ -1,4 +1,4 @@
-// Ports src/cell/wasm.zig at 6818f0cd: the exports of `zembed-cell.wasm`.
+// Ports src/cell/wasm.zig at v0.46.1: the exports of `zembed-cell.wasm`.
 //
 // Every size and address is a `u32` offset into the module's memory, and a handle is a nonzero
 // `u32`. 0 means out of memory. A host frees a returned `(len << 32) | address` with `zcc_free`.
@@ -279,7 +279,7 @@ pub fn start(handle: u32, context: [u8], source: [u8]) -> i32 {
 }
 
 /// `zcc_start` for a source that TypeScript types may annotate. Only `zembed-cell-ts.wasm` exports it
-/// (`blood/tools/wasm/build.sh`).
+/// (`tools/wasm/build.sh`).
 @export("zcc_start_ts")
 pub fn start_ts(handle: u32, context: [u8], source: [u8]) -> i32 {
     provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {

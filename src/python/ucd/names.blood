@@ -1,4 +1,4 @@
-// Ports the names and the parsed tables of src/python/nat_ucd.zig at 540b43a6. Names lie in deflated chunks
+// Ports the names and the parsed tables of src/python/nat_ucd.zig at v0.46.1. Names lie in deflated chunks
 // that share prefixes with the name before them and shorten common words to one byte. A `Database` keeps
 // what the machine keeps after the first use: the decompositions, an index of the names by hash, and the
 // chunk that `name` read last. `cost` adds up the fuel of its calls, which the machine takes after each.

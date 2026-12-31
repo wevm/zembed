@@ -1,4 +1,4 @@
-// Ports the primitive, error and resource constructors of src/natives.zig at 6818f0cd.
+// Ports the primitive, error and resource constructors of src/natives.zig at v0.46.1.
 namespace js.natives
 
 fn string_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {

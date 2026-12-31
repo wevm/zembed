@@ -1,4 +1,4 @@
-"""Writes the lists that the generators in `blood/tools/pylib` read, from the reference.
+"""Writes the lists that the generators in `tools/pylib` read, from the reference.
 
 usage: python3 tools/reference/names.py HOME
 
@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 
-OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / "blood/tools/pylib"
+OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / "tools/pylib"
 
 
 def arguments(text):

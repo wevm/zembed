@@ -1,4 +1,4 @@
-// Ports the scanners at the end of src/shell/interp.zig at 6818f0cd: where a word holds
+// Ports the scanners at the end of src/shell/interp.zig at v0.46.1: where a word holds
 // substitutions, whether a place is quoted, and where an assignment has its `=`.
 namespace shell
 

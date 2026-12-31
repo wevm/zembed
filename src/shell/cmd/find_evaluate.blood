@@ -1,5 +1,5 @@
 // The tests and actions of `find` for one file, and the script of an expression with `-exec`. Ports
-// `evaluate` to `escape` of src/shell/find.zig at 6818f0cd.
+// `evaluate` to `escape` of src/shell/find.zig at v0.46.1.
 namespace shell.cmd.find
 
 const NS_PER_S: i64 = 1_000_000_000

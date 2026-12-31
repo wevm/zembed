@@ -1,4 +1,4 @@
-// Ports the calls of `Volume` in src/files/volume.zig at 6818f0cd that a host backend serves.
+// Ports the calls of `Volume` in src/files/volume.zig at v0.46.1 that a host backend serves.
 //
 // `v.current` names the mount. An overlay answers in the volume, and only what it asks of its
 // lower backend reaches the host.

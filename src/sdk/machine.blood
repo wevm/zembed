@@ -1,4 +1,4 @@
-// Ports `Machine` of src/sdk/root.zig at 6818f0cd: the step core under every run
+// Ports `Machine` of src/sdk/root.zig at v0.46.1: the step core under every run
 // (006-host-abi). A tree of jobs whose host calls surface at the root as work. It never waits.
 // Its owner runs each work item and settles it.
 //

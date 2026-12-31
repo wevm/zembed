@@ -1,4 +1,4 @@
-// Ports the store exports of src/abi/exports.zig at 6818f0cd. A `zembed_store` keeps a box here.
+// Ports the store exports of src/abi/exports.zig at v0.46.1. A `zembed_store` keeps a box here.
 // Every runtime on the store shares it, and each call holds the box for its own time only.
 namespace capi
 

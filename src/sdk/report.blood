@@ -1,4 +1,4 @@
-// Ports `Report` of src/sdk/root.zig at 6818f0cd: a cell's report as events.
+// Ports `Report` of src/sdk/root.zig at v0.46.1: a cell's report as events.
 //
 // A cell writes its report as JSON. A report with one call, one packed batch or one store comes
 // from the cell's own fields instead, without the JSON (`cell.Simple`).

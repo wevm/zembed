@@ -1,4 +1,4 @@
-// Ports src/python/slots.zig at 540b43a6.
+// Ports src/python/slots.zig at v0.46.1.
 //
 // Slots: the member descriptors that a class's `__slots__` defines, and the storage of
 // their values. An instance of the plain object layout keeps each slot in a value cell after

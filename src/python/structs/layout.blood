@@ -1,4 +1,4 @@
-// Ports the format compiler of src/python/nat_struct.zig at 540b43a6, with the sizes, alignment and byte
+// Ports the format compiler of src/python/nat_struct.zig at v0.46.1, with the sizes, alignment and byte
 // order of CPython 3.15 on x86_64 Linux. A compiled format is bytes that the module's object keeps: the
 // byte order and then 25 bytes for each item.
 namespace python.structs

@@ -1,5 +1,5 @@
 // Ports `Remote.fetcher` of src/abi/backend.zig and `githubOf` of src/abi/exports.zig at
-// 0d603e44: the repositories a runtime serves itself, each fetching through the host's one
+// v0.46.1: the repositories a runtime serves itself, each fetching through the host's one
 // callback.
 //
 // A call takes the repository out of `Remotes` and puts it back at its end, so no lock is held

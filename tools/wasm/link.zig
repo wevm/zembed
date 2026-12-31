@@ -20,7 +20,7 @@
 //! no other, so the optimizer drops what only Blood's own exports reach, such as the last trap's
 //! record. `ZEMBED_LINK_EXTRA` names bitcode that links with the program. `ZEMBED_LINK_ARCHIVE` names
 //! a static library that receives the objects of the last link, for a program that has an allocator of
-//! its own (`blood/capi/heap.inc.h`). `ZEMBED_LINK_APART` names a file with the symbols of a second C
+//! its own (`src/capi/heap.inc.h`). `ZEMBED_LINK_APART` names a file with the symbols of a second C
 //! library, one a line. Blood's functions of these names take others, so neither library calls into
 //! the other.
 //!
@@ -36,7 +36,7 @@ const features = "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-
 const stack = "stack-size=16777216";
 const passes = "-passes=default<Oz>,mergefunc";
 
-/// The dispatch loops of `blood/js/run`, which compile for speed.
+/// The dispatch loops of `src/js/run`, which compile for speed.
 const loop = [_][]const u8{
     "run.run", "run.run_frames", "run.step_once", "run.step", "run.short",
 };

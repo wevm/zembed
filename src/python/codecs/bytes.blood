@@ -1,4 +1,4 @@
-// Ports the escape codec over bytes and the charmap codecs of src/python/nat_codecs.zig at 540b43a6. A
+// Ports the escape codec over bytes and the charmap codecs of src/python/nat_codecs.zig at v0.46.1. A
 // charmap whose mapping is a dict stays with the machine, which looks each character up.
 namespace python.codecs
 

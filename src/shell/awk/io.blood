@@ -1,4 +1,4 @@
-// Ports src/shell/awk/io.zig at 540b43a6: records from the operands and standard input, the splitting
+// Ports src/shell/awk/io.zig at v0.46.1: records from the operands and standard input, the splitting
 // of fields, `getline` in its three forms, `print` and `printf` with their redirections, and the
 // commands of `system` and of pipes.
 //

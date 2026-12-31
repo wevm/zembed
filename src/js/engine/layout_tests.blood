@@ -1,4 +1,4 @@
-// Replaces the derivation of src/fingerprint.zig at e9cc2e9a, which walks the Zig types at compile
+// Replaces the derivation of src/fingerprint.zig at v0.46.1, which walks the Zig types at compile
 // time. These tests write down everything that decides how a stored image or a snapshot reads and
 // runs, and pin the hash of it beside `LAYOUT`. A change to the engine's representation then fails
 // until `LAYOUT` moves too, so an old checkpoint is refused and never misread.

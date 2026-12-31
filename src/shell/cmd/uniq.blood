@@ -1,4 +1,4 @@
-// Ports src/shell/uniq.zig at 6818f0cd: `uniq` of GNU coreutils 9.4.
+// Ports src/shell/uniq.zig at v0.46.1: `uniq` of GNU coreutils 9.4.
 namespace shell.cmd.uniq
 
 const LARGEST: u64 = 0xffffffff

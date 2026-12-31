@@ -1,4 +1,4 @@
-// Ports the checks of tests/sim/zembed.zig at e9cc2e9a that run before the seeds. Each one drives
+// Ports the checks of tests/sim/zembed.zig at v0.46.1 that run before the seeds. Each one drives
 // a cell into a stop, a collection or a retry that the drawn schedules reach only by chance.
 namespace js_sim
 

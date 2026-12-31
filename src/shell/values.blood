@@ -1,4 +1,4 @@
-// Ports src/shell/interp.zig 1330-2010 at 6818f0cd: how a name reads and takes a value. It covers
+// Ports src/shell/interp.zig 1330-2010 at v0.46.1: how a name reads and takes a value. It covers
 // references, the variables the shell computes, attributes and `${x@A}`.
 namespace shell
 

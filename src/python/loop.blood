@@ -1,4 +1,4 @@
-// The hot loop of src/python/vm.zig at 540b43a6: `hot` and the handlers it calls `quick`.
+// The hot loop of src/python/vm.zig at v0.46.1: `hot` and the handlers it calls `quick`.
 //
 // The loop keeps the program counter, the stack pointer and the fuel in locals, and where the
 // frame's parts lie in a `Window`, which changes only with the frame. Each arm runs one instruction

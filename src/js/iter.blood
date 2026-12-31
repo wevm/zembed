@@ -1,4 +1,4 @@
-// Ports src/iter.zig at 6818f0cd: iteration without `Symbol.iterator` over arrays, strings by code
+// Ports src/iter.zig at v0.46.1: iteration without `Symbol.iterator` over arrays, strings by code
 // point, Maps, Sets, and the iterator objects their `keys`, `values`, and `entries` return.
 //
 // `get_iter` leaves an object and a position on the stack, and `iter_next` reads the next value or

@@ -11,7 +11,7 @@
 // `Cell.set_host` or `Cell.set_sources`.
 //
 // The same service carries the calls that decide when the system fills a cell's pages:
-// `map_realm`, `release` and `commit` (`blood/pages`). A heap grows without the host, so a loop's
+// `map_realm`, `release` and `commit` (`src/pages`). A heap grows without the host, so a loop's
 // back edge that finds the top past the committed pages stops with `Ask.Pages`, in the compare
 // that also finds a due collection. No answer changes a byte of the heap or a unit of fuel.
 namespace cell

@@ -1,4 +1,4 @@
-// Ports src/trace.zig at 6818f0cd: guarded register blocks for loops that call pure closures. Each
+// Ports src/trace.zig at v0.46.1: guarded register blocks for loops that call pure closures. Each
 // operation names its operands. A block lives only until the next side exit. The heap never holds
 // a trace.
 namespace js.trace

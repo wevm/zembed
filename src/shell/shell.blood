@@ -1,4 +1,4 @@
-// The shell. Ports src/shell/ at 6818f0cd: bash 5.3's language and the utilities that scripts
+// The shell. Ports src/shell/ at v0.46.1: bash 5.3's language and the utilities that scripts
 // call, over the volume of `files`. It also has `jobs.reopen` of aaaef8a1.
 //
 // # How a command runs

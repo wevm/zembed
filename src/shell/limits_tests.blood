@@ -1,5 +1,5 @@
 // Values past a limit: numbers, dates, widths and paths that the tools refuse or cap. The rows are the
-// tests of src/sdk/root.test.zig at 4e1e466a, whose output GNU coreutils 9.7, diffutils 3.10, gawk
+// tests of src/sdk/root.test.zig at v0.46.1, whose output GNU coreutils 9.7, diffutils 3.10, gawk
 // 5.2.1 and jq 1.7.1 printed.
 namespace shell
 

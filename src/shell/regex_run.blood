@@ -1,4 +1,4 @@
-// The search of src/shell/regex.zig at 6818f0cd: the leftmost longest match, with its groups.
+// The search of src/shell/regex.zig at v0.46.1: the leftmost longest match, with its groups.
 namespace shell.regex
 
 const MAX_STEPS: u64 = 1 << 20

@@ -1,126 +1,126 @@
 {
-  "about": "Planted bugs in the engine and its snapshots, each against a property that `blood/apps/js_sim` checks. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/js/snapshot/snapshot.blood",
+  "about": "Planted bugs in the engine and its snapshots, each against a property that `src/apps/js_sim` checks. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/js/snapshot/snapshot.blood",
   "code": [
     {
       "id": "overdraft_dropped",
       "breaks": "a thawed cell keeps the budget an unsliced run has",
-      "file": "blood/js/snapshot/snapshot.blood",
+      "file": "src/js/snapshot/snapshot.blood",
       "find": "    vm.fuel_overdraft = r.long()?\n",
       "replace": "    let _ = r.long()?\n    vm.fuel_overdraft = 0\n",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "job_head_dropped",
       "breaks": "a thawed cell runs each job once",
-      "file": "blood/js/snapshot/snapshot.blood",
+      "file": "src/js/snapshot/snapshot.blood",
       "find": "    vm.job_head = r.word()?\n",
       "replace": "    let _ = r.word()?\n    vm.job_head = 0\n",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "delta_sign",
       "breaks": "a thawed cell's heap above the realm equals the one written",
-      "file": "blood/js/snapshot/snapshot.blood",
+      "file": "src/js/snapshot/snapshot.blood",
       "find": "std.bytes.load_u32_le(heap, at + i) + std",
       "replace": "std.bytes.load_u32_le(heap, at + i) - std",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "realm_runs_dropped",
       "breaks": "a thawed cell keeps what the run changed in the realm",
-      "file": "blood/js/snapshot/snapshot.blood",
+      "file": "src/js/snapshot/snapshot.blood",
       "find": "        vm.heap.bytes.copy_from_slice(start.to_u64(), run, 0, len.to_u64())\n",
       "replace": "        let _ = run.len()\n",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "queue_not_drained",
       "breaks": "a job run that stopped on its fuel drains the queue once it proceeds",
-      "file": "blood/js/engine/engine.blood",
+      "file": "src/js/engine/engine.blood",
       "find": "{ status = run_jobs(mut vm) }",
       "replace": "{ status = .Done }",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "dead_pinned_kept",
       "breaks": "a dead realm cell left in place holds no reference",
-      "file": "blood/js/gc/gc.blood",
+      "file": "src/js/gc/gc.blood",
       "find": "            vm.heap.bytes[at.to_u64() + 1] = js.RAW_BYTES\n",
       "replace": "",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "pending_untraced",
       "breaks": "marking traces each cell it marked while the mark stack was full",
-      "file": "blood/js/gc/visit.blood",
+      "file": "src/js/gc/visit.blood",
       "find": "            mark_fields(mut vm, mut m, (w << 9) + (word.trailing_zeros() << 4))\n",
       "replace": "",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "range_start_only",
       "breaks": "a marked cell's bits cover all its bytes, so the offset table counts them",
-      "file": "blood/js/gc/visit.blood",
+      "file": "src/js/gc/visit.blood",
       "find": "    fill(mut marks, at, size, true)\n    // Only symbols",
       "replace": "    fill(mut marks, at, 16, true)\n    // Only symbols",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "table_ignores_pinned_word",
       "breaks": "live realm cells in the word where sliding starts do not shift the first destination",
-      "file": "blood/js/gc/gc.blood",
+      "file": "src/js/gc/gc.blood",
       "find": "base - 16 * below.popcount()",
       "replace": "base",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "stale_buffer_gap",
       "breaks": "a snapshot collection drops the free span before it moves live buffers",
-      "file": "blood/js/gc/gc.blood",
+      "file": "src/js/gc/gc.blood",
       "find": "    vm.buffer_gap = 0\n    let live",
       "replace": "    if vm.buffer_request != 0 { vm.buffer_gap = 0 }\n    let live",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "filling_window_fastest",
       "breaks": "a window still filling grows the heap by a quarter, not fourfold",
-      "file": "blood/js/gc/gc.blood",
+      "file": "src/js/gc/gc.blood",
       "find": "if grew && (vm.grew || retry)",
       "replace": "if grew && (retry || !retry)",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "element_prototype_untraced",
       "breaks": "an array element traced in place keeps its prototype alive",
-      "file": "blood/js/gc/visit.blood",
+      "file": "src/js/gc/visit.blood",
       "find": "        if proto != 0 { mark_target(heap, mut marks, mut m, proto) }\n        let len",
       "replace": "        let _ = proto\n        let len",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "retry_enters_constructor",
       "breaks": "a collection during a class call error retries the call rather than the body",
-      "file": "blood/js/run/calls.blood",
+      "file": "src/js/run/calls.blood",
       "find": "            vm.fp -= 1\n            vm.sp = fn_at + 1 + argc\n            vm.frames[caller].pc = pc\n",
       "replace": "            let _ = pc\n",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "retry_charges_twice",
       "breaks": "a step that needs a collection spends its fuel once, whenever the collection runs",
-      "file": "blood/js/run/run.blood",
+      "file": "src/js/run/run.blood",
       "find": "                vm.gc_retry = true\n                refund(mut vm, before)",
       "replace": "                vm.gc_retry = true",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     },
     {
       "id": "no_overdraft",
       "breaks": "a match in a slice fails at the step an unsliced match fails at",
-      "file": "blood/js/strings/patterns.blood",
+      "file": "src/js/strings/patterns.blood",
       "find": "    let allowed = vm.fuel.saturating_add(vm.fuel_overdraft)\n    let steps = allowed",
       "replace": "    let allowed = vm.fuel\n    let steps = allowed",
-      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+      "check": ["run", "src/apps/js_sim", "--release", "--", "sim", "0", "400"]
     }
   ]
 }

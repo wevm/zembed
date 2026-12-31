@@ -1,4 +1,4 @@
-// Ports src/python/natives.zig at 540b43a6.
+// Ports src/python/natives.zig at v0.46.1.
 //
 // The registry of native functions. Each entry names its owner (the builtins module, a
 // class, or the sys module), its attribute name and its kind, and `builtins.zig` installs

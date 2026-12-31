@@ -1,4 +1,4 @@
-// Ports the search of src/shell/grep.zig at 6818f0cd: the lines a text has for the patterns, with
+// Ports the search of src/shell/grep.zig at v0.46.1: the lines a text has for the patterns, with
 // their prefixes, contexts and colors.
 //
 // Most searches have an anchor, a text that each match holds. `scan_lines` finds it in the whole

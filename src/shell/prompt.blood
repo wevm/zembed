@@ -1,4 +1,4 @@
-// Ports src/shell/prompt.zig at 6818f0cd: the escapes of a prompt string. The times read as the
+// Ports src/shell/prompt.zig at v0.46.1: the escapes of a prompt string. The times read as the
 // epoch, as in Zig.
 namespace shell
 

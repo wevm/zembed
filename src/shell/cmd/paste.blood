@@ -1,4 +1,4 @@
-// Ports `paste` of src/shell/paste.zig at 6818f0cd, as GNU coreutils 9.7 merges lines.
+// Ports `paste` of src/shell/paste.zig at v0.46.1, as GNU coreutils 9.7 merges lines.
 namespace shell.cmd.paste
 
 const MAX_FILES: u64 = 1024

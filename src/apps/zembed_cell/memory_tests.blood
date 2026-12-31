@@ -7,7 +7,7 @@ namespace zembed_cell.memory_tests
 priv enum Mode {
     /// The defaults of `cell.Host`: a copied realm and a new heap for a used one.
     Plain
-    /// The calls of `blood/pages`, as the program makes them.
+    /// The calls of `src/pages`, as the program makes them.
     Paged
     /// Fills released memory with other bytes, as `Host.release` allows, and lays the realm out
     /// itself where the test's allocator leaves no place to map it.

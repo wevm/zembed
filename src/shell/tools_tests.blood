@@ -1,5 +1,5 @@
 // The tools of /usr/bin and the builtins of completion, history and key bindings, with what src/shell
-// at d9b0f9aa printed for each script, its exit status and its fuel, as in script_tests.blood. GNU
+// at v0.46.1 printed for each script, its exit status and its fuel, as in script_tests.blood. GNU
 // coreutils 9.7 printed the `mkfifo` and `seq` rows too.
 namespace shell
 

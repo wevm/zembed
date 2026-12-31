@@ -1,4 +1,4 @@
-// Ports src/python/unlzma.zig at 58596f99. One model serves the `.lzma` format and the chunks of LZMA2.
+// Ports src/python/unlzma.zig at v0.46.1. One model serves the `.lzma` format and the chunks of LZMA2.
 // The output so far is the dictionary, so a match copies from it. Each distance is checked against the
 // bytes since the dictionary's start and against its size, and the output against a cap before it grows.
 namespace python.lzma

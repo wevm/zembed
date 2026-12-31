@@ -1,4 +1,4 @@
-// Ports src/libm.zig at 6818f0cd: double-precision Math functions with explicit rounding.
+// Ports src/libm.zig at v0.46.1: double-precision Math functions with explicit rounding.
 //
 // `std.f64.fma` keeps fused operations identical on native and wasm targets. The hyperbolic
 // functions use private `exp` and `log` implementations because the builtins round some inputs

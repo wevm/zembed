@@ -1,4 +1,4 @@
-// Ports the steps of `Cell` of src/sdk/root.zig at 6818f0cd: an answer to a call, the next slice,
+// Ports the steps of `Cell` of src/sdk/root.zig at v0.46.1: an answer to a call, the next slice,
 // snapshots, and the answers a deterministic cell recorded.
 namespace sdk
 

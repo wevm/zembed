@@ -3,7 +3,7 @@ CPython's goldens and with each other, in status, output, fuel, heap and the fil
 
 conform.py ZIG BLOOD [full | plain] [PREFIX]    from the repository's root
 
-ZIG is `pyprobe`, which `tools/reference.sh` builds, and BLOOD is `blood/apps/py_probe`. The files of a case are its
+ZIG is `pyprobe`, which `tools/reference.sh` builds, and BLOOD is `src/apps/py_probe`. The files of a case are its
 suite's directory under /work/<suite>. A case that stops a program counts as failed, and the run goes
 on after it.
 """

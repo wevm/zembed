@@ -1,4 +1,4 @@
-// Ports the reader of src/shell/jq/json.zig at 540b43a6: a stream of JSON texts, read one value at a
+// Ports the reader of src/shell/jq/json.zig at v0.46.1: a stream of JSON texts, read one value at a
 // time with a stack of open containers in place of recursion.
 namespace shell.jq
 

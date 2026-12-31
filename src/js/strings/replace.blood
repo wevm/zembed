@@ -1,4 +1,4 @@
-// Ports the replacements of src/strings.zig at 6818f0cd: `__intrinsics.matches` and
+// Ports the replacements of src/strings.zig at v0.46.1: `__intrinsics.matches` and
 // `__intrinsics.replace`, which `String.prototype.replace` and `replaceAll` call.
 namespace js.strings
 

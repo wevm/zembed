@@ -1,4 +1,4 @@
-// Ports the writer of src/python/nat_csv.zig at 540b43a6, CPython's `join_append` and its row rules.
+// Ports the writer of src/python/nat_csv.zig at v0.46.1, CPython's `join_append` and its row rules.
 namespace python.csv
 
 /// What a field of a row holds. A `Number` is the text of an int, a float or a bool.

@@ -1,4 +1,4 @@
-// Ports src/protocol.zig at 6818f0cd: the iteration protocol for user iterables, objects whose
+// Ports src/protocol.zig at v0.46.1: the iteration protocol for user iterables, objects whose
 // `Symbol.iterator` method returns an iterator with `next`, and optionally `return`. Natives never
 // call JavaScript, so each call runs in a frame, and the instruction that asked for it runs again
 // once it returns.

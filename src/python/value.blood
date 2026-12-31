@@ -1,4 +1,4 @@
-// Ports the values of src/python/heap.zig at 540b43a6.
+// Ports the values of src/python/heap.zig at v0.46.1.
 //
 // Values are NaN-boxed in a `u64`: a float, or a tagged word whose top 16 bits are `0xFFF9` with a
 // tag in bits 44 to 47 and a 44-bit payload. A NaN keeps its sign and payload unless its top 16

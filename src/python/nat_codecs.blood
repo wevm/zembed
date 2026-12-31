@@ -1,4 +1,4 @@
-// Ports src/python/nat_codecs.zig at 4e1e466a.
+// Ports src/python/nat_codecs.zig at v0.46.1.
 //
 // The natives behind `_codecs`, `str.encode` and `bytes.decode`, over the codecs of `python.codecs`. A
 // decoder or encoder runs from a position and stops at the first error that its error handler cannot

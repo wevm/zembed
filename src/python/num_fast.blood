@@ -1,4 +1,4 @@
-// Ports src/python/num_fast.zig at 540b43a6, with `quickBinary` and `quickCompare` of
+// Ports src/python/num_fast.zig at v0.46.1, with `quickBinary` and `quickCompare` of
 // src/python/ops.zig.
 //
 // The hot loop's arithmetic on small ints, floats and bools, which allocates nothing. Each function

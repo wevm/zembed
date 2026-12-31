@@ -1,7 +1,7 @@
 //! Links the runtime core's static C library. A released crate downloads the library its
 //! release published for the Cargo target and checks it against the SHA-256 in
 //! `cores.sha256`. A checkout without a pinned library builds the core from source with
-//! `blood/tools/host.sh`.
+//! `tools/host.sh`.
 //!
 //! `ZEMBED_LIB_DIR` names a directory that already holds the release's files, for offline and
 //! vendored builds, and `ZEMBED_BUILD=source` forces a build from source. A checksum or target
@@ -57,7 +57,7 @@ fn run() -> io::Result<()> {
     }
     let target = env::var("TARGET").map_err(|e| io::Error::other(format!("TARGET: {e}")))?;
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR"))?);
-    let checkout = Path::new("../../blood/tools/host.sh").is_file();
+    let checkout = Path::new("../../tools/host.sh").is_file();
     match choose(&target, checkout)? {
         Source::Prebuilt { asset, sum } => prebuilt(&target, &asset, &sum, &out),
         Source::Checkout => from_source(&target),
@@ -472,7 +472,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Builds the core from this checkout and links it. The script keeps one library per version of
 /// the sources, so a changed source never links an older one.
 fn from_source(target: &str) -> io::Result<()> {
-    let mut script = Command::new("../../blood/tools/host.sh");
+    let mut script = Command::new("../../tools/host.sh");
     script.args(["lib", target, &image_name()]);
     script.env(
         "ZEMBED_SQLITE",
@@ -497,18 +497,18 @@ fn from_source(target: &str) -> io::Result<()> {
     if let Some(contract) = env::var_os("ZEMBED_IMAGE_CONTRACT") {
         script.env("ZEMBED_CONTRACT", contract);
     }
-    for path in ["../../blood", "../../include/zembed.h", "../../src"] {
+    for path in ["../../include/zembed.h", "../../src"] {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;
     }
     let output = script.stderr(Stdio::inherit()).output()?;
     if !output.status.success() {
-        return Err(io::Error::other("blood/tools/host.sh failed"));
+        return Err(io::Error::other("tools/host.sh failed"));
     }
     let library = String::from_utf8(output.stdout)
         .map_err(|_| io::Error::other("expected a UTF-8 path of the library"))?;
     let dir = Path::new(library.trim())
         .parent()
-        .ok_or_else(|| io::Error::other("blood/tools/host.sh named no library"))?;
+        .ok_or_else(|| io::Error::other("tools/host.sh named no library"))?;
     writeln!(stdout, "cargo:rustc-link-search=native={}", dir.display())?;
     writeln!(stdout, "cargo:rustc-link-lib=static=zembedcore")?;
     if cfg!(feature = "sqlite") {

@@ -1,4 +1,4 @@
-// Ports src/intl/number.zig at 6818f0cd: Intl.NumberFormat's option resolution (ECMA-402 16), as
+// Ports src/intl/number.zig at v0.46.1: Intl.NumberFormat's option resolution (ECMA-402 16), as
 // Node does it over ICU 78: InitializeNumberFormat's digit, style and notation options.
 namespace intl.number
 

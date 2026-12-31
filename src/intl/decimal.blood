@@ -1,4 +1,4 @@
-// Ports src/intl/decimal.zig at 6818f0cd: exact decimals for Intl.NumberFormat and
+// Ports src/intl/decimal.zig at v0.46.1: exact decimals for Intl.NumberFormat and
 // Intl.PluralRules (ECMA-402 15.5.3, ToIntlMathematicalValue, and 15.5.8 to 15.5.10, the
 // rounding). A number arrives as its shortest round-trip text, and a BigInt or string as its
 // digits, so no value loses precision before rounding.

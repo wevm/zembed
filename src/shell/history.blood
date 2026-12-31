@@ -1,5 +1,5 @@
 // The command history: what the shell records from the lines it reads, history expansion, and the
-// history file. Ports src/shell/history.zig at 6818f0cd. cmd/history.blood has `history` and `fc`.
+// history file. Ports src/shell/history.zig at v0.46.1. cmd/history.blood has `history` and `fc`.
 namespace shell
 
 /// The most lines the list holds.

@@ -1,4 +1,4 @@
-// The fixed texts of src/sdk/declarations.zig at 6818f0cd, one line in each string.
+// The fixed texts of src/sdk/declarations.zig at v0.46.1, one line in each string.
 namespace sdk.declarations
 
 /// `tools.js` as `js.exec` accepts its request and replies.

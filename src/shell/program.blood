@@ -1,4 +1,4 @@
-// Ports `pushProgram` to `endPipeline` of src/shell/interp.zig at 6818f0cd: a source that runs one
+// Ports `pushProgram` to `endPipeline` of src/shell/interp.zig at v0.46.1: a source that runs one
 // line of commands at a time, traps, syntax errors, and lists.
 namespace shell
 

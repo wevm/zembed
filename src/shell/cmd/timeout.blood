@@ -1,4 +1,4 @@
-// Ports src/shell/timeout.zig at 6818f0cd: `sleep` and `timeout`. No time passes: `sleep` moves the
+// Ports src/shell/timeout.zig at v0.46.1: `sleep` and `timeout`. No time passes: `sleep` moves the
 // shell's clock, and the timeouts around it lose what it slept.
 namespace shell.cmd.timeout
 

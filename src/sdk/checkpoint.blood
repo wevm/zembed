@@ -1,4 +1,4 @@
-// Ports `Checkpoint`, `Cell.checkpoint` and `Cell.queue` of src/sdk/root.zig at 6818f0cd.
+// Ports `Checkpoint`, `Cell.checkpoint` and `Cell.queue` of src/sdk/root.zig at v0.46.1.
 //
 // A checkpoint adds the driver's state to the snapshots of a cell and its nested runs. It binds
 // the view's grants, the host's tools and the revisions of the volume, so a restore refuses a

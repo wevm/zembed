@@ -1,6 +1,6 @@
 /**
  * Build and stage the runtime core's modules: each library, with and without Intl, and with and
- * without the shell and Python. `blood/tools/host.sh` keeps one module per version of the sources,
+ * without the shell and Python. `tools/host.sh` keeps one module per version of the sources,
  * so a staged module never predates the core.
  * Stage the Intl locale files beside them, which the package exports as `zembed/intl/<tag>.zint`.
  * @module
@@ -37,7 +37,7 @@ function build(options: { image: string; interpreters: string; name: string }): 
   const { image, interpreters, name } = options
   if (prebuilt) return Path.join(prebuilt, name)
 
-  return Child.execFileSync('blood/tools/host.sh', ['core', `core${interpreters}`, image], {
+  return Child.execFileSync('tools/host.sh', ['core', `core${interpreters}`, image], {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],

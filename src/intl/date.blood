@@ -1,4 +1,4 @@
-// Ports src/intl/date.zig at 6818f0cd: Intl.DateTimeFormat's option resolution (ECMA-402 11.1,
+// Ports src/intl/date.zig at v0.46.1: Intl.DateTimeFormat's option resolution (ECMA-402 11.1,
 // CreateDateTimeFormat) as Node does it over ICU 78: the locale's calendar, numbering system, hour
 // cycle and time zone, and the pattern its fields or styles select. The locale tables come from
 // ICU's own output, so a pattern is looked up by its fields, not built from a skeleton.

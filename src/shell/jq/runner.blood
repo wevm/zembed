@@ -1,4 +1,4 @@
-// Ports the inputs and the outputs of src/shell/jq/jq.zig at 540b43a6: values from files or standard
+// Ports the inputs and the outputs of src/shell/jq/jq.zig at v0.46.1: values from files or standard
 // input, `--slurp`, `--raw-input` and `--stream`, and the output with its messages.
 namespace shell.jq
 

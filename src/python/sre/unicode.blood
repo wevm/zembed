@@ -1,4 +1,4 @@
-// Ports src/python/sre_unicode.zig at 540b43a6: Unicode tables for the regular expression engine,
+// Ports src/python/sre_unicode.zig at v0.46.1: Unicode tables for the regular expression engine,
 // generated from CPython 3.15.0rc2 (Unicode 17.0.0) by calling `_PyUnicode_ToLowercase`,
 // `_PyUnicode_ToUppercase`, `str.isalnum`, `str.isdecimal` and `str.isspace` on every code point.
 // The case runs reproduce `Py_UNICODE_TOLOWER` and `Py_UNICODE_TOUPPER`, which return the first code

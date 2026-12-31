@@ -1,4 +1,4 @@
-// The twin of `blood/tools/pyprobe/pyprobe.zig`: both programs write the same bytes for the same
+// The twin of `tools/pyprobe/pyprobe.zig`: both programs write the same bytes for the same
 // input, so a byte comparison of their output proves a part of the port.
 //
 // py-probe compile PACK [START]   compiles each source of PACK and writes its code or its error

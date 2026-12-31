@@ -1,5 +1,5 @@
 // Runs the C that a machine waits on: `capi.attach` and the calls of `call` in src/python/capi/bridge.zig
-// at 540b43a6.
+// at v0.46.1.
 namespace pyext
 
 priv fn boxed(move m: python.Machine) -> u64 {

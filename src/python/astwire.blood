@@ -1,4 +1,4 @@
-// Ports src/python/astwire.zig at 540b43a6.
+// Ports src/python/astwire.zig at v0.46.1.
 //
 // The wire between the syntax tree in `python.ast` and the node classes of the `ast` module. A
 // program is a flat list in postfix order: each value, then each list of `count` items, then each

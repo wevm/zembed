@@ -1,4 +1,4 @@
-// Ports src/heap.zig at 6818f0cd: one byte arena addressed by `u32` offsets.
+// Ports src/heap.zig at v0.46.1: one byte arena addressed by `u32` offsets.
 //
 // Every value the VM holds, from strings and objects to bytecode, lives in it, so the arena
 // bytes are the heap state of a run. Offset 0 denotes the absence of a cell. A cell starts with

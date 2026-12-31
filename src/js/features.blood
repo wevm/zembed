@@ -1,6 +1,6 @@
 // What a build of the engine links. The Zig engine asks its root module for the same choices.
 //
-// A module for Wasm overlays this file (`blood/tools/wasm/build.sh`), since a page downloads every
+// A module for Wasm overlays this file (`tools/wasm/build.sh`), since a page downloads every
 // byte. A constant that is false folds each branch it guards, so the code behind it never links.
 namespace js
 

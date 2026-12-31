@@ -1,4 +1,4 @@
-// Ports the `hash` builtin of src/shell/hash.zig at 6818f0cd. The table is `Env.hashed`, which
+// Ports the `hash` builtin of src/shell/hash.zig at v0.46.1. The table is `Env.hashed`, which
 // `hashed_path` and `put_hashed` in command.blood read and fill.
 namespace shell.cmd.hash
 

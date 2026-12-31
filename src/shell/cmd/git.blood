@@ -1,4 +1,4 @@
-// Ports the command of src/shell/git/git.zig at 540b43a6: the part of git 2.47 that coding agents run, on
+// Ports the command of src/shell/git/git.zig at v0.46.1: the part of git 2.47 that coding agents run, on
 // a real `.git` whose objects have git's own names. The commands are in `shell.git`.
 namespace shell.cmd.git
 

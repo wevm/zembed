@@ -1,7 +1,7 @@
 namespace js.lz
 
 // Each row holds the length and mask of `made`, then the length and FNV-1a hash of what
-// `compressImage` and `compress` with a chain depth of 68 wrote in src/lz.zig at 6818f0cd.
+// `compressImage` and `compress` with a chain depth of 68 wrote in src/lz.zig at v0.46.1.
 const PACKED: [(u64, u64, u64, u64, u64, u64); 7] = [
     (0, 255, 1, 0xaf63bd4c8601b7df, 1, 0xaf63bd4c8601b7df),
     (1, 255, 2, 0x08693107b51a1e88, 2, 0x08693107b51a1e88),

@@ -1,4 +1,4 @@
-// Ports `read` and `mapfile` of src/shell/builtins.zig at 6818f0cd.
+// Ports `read` and `mapfile` of src/shell/builtins.zig at v0.46.1.
 namespace shell
 
 struct ReadOptions {

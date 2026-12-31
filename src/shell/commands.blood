@@ -1,5 +1,5 @@
 // The names of the shell's commands, and what each one runs, where Zig holds tables of function
-// pointers (src/shell/builtins.zig and src/shell/utils/root.zig at 6818f0cd).
+// pointers (src/shell/builtins.zig and src/shell/utils/root.zig at v0.46.1).
 //
 // A builtin has the signature
 // `fn (mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8>`, where `None` means that

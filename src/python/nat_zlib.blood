@@ -1,4 +1,4 @@
-// Ports src/python/nat_zlib.zig at 540b43a6.
+// Ports src/python/nat_zlib.zig at v0.46.1.
 //
 // The byte work behind `lib/zlib.py`: deflate streams in the raw, zlib and gzip formats, which
 // `python.deflate` reads and writes, and the Adler-32 checksum. These natives keep no state between

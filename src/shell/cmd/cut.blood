@@ -1,4 +1,4 @@
-// Ports src/shell/cut.zig at 6818f0cd: `cut` of GNU coreutils 9.4, and `-w` of BSD's.
+// Ports src/shell/cut.zig at v0.46.1: `cut` of GNU coreutils 9.4, and `-w` of BSD's.
 namespace shell.cmd.cut
 
 const MAX_SPANS: u64 = 256

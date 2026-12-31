@@ -1,4 +1,4 @@
-// Ports the byte work of src/python/nat_zlib.zig at 540b43a6: deflate streams in the raw, zlib and gzip
+// Ports the byte work of src/python/nat_zlib.zig at v0.46.1: deflate streams in the raw, zlib and gzip
 // formats. Nothing keeps state between calls. A compressor object keeps its input and its flush points,
 // and each flush compresses that input again from the start, which yields the same bytes up to the last
 // flush. A decompressor object keeps the compressed input of its stream and decodes it again from the

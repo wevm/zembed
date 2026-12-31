@@ -1,4 +1,4 @@
-// The guarded property and element reads and writes of src/run.zig at 6818f0cd. Each returns
+// The guarded property and element reads and writes of src/run.zig at v0.46.1. Each returns
 // `.None` or false when `step` must run the full instruction.
 namespace js.run
 

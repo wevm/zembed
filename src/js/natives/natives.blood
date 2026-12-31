@@ -1,4 +1,4 @@
-// Ports the table and the constants of src/natives.zig at 6818f0cd.
+// Ports the table and the constants of src/natives.zig at v0.46.1.
 //
 // Natives for the global functions, `Object`, `Array`, `Number`, `Boolean`, `Math`, the error
 // constructors, `Map`, `Set`, `Proxy`, `Date`, and the Promise statics that call nothing.

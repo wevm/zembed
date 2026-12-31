@@ -1,4 +1,4 @@
-// Generated from src/python/ucd.bin at 540b43a6: the sections of the Unicode 17.0.0 character database that
+// Generated from src/python/ucd.bin at v0.46.1: the sections of the Unicode 17.0.0 character database that
 // `tools/unicode_python.zig` writes and documents. Do not edit.
 namespace python.ucd
 

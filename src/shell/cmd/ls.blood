@@ -1,4 +1,4 @@
-// Ports src/shell/ls.zig at 6818f0cd: `ls` of GNU coreutils 9.4, one entry a line unless asked.
+// Ports src/shell/ls.zig at v0.46.1: `ls` of GNU coreutils 9.4, one entry a line unless asked.
 namespace shell.cmd.ls
 
 const MAX_DIRS: u64 = 1 << 16

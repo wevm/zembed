@@ -1,5 +1,5 @@
 // What a run holds, against its memory. Follows `Budget` and the scratch buffers of
-// src/shell/root.zig and src/shell/interp.zig at 22f80cc7.
+// src/shell/root.zig and src/shell/interp.zig at v0.46.1.
 //
 // Half of a run's memory is for its state: variables, parameters, trees, outputs and inputs. The
 // other half is for the words of its commands. A job, a stage and a substitution that runs beside

@@ -1,4 +1,4 @@
-// Ports src/ops.zig at 6818f0cd: the opcodes that read and write variables and properties,
+// Ports src/ops.zig at v0.46.1: the opcodes that read and write variables and properties,
 // compute, and build values, for `js.run`. `op` returns true when it moved the pc itself, as an op
 // that calls a proxy trap does.
 namespace js.ops

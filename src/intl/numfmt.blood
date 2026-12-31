@@ -1,4 +1,4 @@
-// Ports src/intl/numfmt.zig at 6818f0cd: FormatNumericToParts (ECMA-402 16.5.4) on a resolved
+// Ports src/intl/numfmt.zig at v0.46.1: FormatNumericToParts (ECMA-402 16.5.4) on a resolved
 // NumberFormat: rounding, notation, the locale's pattern for the style and sign, and the parts ICU
 // gives each piece.
 //

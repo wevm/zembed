@@ -1,4 +1,4 @@
-// Ports `factor` and `numfmt` of src/shell/utils/scalars.zig at 6818f0cd.
+// Ports `factor` and `numfmt` of src/shell/utils/scalars.zig at v0.46.1.
 namespace shell.cmd.scalars
 
 /// The divisions one `factor` may try.

@@ -1,4 +1,4 @@
-// Ports src/intl/parts.zig at 6818f0cd: the parts of a formatted value (ECMA-402 15.5.4,
+// Ports src/intl/parts.zig at v0.46.1: the parts of a formatted value (ECMA-402 15.5.4,
 // PartitionNumberPattern). A part is a type and a span of the text. A formatter that runs out of
 // room reports `full`, and the caller refuses the value instead of writing a cut result.
 namespace intl.parts

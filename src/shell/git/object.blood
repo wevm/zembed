@@ -1,4 +1,4 @@
-// Ports src/shell/git/object.zig at 540b43a6: git's objects, by Documentation/gitformat-loose.txt and
+// Ports src/shell/git/object.zig at v0.46.1: git's objects, by Documentation/gitformat-loose.txt and
 // the `tree` and `commit` parsers of git's object.c. An object's name is the SHA-1 of its header and
 // its bytes.
 namespace shell.git

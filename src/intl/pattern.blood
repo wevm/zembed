@@ -1,4 +1,4 @@
-// The pattern half of src/intl/date.zig at 6818f0cd. A locale with date data holds its patterns by
+// The pattern half of src/intl/date.zig at v0.46.1. A locale with date data holds its patterns by
 // date key (weekday, era, year, month, day) and by time key (hour, minute, second, hour cycle, day
 // period, fractional digits), with glues that join a date and a time. English composes from its
 // own tables.

@@ -1,4 +1,4 @@
-// Ports src/intl/locale_api.zig at 6818f0cd: Intl.Locale (ECMA-402 15), the constructor's options
+// Ports src/intl/locale_api.zig at v0.46.1: Intl.Locale (ECMA-402 15), the constructor's options
 // and the getters and methods of Intl.Locale.prototype on a canonical tag. The locale information
 // follows ICU's data as Node reports it, from `locale.zint`.
 namespace intl.locale_api

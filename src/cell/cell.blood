@@ -1,4 +1,4 @@
-// Ports `Cell` of src/cell/cell.zig at 6818f0cd: its memory, limits and life. The other files of
+// Ports `Cell` of src/cell/cell.zig at v0.46.1: its memory, limits and life. The other files of
 // this folder hold its host (`host.blood`), its runs (`start.blood`, `run.blood`), its report
 // (`report.blood`), its snapshots (`thaw.blood`), its place in a tree (`tree.blood`) and its
 // setup images (`image.blood`).

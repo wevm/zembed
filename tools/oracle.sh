@@ -1,5 +1,5 @@
 #!/bin/sh
-# blood/tools/oracle.sh NAME... - fetch the pinned sources of oracle.lock, and print the folder that holds one
+# tools/oracle.sh NAME... - fetch the pinned sources of oracle.lock, and print the folder that holds one
 # checkout for each name.
 #
 # The folder is ZEMBED_ORACLES (default ~/.cache/zembed-oracles), outside the checkout. A second run fetches

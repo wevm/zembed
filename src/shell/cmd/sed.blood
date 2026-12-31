@@ -1,4 +1,4 @@
-// Ports `sed` of src/shell/sed.zig at 6818f0cd, as GNU sed 4.9 behaves: its options and the files it
+// Ports `sed` of src/shell/sed.zig at v0.46.1, as GNU sed 4.9 behaves: its options and the files it
 // reads. sed_script.blood parses a script into a flat list of commands, and sed_run.blood runs the
 // list over the lines of an input.
 namespace shell.cmd.sed

@@ -1,4 +1,4 @@
-// The global environment's opcodes of src/ops.zig at 6818f0cd.
+// The global environment's opcodes of src/ops.zig at v0.46.1.
 namespace js.ops
 
 /// Runs global opcode `o` on `name`, its constant.

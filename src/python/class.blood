@@ -1,4 +1,4 @@
-// How a class is made, from src/python/object.zig at 540b43a6: its layout, its method resolution order
+// How a class is made, from src/python/object.zig at v0.46.1: its layout, its method resolution order
 // and its record in its bases.
 namespace python.object
 

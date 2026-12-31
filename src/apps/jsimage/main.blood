@@ -1,4 +1,4 @@
-// Ports tools/jsimage.zig and tools/jsencode.zig at 6818f0cd, and the joining of library scripts from
+// Ports tools/jsimage.zig and tools/jsencode.zig at v0.46.1, and the joining of library scripts from
 // build.zig.
 //
 // `jsimage record` records the realm image of the engine: it builds a realm with `js.engine.init`,
@@ -12,7 +12,7 @@
 //                 the cell folds into the checkpoint fingerprint (specs/core/010-versioning)
 //   scripts.lz    the scripts a cell compiles on first use, each after its two lengths
 //
-// `jsimage link` writes what the package `realm` links from those files. `blood/tools/images.sh` runs
+// `jsimage link` writes what the package `realm` links from those files. `tools/images.sh` runs
 // both. ROOT is the repository. IMAGE is esnext, web or node, and `-intl` after it adds Intl and
 // Temporal. CONTRACT names the host's operations, which a snapshot of a custom image binds.
 //

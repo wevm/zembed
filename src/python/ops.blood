@@ -1,4 +1,4 @@
-// Ports src/python/ops.zig at 540b43a6.
+// Ports src/python/ops.zig at v0.46.1.
 //
 // Operators on values: hashing, equality, arithmetic, comparison, subscripts, truth and length.
 // iter.blood holds iteration and repr.blood the text of values. Each operation takes a native

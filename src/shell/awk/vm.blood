@@ -1,4 +1,4 @@
-// Ports src/shell/awk/vm.zig at 540b43a6: the machine that runs compiled awk code. It has a stack of
+// Ports src/shell/awk/vm.zig at v0.46.1: the machine that runs compiled awk code. It has a stack of
 // values, the globals, a stack of function frames with their locals, and the current record and its
 // fields.
 //

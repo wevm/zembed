@@ -1,4 +1,4 @@
-// Ports `Meter`, `Job` and `Shared.acquire` of src/sdk/root.zig at 6818f0cd: what one run may
+// Ports `Meter`, `Job` and `Shared.acquire` of src/sdk/root.zig at v0.46.1: what one run may
 // call, and the budgets its whole call tree shares.
 //
 // A meter lives in the runtime, so a view that an action keeps charges the run that called the

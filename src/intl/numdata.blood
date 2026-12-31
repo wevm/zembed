@@ -1,4 +1,4 @@
-// Ports src/intl/numdata.zig at 6818f0cd: a locale's number data, its file and its parents'
+// Ports src/intl/numdata.zig at v0.46.1: a locale's number data, its file and its parents'
 // (`src/intl/gen/numbers.mjs`), the numbering systems, and which file serves a locale. A regional
 // file leaves out what its parent holds, so a row table looks a key up along the chain, and a
 // whole table comes from the nearest file that has it.

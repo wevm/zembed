@@ -1,4 +1,4 @@
-// Ports the snapshots of src/cell/cell.zig at 6818f0cd.
+// Ports the snapshots of src/cell/cell.zig at v0.46.1.
 //
 // A snapshot is the slice as a `u64`, the phase with the cell's mode in its high bits, the stage,
 // then the engine's own snapshot (`js.snapshot`), all little-endian.

@@ -1,4 +1,4 @@
-// Ports src/python/gc.zig at 540b43a6.
+// Ports src/python/gc.zig at v0.46.1.
 //
 // The collector: mark from the machine's roots, assign each live cell its new offset, update
 // every reference, then slide live cells down in heap order. A collection runs only between

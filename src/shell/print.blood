@@ -1,4 +1,4 @@
-// Ports src/shell/print.zig at 6818f0cd: a command as `declare -f`, `jobs` and `$BASH_COMMAND` show
+// Ports src/shell/print.zig at v0.46.1: a command as `declare -f`, `jobs` and `$BASH_COMMAND` show
 // it, in the layout of bash 5.3's print_cmd.c.
 //
 // A command nests, so the printer runs a stack of tasks. A here-document's body waits in `docs`

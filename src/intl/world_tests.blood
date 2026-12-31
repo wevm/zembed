@@ -1,7 +1,7 @@
 // The locale files of the repository, which the tests format with.
 namespace intl.world_tests
 
-const DIR: str = "../src/intl/data"
+const DIR: str = "src/intl/data"
 
 pub struct Files { english: Vec<u8>, locale: Vec<u8>, zones: Vec<u8>, collation: Vec<u8>, tags: Vec<str>, bytes: Vec<Vec<u8>> }
 

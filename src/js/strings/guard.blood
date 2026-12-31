@@ -1,4 +1,4 @@
-// Ports the natives of src/strings.zig at 6818f0cd that let `builtins.js` tell a RegExp or a
+// Ports the natives of src/strings.zig at v0.46.1 that let `builtins.js` tell a RegExp or a
 // prototype in its original state: `regexpKind`, `regexpOriginal`, `replaceArgs`, `propGuard`
 // and `guardHolds`.
 namespace js.strings

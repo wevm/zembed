@@ -1,4 +1,4 @@
-// Ports src/intl/calendar.zig at 6818f0cd: DateTimeFormat's calendars other than the Gregorian
+// Ports src/intl/calendar.zig at v0.46.1: DateTimeFormat's calendars other than the Gregorian
 // one, their arithmetic, the -u-ca- keyword and calendar option, and the fields their patterns
 // format. A locale file holds its calendars' names and patterns, and `zones.zint` the lunisolar
 // and hijri years every locale shares.

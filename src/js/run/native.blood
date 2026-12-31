@@ -1,4 +1,4 @@
-// The native calls that `fast` of src/run.zig at 6818f0cd makes without leaving dispatch.
+// The native calls that `fast` of src/run.zig at v0.46.1 makes without leaving dispatch.
 namespace js.run
 
 /// Runs the `Call` or `CallMethod` of native `callee` at `at.ip`, whose arguments end at stack index

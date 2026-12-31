@@ -1,5 +1,5 @@
 // Canonicalize (ECMA-262 22.2.2.7.3) as tables of code point runs, taken from src/regexp.zig at
-// 6818f0cd by script.
+// v0.46.1 by script.
 //
 // Case-insensitive matching maps each character to the smallest code point of its partition. The
 // partitions in `FOLD_LEGACY` (toUpperCase-based, BMP code units) and `FOLD_UNICODE` (simple case

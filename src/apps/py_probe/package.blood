@@ -1,4 +1,4 @@
-/// The Blood side of the Python port's comparison. `blood/tools/pyprobe` holds its Zig twin.
+/// The Blood side of the Python port's comparison. `tools/pyprobe` holds its Zig twin.
 Package {
     name: "py_probe"
     entry: "py_probe.main"

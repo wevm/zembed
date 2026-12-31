@@ -1,4 +1,4 @@
-// Ports src/proxy.zig at 6818f0cd.
+// Ports src/proxy.zig at v0.46.1.
 //
 // Proxy objects: creation, revocation, and the intrinsics `builtins.js` runs their internal
 // methods with (ECMA-262 10.5).

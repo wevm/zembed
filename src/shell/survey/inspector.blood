@@ -1,4 +1,4 @@
-// Ports `Inspector` and `run` of src/shell/inspect.zig at 6818f0cd: each command a script can run, what
+// Ports `Inspector` and `run` of src/shell/inspect.zig at v0.46.1: each command a script can run, what
 // runs it, whether the utility takes its arguments, and whether the grants allow its redirections.
 // A host reads the report to choose between running a whole script here and sending it elsewhere, so a
 // script never starts here and then runs again on another machine.

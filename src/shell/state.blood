@@ -1,5 +1,5 @@
 // The state of a shell run. Ports the types of src/shell/interp.zig and src/shell/jobs.zig at
-// 6818f0cd. shell.blood describes how they fit.
+// v0.46.1. shell.blood describes how they fit.
 namespace shell
 
 pub const MAX_FD: u32 = 256

@@ -1,4 +1,4 @@
-// Ports src/shell/vars.zig at 6818f0cd: scalars, indexed and associative arrays, their attributes,
+// Ports src/shell/vars.zig at v0.46.1: scalars, indexed and associative arrays, their attributes,
 // and the dynamic scopes of `local`. bash 5.3 Reference Manual, sections 3.4 and 6.7.
 //
 // A function's `local` saves the binding it shadows and its return restores it, so a callee sees

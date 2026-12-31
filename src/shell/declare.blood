@@ -1,5 +1,5 @@
 // Ports the builtins `declare`, `typeset`, `local`, `export` and `readonly` of
-// src/shell/builtins.zig at 6818f0cd.
+// src/shell/builtins.zig at v0.46.1.
 namespace shell
 
 /// What `declaration_args` keeps of an operand that is an assignment.

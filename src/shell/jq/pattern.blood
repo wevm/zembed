@@ -1,4 +1,4 @@
-// Ports the bindings of src/shell/jq/parse.zig at 540b43a6: `source as PATTERN | body`, the
+// Ports the bindings of src/shell/jq/parse.zig at v0.46.1: `source as PATTERN | body`, the
 // alternatives of `?//`, and the sources of `reduce` and `foreach`.
 namespace shell.jq
 

@@ -1,4 +1,4 @@
-// Ports src/shell/utils/binary.zig at 6818f0cd: `base32`, `base64`, `cksum`, `strings`, `dd` and
+// Ports src/shell/utils/binary.zig at v0.46.1: `base32`, `base64`, `cksum`, `strings`, `dd` and
 // `gzip`. dump.blood holds `od`, `hexdump` and `xxd`. The checksums that `cksum -a` writes are those of
 // `sums`, whose tools take the names of the other checksum commands.
 //

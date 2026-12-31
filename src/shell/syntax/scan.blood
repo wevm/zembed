@@ -1,4 +1,4 @@
-// The scanner of nested quotes and substitutions in src/shell/syntax.zig at 6818f0cd.
+// The scanner of nested quotes and substitutions in src/shell/syntax.zig at v0.46.1.
 //
 // Every offset is a `u32` into the source a function takes, which holds less than 4 GiB. Every loop
 // is bounded by the input's length or `MAX_DEPTH`, and no function calls itself.

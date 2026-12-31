@@ -1,4 +1,4 @@
-// Ports `Translator` of src/shell/rg.zig at 6818f0cd: a regex as Rust and Perl write it, as the
+// Ports `Translator` of src/shell/rg.zig at v0.46.1: a regex as Rust and Perl write it, as the
 // extended expression that `regex` compiles. `grep -P`, `rg` and `fd` read their patterns with it.
 namespace shell.perl
 

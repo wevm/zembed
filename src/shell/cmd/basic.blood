@@ -1,4 +1,4 @@
-// Ports src/shell/utils/basic.zig and utils/duration.zig at 6818f0cd: the small stream commands
+// Ports src/shell/utils/basic.zig and utils/duration.zig at v0.46.1: the small stream commands
 // that `env -i` and paths such as `/bin/echo` reach.
 namespace shell.cmd.basic
 

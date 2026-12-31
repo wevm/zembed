@@ -1,4 +1,4 @@
-// Ports the reports of src/cell/cell.zig at 6818f0cd: the JSON a stopped cell returns.
+// Ports the reports of src/cell/cell.zig at v0.46.1: the JSON a stopped cell returns.
 //
 // A report with at most one new call and one new store is written here from the prelude's slots.
 // Any other goes through `__zc.report()`. SDK reports preserve event order without repeating

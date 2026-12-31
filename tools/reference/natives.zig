@@ -1,6 +1,6 @@
 //! Writes the interpreter's table of natives, one line for each in the table's order: the tag of its
 //! owner, the class (or the owner again), its name, its kind and its fewest arguments.
-//! `tools/reference/names.py` keeps the lines as `blood/tools/pylib/natives.txt`.
+//! `tools/reference/names.py` keeps the lines as `tools/pylib/natives.txt`.
 const std = @import("std");
 const natives = @import("natives.zig");
 

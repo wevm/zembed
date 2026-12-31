@@ -5,7 +5,7 @@ typedef __SIZE_TYPE__ size;
 typedef void lend(const unsigned char *bytes, size len);
 
 // The heap in the stored image starts 16 bytes into a page, where an allocator starts a cell's heap,
-// so `blood/pages` can map the one over the other. `image.inc` starts with those 16 bytes.
+// so `src/pages` can map the one over the other. `image.inc` starts with those 16 bytes.
 #define OFFSET 16
 _Alignas(4096) static const unsigned char image[] = {
 #embed "image.inc"

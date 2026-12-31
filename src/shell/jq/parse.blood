@@ -1,4 +1,4 @@
-// Ports src/shell/jq/parse.zig at 540b43a6: a jq program as a flat tree, by the grammar and the
+// Ports src/shell/jq/parse.zig at v0.46.1: a jq program as a flat tree, by the grammar and the
 // precedence of jq 1.7.1: `|`, then `,`, `//`, the assignments, `or`, `and`, the comparisons, `+ -`,
 // `* / %`, unary minus, and the postfix forms of a term.
 //

@@ -1,6 +1,6 @@
 // The builtins of programmable completion, `compgen`, `complete` and `compopt`, and `enable`, whose
 // state `compgen -A enabled` reads. bash 5.3 Reference Manual, section 8.6. Ports
-// src/shell/complete.zig at 6818f0cd.
+// src/shell/complete.zig at v0.46.1.
 //
 // `complete` keeps a specification per command name, in the order it defined them. `compgen` makes
 // the matches of one from its actions, glob, word list, function and command, filters them by `-X`,

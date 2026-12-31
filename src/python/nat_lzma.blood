@@ -1,4 +1,4 @@
-// Ports src/python/nat_lzma.zig at 58596f99.
+// Ports src/python/nat_lzma.zig at v0.46.1.
 //
 // The byte work behind `lib/_lzma.py`: the `.xz` and legacy `.lzma` formats and raw LZMA1 and LZMA2
 // streams, which `python.lzma` reads and writes. These natives keep no state between calls. A

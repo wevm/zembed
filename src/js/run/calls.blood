@@ -1,4 +1,4 @@
-// The call, construct, return, await, and throw paths of src/run.zig at 6818f0cd.
+// The call, construct, return, await, and throw paths of src/run.zig at v0.46.1.
 namespace js.run
 
 /// The longest chain of bound functions an accessor or iterator call unwraps.

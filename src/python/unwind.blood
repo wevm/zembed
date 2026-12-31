@@ -1,4 +1,4 @@
-// How frames end, from src/python/vm.zig at 540b43a6: returns, exceptions that unwind through
+// How frames end, from src/python/vm.zig at v0.46.1: returns, exceptions that unwind through
 // handler blocks and frames, exceptions thrown into generators, and the end of the run.
 namespace python
 

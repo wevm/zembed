@@ -1,5 +1,5 @@
 #!/bin/sh
-# blood/tools/toolchain.sh [DIST] - install the Blood compiler Zembed pins: the wevm/blood fork.
+# tools/toolchain.sh [DIST] - install the Blood compiler Zembed pins: the wevm/blood fork.
 #
 # The fork releases an archive of each commit for Linux and Apple silicon, which the script downloads
 # and checks against `sums`. DIST is a folder with an archive and SHA256SUMS.txt built from the pinned

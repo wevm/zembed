@@ -1,7 +1,7 @@
 // `corpus coverage` checks a merged kcov report against floors of line coverage, as tools/coverage.zig
-// did. blood/tools/coverage.sh makes the report.
+// did. tools/coverage.sh makes the report.
 //
-// Each group reads `PREFIX=FLOOR`, such as `blood/sdk/=91`, and covers the files below that prefix of the
+// Each group reads `PREFIX=FLOOR`, such as `src/sdk/=91`, and covers the files below that prefix of the
 // repository. The run prints each group's least covered files and its total, and fails when a group is
 // below its floor in percent, or holds no lines.
 namespace corpus.coverage

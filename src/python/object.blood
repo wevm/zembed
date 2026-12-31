@@ -1,4 +1,4 @@
-// Ports src/python/object.zig at 540b43a6.
+// Ports src/python/object.zig at v0.46.1.
 //
 // The object model: tuples, classes and functions. class.blood makes classes, instance.blood keeps
 // the attributes of instances, attr.blood finds attributes, and exception.blood holds exceptions.

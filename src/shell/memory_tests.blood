@@ -1,4 +1,4 @@
-// The memory a run may hold. The least memory of each row is the Zig shell's at 22f80cc7, found by a
+// The memory a run may hold. The least memory of each row is the Zig shell's at v0.46.1, found by a
 // search over limits with the same script.
 namespace shell
 

@@ -1,5 +1,5 @@
 // How the hot loop enters and leaves frames, from the `quick` handlers of src/python/vm.zig at
-// 540b43a6: calls of plain functions and classes, returns, operators that call a method, properties
+// v0.46.1: calls of plain functions and classes, returns, operators that call a method, properties
 // and generators.
 //
 // Each function returns none or false for a case that the slow path must decide, and changes

@@ -1,13 +1,13 @@
 // `repo mutate TABLE` plants each bug of a table in a copy of the tree and requires the check that the
 // bug names to catch it. The table is a mutations.json (tidy.blood, Mutations):
 //
-//     {"about": "...", "file": "blood/files/takeover.blood", "code": [{
+//     {"about": "...", "file": "src/files/takeover.blood", "code": [{
 //         "id": "reload_token", "breaks": "G1", "find": "...", "replace": "...",
 //         "check": ["test", "files", "-k", "takeover packet"]
 //     }]}
 //
-// - `check` is the arguments of `blood`, which runs in WORKSPACE, or a program of the tree by its
-//   path from the root, where it runs. After `--`, the caller names another command, which runs in the
+// - `check` is the arguments of `blood`, or a program of the tree by its path. Either runs in the
+//   root. After `--`, the caller names another command, which runs in the
 //   root before the arguments: `-- zig build` for the Zig engine, and
 //   `-- specs/javascript/018-cells/lean/proofs_check.sh lean` for the Lean proofs, whose tables hold
 //   no check. ZEMBED_MUTANT names the patched file.
@@ -26,10 +26,8 @@
 // Ports tools/mutate.zig at v0.46.1, whose `--tree` is the only mode left. The others ran the Zig labs.
 namespace repo
 
-/// The folder of the Blood workspace, whose first level names the packages.
-const WORKSPACE: str = "blood"
-/// The ignored files that programs link (blood/tools/images.sh).
-const IMAGES: [str; 2] = ["blood/pylib", "blood/realm"]
+/// The ignored files that programs link (tools/images.sh).
+const IMAGES: [str; 2] = ["src/pylib", "src/realm"]
 /// The exit code of a `blood` command that refuses the code, or finds no such test.
 const BUILD_REFUSED: u8 = 2
 /// The exit code of `timeout` for a command that it ends.
@@ -137,13 +135,13 @@ fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, 
 }
 
 fn label_of(plan: Plan, m: Mutation) -> str {
-    let words: Vec<str> = if in_workspace(plan, m) { ["blood"] } else { plan.prefix.clone() }
+    let words: Vec<str> = if is_blood(plan, m) { ["blood"] } else { plan.prefix.clone() }
     for arg in m.check { words.push(arg.clone()) }
     std.text.join(words, " ")
 }
 
 /// Whether the check is the arguments of `blood`.
-fn in_workspace(plan: Plan, m: Mutation) -> bool {
+fn is_blood(plan: Plan, m: Mutation) -> bool {
     plan.prefix.is_empty() && !m.check.is_empty() && !m.check[0].contains("/")
 }
 
@@ -188,14 +186,10 @@ struct Checked { status: u8, text: str, elapsed_ms: u64 }
 fn run_check(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Checked needs { std.sys.Process } fails { Fault } {
     let file = target_of(plan.table, m)
     let args: Vec<str> = ["--kill-after=5", "$seconds", "env", "ZEMBED_MUTANT=$tree/$file"]
-    let dir = tree.clone()
-    if in_workspace(plan, m) {
-        args.push("blood")
-        dir = "$tree/$WORKSPACE"
-    }
+    if is_blood(plan, m) { args.push("blood") }
     for word in plan.prefix { args.push(word.clone()) }
     for word in m.check { args.push(word.clone()) }
-    let output = capture("timeout", args, dir, 0)?
+    let output = capture("timeout", args, tree, 0)?
     Checked { status: code_of_exit(output.status), text: "${output.stdout}${output.stderr}", elapsed_ms: output.elapsed_ms }
 }
 
@@ -217,7 +211,7 @@ fn outcome_of(plan: Plan, m: Mutation, tree: str, seconds: u64) -> (Outcome, str
 }
 
 fn check_package(move package: str, tree: str) -> Checked needs { std.sys.Process } fails { Fault } {
-    let output = capture("blood", ["check", package], "$tree/$WORKSPACE", 0)?
+    let output = capture("blood", ["check", package], tree, 0)?
     Checked { status: code_of_exit(output.status), text: "${output.stdout}${output.stderr}", elapsed_ms: output.elapsed_ms }
 }
 
@@ -248,12 +242,12 @@ fn outcome_from(status: u8, text: str) -> Outcome {
     .Caught
 }
 
-/// The package of a Blood source as `blood` takes it, such as `files` or `apps/repo`, or nothing for
+/// The package of a Blood source as `blood` takes it, such as `files` or `src/apps/repo`, or nothing for
 /// another file.
 fn package_dir(file: str) -> str {
     let parts = file.split("/")
-    if parts.len() < 3 || parts[0] != WORKSPACE || !file.ends_with(".blood") { return "" }
-    if parts[1] == "apps" && parts.len() > 3 { "apps/${parts[2]}" } else { parts[1].clone() }
+    if parts.len() < 3 || parts[0] != "src" || !file.ends_with(".blood") { return "" }
+    if parts[1] == "apps" && parts.len() > 3 { "src/apps/${parts[2]}" } else { parts[1].clone() }
 }
 
 fn tail_of(text: str) -> str {

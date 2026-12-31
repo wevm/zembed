@@ -1,4 +1,4 @@
-// What `inspect` reports, against the report src/sdk/root.test.zig expects at 6818f0cd.
+// What `inspect` reports, against the report src/sdk/root.test.zig expects at v0.46.1.
 namespace shell
 
 /// Inspects `source` in /work with the SDK's defaults.
@@ -28,7 +28,7 @@ test "inspect lets no written file answer to an empty name" {
         == "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"./x\",\"argv\":[\"./x\"],\"kind\":\"dynamic\",\"reason\":\"path\",\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"\",\"argv\":[\"\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"
 }
 
-/// Each script and its report from src/shell/inspect.zig at 4e1e466a. The options of a row follow from
+/// Each script and its report from src/shell/inspect.zig at v0.46.1. The options of a row follow from
 /// its number, as in `apps/shell_probe`.
 const REPORTS: [(str, str); 12] = [
     ("ls -l a.txt | grep one > out; cat < a.txt >> b.txt", "{\"complete\":true,\"runnable\":true,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"ls\",\"argv\":[\"ls\",\"-l\",\"a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"grep\",\"argv\":[\"grep\",\"one\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[{\"path\":\"/work/case/out\",\"access\":\"write\",\"allowed\":true}],\"urls\":[]},{\"line\":1,\"name\":\"cat\",\"argv\":[\"cat\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[{\"path\":\"/work/case/a.txt\",\"access\":\"read\",\"allowed\":true},{\"path\":\"/work/case/b.txt\",\"access\":\"write\",\"allowed\":true}],\"urls\":[]}]}"),

@@ -1,5 +1,5 @@
 // The interpreter's side of the C API bridge (PY-001), from src/python/capi/capi.zig, the parts of
-// bridge.zig that read the machine, and `runCapi` of src/python/vm.zig at 540b43a6. This package
+// bridge.zig that read the machine, and `runCapi` of src/python/vm.zig at v0.46.1. This package
 // calls no C: `pyext` does, through what this file offers.
 //
 // A native cell whose index is `natives.COUNT` or more names a C function. Its call is a question,

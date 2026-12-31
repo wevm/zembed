@@ -1,4 +1,4 @@
-// Ports the mounts of `Volume` in src/files/volume.zig at 6818f0cd: which target serves a path,
+// Ports the mounts of `Volume` in src/files/volume.zig at v0.46.1: which target serves a path,
 // the directories above a mount, copies across mounts, and links that lead from one to another.
 namespace files
 

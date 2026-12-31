@@ -64,7 +64,7 @@ def sample(bench, cmd):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bench", required=True, help="the program of blood/apps/bench")
+    parser.add_argument("--bench", required=True, help="the program of src/apps/bench")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--samples", default=os.path.join(HERE, "..", "python.csv"))
     parser.add_argument("--filter", default="")

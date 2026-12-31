@@ -1,6 +1,6 @@
 {
-  "about": "Planted bugs in what the shell reports of a script before it runs, each against a property of the simulation in blood/shell/inspect_sim_tests.blood. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
-  "file": "blood/shell/survey/inspector.blood",
+  "about": "Planted bugs in what the shell reports of a script before it runs, each against a property of the simulation in src/shell/inspect_sim_tests.blood. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/shell/survey/inspector.blood",
   "code": [
     {
       "id": "cd_ignored",
@@ -26,7 +26,7 @@
     {
       "id": "substitutions_skipped",
       "breaks": "covered: the commands of a substitution appear in the report",
-      "file": "blood/shell/survey/walk.blood",
+      "file": "src/shell/survey/walk.blood",
       "find": "    for s in spans { list.push(.Sub { raw: s, quoted: raw[s.at - word.raw.at] == '`' && shell.quoted_at(raw, s.at - word.raw.at), line }) }\n",
       "replace": "    let _ = line\n",
       "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
@@ -76,7 +76,7 @@
     {
       "id": "python_source_to_host",
       "breaks": "covered: spawn's host runs python -c with a source in the runtime",
-      "file": "blood/shell/host.blood",
+      "file": "src/shell/host.blood",
       "find": "{ return argv.len() >= 3 }",
       "replace": "{ return argv.len() >= 4 }",
       "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
@@ -84,7 +84,7 @@
     {
       "id": "python_script_to_host",
       "breaks": "covered: spawn's host runs python with a script's path in the runtime",
-      "file": "blood/shell/host.blood",
+      "file": "src/shell/host.blood",
       "find": "    flag == b\"-\" || !flag.is_empty() && flag[0] != '-'\n",
       "replace": "    flag == b\"-\"\n",
       "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
@@ -92,7 +92,7 @@
     {
       "id": "classify_stream_as_host",
       "breaks": "covered: a stream utility such as rev classifies as the utility dispatch runs",
-      "file": "blood/shell/command.blood",
+      "file": "src/shell/command.blood",
       "find": " || find_stream(name) is .Some(_) { return .Utility }",
       "replace": " { return .Utility }",
       "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]

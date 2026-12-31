@@ -1,4 +1,4 @@
-// Ports the decoder of src/python/nat_bz2.zig at 540b43a6. It keeps no state between calls: it starts at
+// Ports the decoder of src/python/nat_bz2.zig at v0.46.1. It keeps no state between calls: it starts at
 // a bit position and returns the position after the last block it finished, so a decompressor object
 // keeps only the input of an unfinished block.
 namespace python.bz2

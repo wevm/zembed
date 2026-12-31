@@ -1,4 +1,4 @@
-// Ports src/python/heap.zig at 540b43a6: the Python machine's heap, one byte arena addressed by
+// Ports src/python/heap.zig at v0.46.1: the Python machine's heap, one byte arena addressed by
 // `u32` offsets, as the engine's heap is. `value.blood` holds the values.
 //
 // Every object, from strings and lists to frames and bytecode, lives in it, so the arena bytes and

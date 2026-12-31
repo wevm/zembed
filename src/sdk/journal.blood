@@ -1,4 +1,4 @@
-// Ports src/sdk/journal.zig at 6818f0cd: network receipts in the runtime's stored head beside its
+// Ports src/sdk/journal.zig at v0.46.1: network receipts in the runtime's stored head beside its
 // private files (specs/core/007-takeover).
 //
 // A hop is claimed before the transport sends it and finished after the reply arrives, so a rerun

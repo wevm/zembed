@@ -1,4 +1,4 @@
-// Ports src/shell/awk/format.zig at 540b43a6: the formats of `printf` and `sprintf` as gawk 5.3
+// Ports src/shell/awk/format.zig at v0.46.1: the formats of `printf` and `sprintf` as gawk 5.3
 // prints them. A conversion takes its value from the arguments in order, and a missing one is empty.
 namespace shell.awk
 

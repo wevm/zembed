@@ -122,7 +122,7 @@ test "a script that cannot wait runs in slices, and a close ends it" {
 }
 
 // A shell inside a utility lives only for that call, so nothing in it can wait for an answer. The
-// rows follow the Zig tests of src/sdk/root.test.zig at 669296ea.
+// rows follow the Zig tests of src/sdk/root.test.zig at v0.46.1.
 test "a call inside awk, sed or fd fails in a live script instead of waiting" {
     provide { realm.Linked } {
         let source = r#"awk 'BEGIN { system("web.get 1; echo $?") }'

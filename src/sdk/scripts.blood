@@ -1,5 +1,5 @@
 // Ports `Script`, `Cell.enter`, `Cell.runScript` and the budgets of a script (`Lender`,
-// `scriptBudget`) of src/sdk/root.zig at 3f7b3592: the shell and Python scripts of a cell.
+// `scriptBudget`) of src/sdk/root.zig at v0.46.1: the shell and Python scripts of a cell.
 //
 // A script is the root of a cell without an engine, or it answers a guest's `sh.exec` or `py.exec`
 // call. Its parent's wait lives in the guest's heap, and the cell shows the script's own call, its

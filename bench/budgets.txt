@@ -4,7 +4,7 @@
 #
 # The limits are those of v0.46.1, the last release of the Zig engine.
 
-# `zembed-cell` for x86-64 and arm64, on Linux and macOS (blood/tools/cell.sh).
+# `zembed-cell` for x86-64 and arm64, on Linux and macOS (tools/cell.sh).
 cell_bytes 2520000
 
 # `zembed-cell.wasm`, and `zembed-cell-ts.wasm` with the TypeScript parser.

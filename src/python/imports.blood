@@ -1,4 +1,4 @@
-// Ports src/python/imports.zig at 540b43a6.
+// Ports src/python/imports.zig at v0.46.1.
 //
 // Compiling source into code objects, and the import system. A module the machine has not
 // loaded runs through the prelude's `_import`, which calls `import_step` until every module

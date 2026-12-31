@@ -1,4 +1,4 @@
-// Ports src/python/nat_ucd.zig at 540b43a6.
+// Ports src/python/nat_ucd.zig at v0.46.1.
 //
 // The natives of `unicodedata` and the names that the compiler and the codecs look up, over the
 // Unicode 17.0.0 database of `python.ucd`. The machine keeps the parsed parts of the database after

@@ -1,10 +1,10 @@
 #!/bin/sh
-# blood/tools/pyext/apply.sh TREE DIR [ZIG_OPTION...] - link the C extension directories in DIR into a copy
-# of `blood`.
+# tools/pyext/apply.sh TREE DIR [ZIG_OPTION...] - link the C extension directories in DIR into a copy
+# of the workspace (tools/copy.sh).
 #
-# build.zig beside this file compiles the objects, with the C half of the bridge in blood/pyext/c as one
+# build.zig beside this file compiles the objects, with the C half of the bridge in src/pyext/c as one
 # more directory, into an archive that the package `pyext` links. The tree then names the extensions
-# (python/features.blood), and its C library serves them. Set ZEMBED_CAPI_CHECK=1 for the red zones of a
+# (src/python/features.blood), and its C library serves them. Set ZEMBED_CAPI_CHECK=1 for the red zones of a
 # test build.
 set -eu
 [ $# -ge 2 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 1; }
@@ -14,7 +14,7 @@ until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; don
 tree=$(CDPATH='' cd "$1" && pwd)
 dir=$(CDPATH='' cd "$2" && pwd)
 shift 2
-[ "$tree" != "$root/blood" ] || { echo "pyext: $tree is not a copy" >&2; exit 1; }
+[ "$tree" != "$root" ] || { echo "pyext: $tree is not a copy" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-pyext.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
@@ -30,21 +30,21 @@ for name in $(cd "$dir" && ls -d ./*/ | sed 's#^\./##; s#/$##' | LC_ALL=C sort);
   count=$((count + 1))
 done
 [ $count -gt 0 ] || { echo "pyext: $dir holds no extension" >&2; exit 1; }
-cp -r "$root/blood/pyext/c" "$work/ext/zembed-bridge"
+cp -r "$root/src/pyext/c" "$work/ext/zembed-bridge"
 ln -s "$root/src/python/capi" "$work/ext/zembed-bridge/capi"
 # Zig's compiler writes no dependency file for a source with `#embed`, so the bytes are a C text.
 od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$work/ext/zembed-bridge/helpers.inc"
 echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$work/ext/zembed-bridge/defines"
 zig build --build-file "$here/build.zig" --cache-dir "$root/.zig-cache" -Droot="$root" -Dpy-ext="$work/ext" \
   --prefix "$work/out" "$@"
-mkdir -p "$tree/pyext/lib"
+mkdir -p "$tree/src/pyext/lib"
 # On wasm the C runtime is an archive of its own.
 {
   echo "create $work/libpyext.a"
   for archive in "$work"/out/lib/*; do echo "addlib $archive"; done
   printf 'save\nend\n'
 } | zig ar -M
-mv "$work/libpyext.a" "$tree/pyext/lib"
+mv "$work/libpyext.a" "$tree/src/pyext/lib"
 
 edit() {
   sed "$2" "$tree/$1" >"$work/edited"
@@ -52,14 +52,14 @@ edit() {
   cp "$work/edited" "$tree/$1"
 }
 # Only this tree has the packages that need the archive.
-edit workspace.blood 's#"python", #"pyext", &#; s#"apps/py_probe", #"apps/py_ext", &#'
-edit python/features.blood "s/EXTENSION_NAMES: \[str; 0\] = \[\]/EXTENSION_NAMES: [str; $count] = [${names%, }]/"
-edit python/vm.blood 's/^    ext: \[Ext; 0\] = \[\]$/    ext: [Ext; 1] = [Ext {}]/'
+edit workspace.blood 's#"src/python", #"src/pyext", &#; s#"src/apps/py_probe", #"src/apps/py_ext", &#'
+edit src/python/features.blood "s/EXTENSION_NAMES: \[str; 0\] = \[\]/EXTENSION_NAMES: [str; $count] = [${names%, }]/"
+edit src/python/vm.blood 's/^    ext: \[Ext; 0\] = \[\]$/    ext: [Ext; 1] = [Ext {}]/'
 # The library's exports provide the bridge wherever they provide the pages, and its host runs the calls.
-edit capi/package.blood 's/^\( *\)Dep { name: "realm"/\1Dep { name: "pyext", allow_ffi: true },\n&/; s/^    deps: \[$/&\n        Dep { name: "python" },/'
-for file in "$tree"/capi/*.blood; do
+edit src/capi/package.blood 's/^\( *\)Dep { name: "realm"/\1Dep { name: "pyext", allow_ffi: true },\n&/; s/^    deps: \[$/&\n        Dep { name: "python" },/'
+for file in "$tree"/src/capi/*.blood; do
   case $file in */package.blood) continue ;; esac
   sed 's/\bpages\.Sys\([ ,]\)/pages.Sys, pyext.Bridge\1/' "$file" >"$work/edited"
   cp "$work/edited" "$file"
 done
-edit capi/host.blood 's/^    fn now() -> i64 { Shim.now() }$/    fn extension(mut machine: python.Machine, serve: (python.Ask) -> python.Reply) { pyext.serve(mut machine, serve) }\n&/'
+edit src/capi/host.blood 's/^    fn now() -> i64 { Shim.now() }$/    fn extension(mut machine: python.Machine, serve: (python.Ask) -> python.Reply) { pyext.serve(mut machine, serve) }\n&/'

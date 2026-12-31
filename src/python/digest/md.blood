@@ -1,4 +1,4 @@
-// Ports the Merkle-Damgard hashes behind src/python/nat_hash.zig at 540b43a6, with the update and
+// Ports the Merkle-Damgard hashes behind src/python/nat_hash.zig at v0.46.1, with the update and
 // final steps of Zig 0.17.1's std.crypto, so a stored state holds the same bytes.
 namespace python.digest
 

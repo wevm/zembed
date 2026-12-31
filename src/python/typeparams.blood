@@ -1,4 +1,4 @@
-// Ports src/python/typeparams.zig at 540b43a6.
+// Ports src/python/typeparams.zig at v0.46.1.
 //
 // Type parameter lists (PEP 695): `def f[T]()` and `class C[T]` become a call of a hidden
 // function, the annotation scope, which creates the parameters through `_typing`, defines

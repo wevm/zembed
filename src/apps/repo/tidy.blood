@@ -29,7 +29,7 @@ fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     if !args.is_empty() { fail .Usage { text: "usage: repo tidy" } }
     let files: u64 = 0
     let problems: Vec<str> = []
-    for path in files_below(["blood", "bindings/zig", "src/intl/data"])? {
+    for path in files_below(["src", "bindings/zig"])? {
         if path.contains("/.zig-cache/") || path.contains("/zig-pkg/") { continue }
         if path.ends_with("/package.blood") {
             package_problems(path, read_text(path)?, mut problems)
@@ -78,7 +78,7 @@ fn report(mut problems: Vec<str>, path: str, line: u64, rule: str, found: str) {
     problems.push("$path:$line: $rule (found $found)")
 }
 
-/// The package of a path below `blood`, or `apps` for each program.
+/// The package of a path below `src`, or `apps` for each program.
 fn package_of(path: str) -> str {
     let parts = path.split("/")
     if parts.len() < 3 { "" } else { parts[1].clone() }

@@ -1,4 +1,4 @@
-// Models specs/core/011-budget/tla/Budget.tla at 6818f0cd and drives the shipped `Trees` along
+// Models specs/core/011-budget/tla/Budget.tla at v0.46.1 and drives the shipped `Trees` along
 // every edge of it. The spec counts fuel and levels. A second walk checks the heap that loans
 // and child cells take against a list of holders.
 namespace cell.budget_tests

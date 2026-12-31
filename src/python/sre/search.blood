@@ -1,4 +1,4 @@
-// Ports the entry points of src/python/sre.zig at 540b43a6: a match at one position, and the searches
+// Ports the entry points of src/python/sre.zig at v0.46.1: a match at one position, and the searches
 // that use what the INFO block says about a pattern's start.
 namespace python.sre
 

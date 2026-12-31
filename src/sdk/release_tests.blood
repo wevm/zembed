@@ -50,7 +50,7 @@ return await tools.fs.readFile('order.txt', 'utf8')",
 
 /// A checkpoint binds the grants it ran under, fuel among them. The fixtures ran at 10 billion units.
 const RELEASE_TOOLS: str = r#"{"tools":[{"type":"javascript"},{"type":"fs"},{"type":"sh"},{"type":"py"}],"limits":{"fuel":10000000000}}"#
-const RELEASES: str = "../tests/checkpoints"
+const RELEASES: str = "tests/checkpoints"
 
 /// The refusal that the header of `bytes` requires of this build, in the order the spec checks it.
 priv fn expected(image: cell.Image, bytes: [u8]) -> Option<str> {

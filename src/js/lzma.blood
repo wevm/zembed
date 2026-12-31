@@ -1,4 +1,4 @@
-// Ports src/lzma.zig at 6818f0cd: the LZMA codec of deferred image scripts.
+// Ports src/lzma.zig at v0.46.1: the LZMA codec of deferred image scripts.
 //
 // A deferred script decodes only when a cell first reads it, so this codec spends decode time to
 // save linked bytes, where `js.lz` decodes the realm at start. The stream is raw LZMA1 with lc=3,

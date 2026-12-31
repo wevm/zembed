@@ -136,7 +136,7 @@ priv fn hash_of(op: u32, skipped: u32) -> u64 {
     h
 }
 
-// Recorded from `mappings.changeCase` and `mappings.normalize` of src/mappings.zig at 6818f0cd by
+// Recorded from `mappings.changeCase` and `mappings.normalize` of src/mappings.zig at v0.46.1 by
 // the same loop.
 priv const RECORDED: [u64; 6] = [
     0xCD940BC34BD4F374, 0x6C780A86DE6D6505, 0x9C0603639B8A42B0, 0x6FA551B02258AB5D, 0x28625A1AF7A93602,

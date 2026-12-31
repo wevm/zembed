@@ -1,5 +1,5 @@
 // Ports src/shell/utils/root.zig, utils/context.zig and `utility` of src/shell/interp.zig at
-// 6818f0cd: the commands that only read and write text.
+// v0.46.1: the commands that only read and write text.
 //
 // A stream command sees its arguments, one input and the environment, and nothing of the shell. It
 // has two parts in the module of its group: `accepts` says whether it takes its arguments, and

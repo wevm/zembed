@@ -1,4 +1,4 @@
-// Ports src/intl/datefmt.zig and src/intl/dtf.zig at 6818f0cd: FormatDateTimePattern (ECMA-402
+// Ports src/intl/datefmt.zig and src/intl/dtf.zig at v0.46.1: FormatDateTimePattern (ECMA-402
 // 11.5.5), an instant formatted with a resolved pattern in the resolved time zone, calendar and
 // numbering system, as parts. Names come from the date locale's file, or from English's tables.
 // Zone names follow a zone's history: a period before its current rule takes the names its

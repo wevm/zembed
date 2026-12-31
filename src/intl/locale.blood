@@ -1,4 +1,4 @@
-// Ports src/intl/locale.zig at 6818f0cd: language tags, their canonicalization (ECMA-402 6.2,
+// Ports src/intl/locale.zig at v0.46.1: language tags, their canonicalization (ECMA-402 6.2,
 // UTS #35 annex C) and likely subtags, as Node does them over ICU 78 and CLDR 48. The tables come
 // from Node through `src/intl/gen/locales.mjs`.
 //

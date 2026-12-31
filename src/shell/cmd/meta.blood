@@ -1,4 +1,4 @@
-// Ports `chmod`, `mkdir` and the modes of src/shell/meta.zig at 6818f0cd. touch.blood, stat.blood,
+// Ports `chmod`, `mkdir` and the modes of src/shell/meta.zig at v0.46.1. touch.blood, stat.blood,
 // ln.blood and mktemp.blood hold its other commands, and links.blood holds `canonical`.
 namespace shell.cmd.meta
 

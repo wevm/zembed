@@ -1,5 +1,5 @@
 // The messages of `rg --json`, one per line, as ripgrep's JSON printer writes them. Ports
-// `jsonTarget` to `jsonSummary` of src/shell/rg.zig at 6818f0cd.
+// `jsonTarget` to `jsonSummary` of src/shell/rg.zig at v0.46.1.
 namespace shell.cmd.rg
 
 /// The elapsed time a message reports, since the runtime's clock does not advance.
