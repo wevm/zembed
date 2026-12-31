@@ -168,6 +168,7 @@ src/pyext/         the C API bridge of Python, in Blood and C, for builds with C
 src/abi/           contract.blood: the shared codes, names and bounds
 src/lib/           the JavaScript of the web and Node images
 src/draws/         the draws of the simulations
+src/scan/          byte scans 32 bytes at a time, for the engine and the SDK (pure)
 src/apps/          the programs: zembed_cell, the images' recorders, and the runners of the checks
 tools/             scripts that build the images, the cell, the libraries and the Wasm modules
 bindings/          the Zig, TypeScript, Rust and Swift SDKs over the C ABI
@@ -239,7 +240,7 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later.
 - **`blood test` checks only reached code** (LANG, Tests). Run it for the inner loop and `blood check` for the gate (BA, Workflow).
 - **Read signatures with `blood map --sig 'std.*word*'`.** Do not guess a `std` name. Run it in a small package, since it reads the whole workspace.
-- **Name the CPU of a benchmark.** Blood defaults to `x86-64-v3` (G:perf). `BLOOD_CPU=generic` builds for every processor, as a release does.
+- **Name the CPU of a benchmark.** Blood defaults to `x86-64-v3` (G:perf). `BLOOD_CPU=generic` builds for every processor, as a release does. Compare speed on `generic` builds: text search was at par on `x86-64-v3` and 2.4 times slower as shipped.
 
 ### Blood layout
 
@@ -330,6 +331,9 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Write SIMD with `std.simd` and a scalar tail** (G:perf). Put the three-line `Kernel`, `Reference` and `Test` comment above a tuned kernel (ST 1).
+- **Keep a `simd<bool, 32>` inside one branch.** Without AVX2, LLVM 22 keeps each lane in a byte of its own once it crosses a branch, as in std's search. Use `src/scan`, whose masks are bytes, and leave byte shuffles out of a path that a baseline build runs.
+- **Mark a tuned function `@inline(never)` when its caller is not tuned.** A function built for speed loses that mark once a function built for size inlines it.
+- **Fill bytes with `js.fill_bytes`.** `std.slice.fill` compiled to a byte loop in Wasm.
 - **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
 - **Build Linux programs for `x86_64-unknown-linux-musl`.** An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc.
 - **Sort through `files.sort_by`, and hash through `files.sha1` and `files.crc32`.** std's stable sort is 5 KB of Wasm for each comparison, and its hashes unroll. `files.SPEED` selects std in native builds and small loops in a Wasm module.
