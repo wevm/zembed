@@ -22,8 +22,9 @@ const CHILD_FUEL: u64 = 100_000_000
 /// The smallest heap a child starts in. Its realm image alone takes about a megabyte.
 const MIN_HEAP: u32 = 1 << 20
 
-/// A child in the middle of its run, and the questions its parent's instruction has asked.
-pub struct Child { vm: python.Vm, asked: u64, fuel: u64 }
+/// A child in the middle of its run, the questions its parent's instruction has asked, the fuel the
+/// child began with, and what its start cost the parent.
+pub struct Child { vm: python.Vm, asked: u64, fuel: u64, start: u64 }
 
 @derive(Copy, Eq)
 enum Kind { Code, Script, Module, Stdin }
@@ -151,6 +152,9 @@ pub fn run_python(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
             let (status, message) = early
             return outcome(mut vm, status, b"", message)?
         }
+    } else {
+        // The question gave the parent its instruction's fuel back, so the start costs it again.
+        vm.charge(vm.child[0].start)?
     }
     let child = vm.child.pop() catch { _ => python.unreachable() }
     vm.host.next = child.asked
@@ -231,14 +235,15 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
         .Err(_) => fail vm.raise_msg(.OSError, b"the nested interpreter failed to start"),
     }
     let started = python.image.PRELUDE_FUEL.saturating_sub(child.fuel)
-    match try vm.charge(started + child.heap.top.to_u64() / 8) {
+    let cost = started + child.heap.top.to_u64() / 8
+    match try vm.charge(cost) {
         .Ok(_) => {},
         .Err(_) => fail .Limit,
     }
     child.fuel = std.num.min(vm.fuel, CHILD_FUEL)
     let fuel = child.fuel
     if !begin(mut child, cmd, path, source) { fail vm.raise_msg(.MemoryError, b"") }
-    vm.child.push(Child { vm: child, asked: vm.host.next, fuel })
+    vm.child.push(Child { vm: child, asked: vm.host.next, fuel, start: cost })
     .None
 }
 

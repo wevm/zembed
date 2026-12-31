@@ -574,7 +574,7 @@ priv fn find_slot(image: Image, stream: [u8; 32]) -> u64 {
     image.slots.len()
 }
 
-priv fn read_catalog(mut image: Image, mut tree: Volume, data: [u8]) fails { Error } {
+priv fn read_catalog(mut image: Image, mut tree: Volume, data: [u8]) needs { Host } fails { Error } {
     let r = Reader { rest: data }
     let tag = read_bytes(mut r, 4)?
     let legacy = tag == b"DIR1"
@@ -594,7 +594,7 @@ priv fn read_catalog(mut image: Image, mut tree: Volume, data: [u8]) fails { Err
         if !legacy { tree.revision = 1 }
         if !legacy && count == DIRECTORY_MARK {
             if !starts(name, b"/work/") { fail .Corrupt }
-            let _ = tree.apply_private(Access {}, Request { op: .Mkdir, path: name, whole: true })?
+            let _ = tree.apply(Access {}, Request { op: .Mkdir, path: name, whole: true })?
             if metadata {
                 let meta = read_meta(mut r, true)?
                 tree.restore_meta(name, meta)?
@@ -607,7 +607,7 @@ priv fn read_catalog(mut image: Image, mut tree: Volume, data: [u8]) fails { Err
             tree.restore_link(name, index)?
             continue
         }
-        let reply = tree.apply_private(Access {}, Request { op: .Seed, path: name })?
+        let reply = tree.apply(Access {}, Request { op: .Seed, path: name })?
         let .Name(own) = reply.path else { fail .Corrupt }
         if count > MAX_PAGES - total { fail .Corrupt }
         total += count
@@ -664,7 +664,7 @@ priv fn read_page(mut image: Image, mut tree: Volume, data: [u8]) fails { Error 
 }
 
 /// Takes the block that `need` names. The owner discards the tree on any error.
-pub fn Image.feed(mut image: Image, mut tree: Volume, data: [u8]) fails { Error } {
+pub fn Image.feed(mut image: Image, mut tree: Volume, data: [u8]) needs { Host } fails { Error } {
     let .Some(key) = image.need else { fail .Corrupt }
     if data.len() > MAX_BLOCK || digest(data) != key { fail .Corrupt }
     if image.reading_catalog {
@@ -733,11 +733,11 @@ pub fn unpack(mut tree: Volume, bytes: [u8]) -> u64 fails { Error } {
     let catalog = read_bytes(mut r, len)?
     image.root = digest(catalog)
     image.need = .Some(image.root)
-    image.feed(mut tree, catalog)?
+    provide { Host.None } { image.feed(mut tree, catalog)? }
     while image.need is .Some(_) {
         len = read_u32(mut r)?
         let data = read_bytes(mut r, len)?
-        image.feed(mut tree, data)?
+        provide { Host.None } { image.feed(mut tree, data)? }
     }
     r.at
 }

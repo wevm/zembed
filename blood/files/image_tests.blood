@@ -30,7 +30,7 @@ fn restored_from(s: Shelf) -> Restored fails { Error } {
     let v = Volume.new()
     while image.need is .Some(own) {
         let .Some(i) = s.find(own) else { fail .Uncertain }
-        image.feed(mut v, s.blocks[i])?
+        provide { Host.None } { image.feed(mut v, s.blocks[i])? }
     }
     Restored { v, image }
 }
