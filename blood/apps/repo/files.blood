@@ -1,0 +1,87 @@
+// The files of the repository, as text and as lists of paths.
+namespace repo
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read(path) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read_text(path) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Fault } {
+    make_dir(std.path.parent(path) ?? "")?
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } {
+    if path.is_empty() { return }
+    std.sys.Fs.make_dir_all(path) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+/// What `path` names, or nothing when it names nothing.
+fn stat_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Fault } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(stat) => .Some(stat),
+        .Err(bad) => if bad.kind == .NotFound { .None } else { fail .File { path: path.clone() } },
+    }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } fails { Fault } { stat_of(path)? is .Some(_) }
+
+/// Every file at or below each root, in name order. A root that does not exist holds none.
+/// Recorded inputs, whose bytes are not ours, live below folders named `fixtures`.
+fn files_below(roots: [str]) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    for root in roots {
+        let .Some(stat) = stat_of(root)? else { continue }
+        if stat.kind != .Dir { out.push(root.clone()); continue }
+        let found = std.fs_ops.walk_dir(root) catch { _ => { fail .File { path: root.clone() } } }
+        for entry in found {
+            if entry.is_dir || entry.path[root.len()..].contains("fixtures") { continue }
+            out.push(entry.path.clone())
+        }
+    }
+    out
+}
+
+/// Where `needle` starts at or after `from`.
+fn find_from(text: str, needle: str, from: u64) -> Option<u64> {
+    if from > text.len() { return .None }
+    match try text.find_from(needle, from) { .Ok(at) => .Some(at), .Err(_) => .None }
+}
+
+/// The text after `key` up to the next `end`.
+fn between(text: str, key: str, end: str) -> Option<str> {
+    let .Some(at) = find_from(text, key, 0) else { return .None }
+    let start = at + key.len()
+    let .Some(stop) = find_from(text, end, start) else { return .None }
+    .Some(text[start..stop].clone())
+}
+
+fn has(list: [str], item: str) -> bool {
+    for x in list { if x == item { return true } }
+    false
+}
+
+/// How often `needle` occurs in `text`, without overlaps.
+fn count_of(text: str, needle: str) -> u64 {
+    assert !needle.is_empty()
+    let count: u64 = 0
+    let at: u64 = 0
+    while true {
+        let .Some(found) = find_from(text, needle, at) else { break }
+        count += 1
+        at = found + needle.len()
+    }
+    count
+}
+
+/// The words of a line, which spaces and tabs separate.
+fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in line.replace("\t", " ").split(" ") {
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}

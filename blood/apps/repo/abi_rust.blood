@@ -1,0 +1,97 @@
+// The Rust SDK's table: codes as constants, and the two errors that each status raises.
+namespace repo
+
+fn push_rust_codes(mut out: str, doc: str, name: str, kind: str, names: [str]) {
+    out.push("/// $doc\npub(crate) mod $name {\n")
+    for i in 0..names.len() { out.push("    pub(crate) const ${cased(names[i], .Upper)}: $kind = $i;\n") }
+    out.push("}\n\n")
+}
+
+fn rust_table(c: Contract) -> str {
+    let out = "//! $BANNER\n"
+    out.push("#![expect(dead_code, reason = \"Each SDK reads the part of the contract it uses.\")]\n\n")
+    push_rust_codes(mut out, "Operations of a private volume call.", "op", "u32", c.file_ops)
+    push_rust_codes(mut out, "Calls to a host fs backend.", "backend_op", "u32", c.backend_ops)
+    push_rust_codes(mut out, "Replies of a host fs backend.", "backend", "u32", c.backend_failures)
+    push_rust_codes(mut out, "A cell's stop after a step.", "state", "i32", c.states)
+    push_rust_codes(mut out, "A live mount worker's journal entry.", "live_record", "u32", c.live_records)
+    push_rust_codes(mut out, "A live mount worker's decision.", "live_action", "i32", c.live_actions)
+    push_rust_codes(mut out, "The resource that stopped a run.", "limit", "u32", c.limits)
+    push_rust_codes(mut out, "Results of a C ABI call, by code.", "status", "i32", c.statuses)
+    out.push("/// Defaults and bounds.\npub(crate) mod bounds {\n")
+    for b in c.bounds { out.push("    pub(crate) const ${cased(b.name, .Upper)}: u64 = ${grouped(b.value)};\n") }
+    out.push("}\n\n")
+    out.push("""
+        /// The error a private volume or shell status names, or `None` when it succeeds.
+        pub(crate) fn file_error(status: u32) -> Option<crate::runtime::HostError> {
+            use crate::runtime::HostError;
+            match status {
+                0..=3 => None,
+
+        """)
+    // The last arm reads every unknown status as Unsupported, so its own code needs no arm.
+    for e in c.file_errors {
+        if e.name != "Unsupported" { out.push("        ${e.code} => Some(HostError::${e.name}),\n") }
+    }
+    out.push("""
+                _ => Some(HostError::Unsupported),
+            }
+        }
+
+        /// The runtime error a status names, or `None` for success. An unknown status reads as
+        /// `Other`.
+        #[rustfmt::skip]
+        pub(crate) fn host_error(code: i32) -> Option<crate::runtime::HostError> {
+            use crate::runtime::HostError;
+            Some(match code {
+                status::OK => return None,
+
+        """)
+    push_rust_arms(mut out, c, false)
+    out.push("""
+            })
+        }
+
+        /// The cell error a status names. Success never reaches it, and an unknown status reads as
+        /// `Other`.
+        #[rustfmt::skip]
+        pub(crate) fn cell_error(code: i32) -> crate::Error {
+            use crate::{Error, Incompatibility, Refusal};
+            match code {
+
+        """)
+    push_rust_arms(mut out, c, true)
+    out.push("    }\n}\n")
+    out
+}
+
+/// The error a status raises from a cell call, or from a runtime call.
+fn rust_error(c: Contract, row: Fold, in_cell: bool) -> str {
+    if !in_cell {
+        return if row.host == "Driver" { "HostError::Driver(cell_error(code))" } else { "HostError::${row.host}" }
+    }
+    if reason_of(c, row.status) is .Some(reason) { return "Error::Incompatible(Incompatibility::$reason)" }
+    if row.cell == "StaleSnapshot" { "Error::StaleSnapshot(Refusal::default())" } else { "Error::${row.cell}" }
+}
+
+/// One arm per error, with each status that raises it. The group of `Other` is the last arm, so its
+/// statuses need no pattern.
+fn push_rust_arms(mut out: str, c: Contract, in_cell: bool) {
+    let fallback = rust_error(c, c.other(), in_cell)
+    let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    for row in c.errors {
+        let error = rust_error(c, row, in_cell)
+        if error == fallback { continue }
+        let statuses = groups.get_cloned(error) ?? []
+        statuses.push(cased(row.status, .Upper))
+        groups.insert(error, statuses)
+    }
+    groups.for_each { error, statuses =>
+        for i in 0..statuses.len() {
+            out.push(if i == 0 { "        status::" } else { "\n        | status::" })
+            out.push(statuses[i])
+        }
+        out.push(" => $error,\n")
+    }
+    out.push("        _ => $fallback,\n")
+}

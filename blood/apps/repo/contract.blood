@@ -1,0 +1,172 @@
+// Reads src/abi/contract.blood, the one copy of the codes, names and bounds that cross a boundary.
+//
+// The file is a Blood literal, as a package manifest is, and lies outside the folder the compiler
+// reads. `json_of` rewrites the literal as JSON, and std's decoder checks each field against the
+// types below: an unknown field, a missing one or a value of another type fails the read.
+namespace repo
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Code { code: u32, name: str }
+
+/// One status's error: the name a runtime call raises (`Driver` raises the cell's), the name a cell
+/// call raises, and its message.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Fold { status: str, host: str, cell: str, message: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Bound { name: str, value: u64 }
+
+@derive(std.Json, Copy, Eq)
+pub enum Kind { Call, Field, Type }
+
+/// A public name every SDK shows. A type keeps its PascalCase name, and a call or field takes each
+/// SDK's casing. `missing` lists the SDKs that lack it, and the contract states each reason.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Concept { name: str, kind: Kind = .Call, missing: Vec<str> = [] }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Contract {
+    file_errors: Vec<Code>
+    file_ops: Vec<str>
+    backend_ops: Vec<str>
+    backend_failures: Vec<str>
+    states: Vec<str>
+    live_records: Vec<str>
+    live_actions: Vec<str>
+    store_outcomes: Vec<str>
+    limits: Vec<str>
+    libraries: Vec<str>
+    events: Vec<str>
+    reserved_tools: Vec<str>
+    reserved_names: Vec<str>
+    statuses: Vec<str>
+    incompatibilities: Vec<str>
+    errors: Vec<Fold>
+    bounds: Vec<Bound>
+    surface: Vec<Concept>
+}
+
+fn is_word(b: u8) -> bool {
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+}
+
+/// A Blood literal as JSON: a type's name goes, a field takes quotes, a variant `.Name` becomes a
+/// string, and a comma goes between items. The literal holds records, lists, strings, whole numbers
+/// and variants. Returns the offset of the first byte it cannot read.
+fn json_of(text: str) -> Result<str, u64> {
+    let out = ""
+    let at: u64 = 0
+    // Whether a value or a closing bracket came last, so the next item needs a comma.
+    let ended = false
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == ' ' || b == '\n' || b == '\t' || b == ',' { at += 1; continue }
+        if text[at..].starts_with("//") {
+            at = find_from(text, "\n", at) ?? text.len()
+            continue
+        }
+        if b == '}' || b == ']' {
+            out.push(text[at..at + 1])
+            at += 1
+            ended = true
+            continue
+        }
+        if ended { out.push(",") }
+        ended = false
+        if b == '[' { out.push("["); at += 1; continue }
+        if b == '"' {
+            let start = at
+            at += 1
+            while at < text.len() && text.byte(at) != '"' { at += if text.byte(at) == '\\' { 2 } else { 1 } }
+            if at >= text.len() { return .Err(start) }
+            at += 1
+            out.push(text[start..at])
+            ended = true
+            continue
+        }
+        let variant = b == '.'
+        let start = if variant { at + 1 } else { at }
+        at = start
+        while at < text.len() && is_word(text.byte(at)) { at += 1 }
+        if at == start { return .Err(start) }
+        let word: view str = text[start..at]
+        if variant { out.push("\"$word\""); ended = true; continue }
+        if b >= '0' && b <= '9' { out.push(word); ended = true; continue }
+        if text[at..].starts_with(": ") { out.push("\"$word\":"); at += 1; continue }
+        if text[at..].starts_with(" {") { out.push("{"); at += 2; continue }
+        return .Err(start)
+    }
+    .Ok(out)
+}
+
+/// The 1-based line of an offset.
+fn line_at(text: str, at: u64) -> u64 { count_of(text[..at], "\n") + 1 }
+
+fn contract_of(path: str, text: str) -> Contract fails { Fault } {
+    let json = match json_of(text) {
+        .Ok(json) => json,
+        .Err(at) => fail .Malformed { path: path.clone(), why: "line ${line_at(text, at)} is no literal" },
+    }
+    let contract = std.json.decode<Contract>(json) catch { bad => {
+        fail .Malformed { path: path.clone(), why: bad.format() }
+    } }
+    let why = flaw_of(contract)
+    if !why.is_empty() { fail .Malformed { path: path.clone(), why } }
+    contract
+}
+
+/// What gives one value two readings in some SDK, or an empty text. The errors hold one row for
+/// each status after `Ok`, in status order. A payload's name needs the cell's error.
+fn flaw_of(c: Contract) -> str {
+    if c.statuses.is_empty() || c.file_errors.is_empty() || c.bounds.is_empty() { return "a table is empty" }
+    if c.errors.len() + 1 != c.statuses.len() { return "`errors` lacks a status" }
+    for i in 0..c.errors.len() {
+        let row = c.errors[i].clone()
+        let status = c.statuses[i + 1].clone()
+        if row.status != status { return "`errors` holds ${row.status} in the place of $status" }
+        if row.message.is_empty() || row.message.contains("'") { return "$status has no message, or one with a quote" }
+        if reason_of(c, status).is_some() != (row.cell == "Incompatible") { return "$status names no incompatibility" }
+        if row.cell == "Driver" { return "$status has no cell error" }
+        if (row.cell == "StaleSnapshot" || row.cell == "Incompatible") && row.host != "Driver" {
+            return "$status raises a payload from a runtime call"
+        }
+    }
+    if !c.statuses.contains("Other") { return "`statuses` lacks Other" }
+    for reason in c.incompatibilities {
+        if !c.statuses.contains("Incompatible$reason") { return "no status reports the incompatibility $reason" }
+    }
+    let names = c.file_errors.map({ e => e.name.clone() })
+    for (what, list) in [
+        ("file_errors", names), ("file_ops", c.file_ops.clone()), ("backend_ops", c.backend_ops.clone()),
+        ("backend_failures", c.backend_failures.clone()), ("statuses", c.statuses.clone()),
+        ("bounds", c.bounds.map({ b => b.name.clone() })),
+    ] {
+        let seen: Set<str> = Set.new()
+        for name in list { if !seen.insert(name.clone()) { return "`$what` holds $name twice" } }
+    }
+    let last: u32 = 3
+    for e in c.file_errors {
+        if e.code <= last { return "the code of ${e.name} is a success or out of order" }
+        last = e.code
+    }
+    ""
+}
+
+/// The row an unknown status reads as, which `flaw_of` requires.
+fn Contract.other(c: Contract) -> Fold {
+    let at: u64 = 0
+    while c.errors[at].status != "Other" { at += 1 }
+    c.errors[at].clone()
+}
+
+/// The reason a status reports, or none for a status that names no incompatibility.
+fn reason_of(c: Contract, status: str) -> Option<str> {
+    if !status.starts_with("Incompatible") { return .None }
+    let reason = status["Incompatible".len()..].clone()
+    if c.incompatibilities.contains(reason) { .Some(reason) } else { .None }
+}

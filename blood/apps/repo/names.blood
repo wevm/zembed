@@ -1,0 +1,48 @@
+// The spellings of the contract's names and numbers in each language.
+namespace repo
+
+@derive(Copy, Eq, Show)
+enum Case { Snake, Upper, Camel, Kebab }
+
+fn upper(b: u8) -> u8 { if b >= 'a' && b <= 'z' { b - 32 } else { b } }
+
+fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// A PascalCase name in another case. Dots and dashes split words too.
+fn cased(name: str, to: Case) -> str {
+    assert !name.is_empty()
+    let out: Vec<u8> = []
+    let upper_next = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '.' || b == '-' || b == '_' {
+            match to {
+                .Snake | .Upper => out.push('_'),
+                .Kebab => out.push('-'),
+                .Camel => { upper_next = true },
+            }
+            continue
+        }
+        let is_upper = b >= 'A' && b <= 'Z'
+        if is_upper && i > 0 && to != .Camel { out.push(if to == .Kebab { '-' } else { '_' }) }
+        out.push(match to {
+            .Upper => upper(b),
+            .Snake | .Kebab => lower(b),
+            .Camel => if i == 0 { lower(b) } else if upper_next { upper(b) } else { b },
+        })
+        upper_next = false
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A number with `_` between groups of three digits, once it has five.
+fn grouped(value: u64) -> str {
+    let text = "$value"
+    if text.len() < 5 { return text }
+    let out = ""
+    for i in 0..text.len() {
+        if i != 0 && (text.len() - i) % 3 == 0 { out.push("_") }
+        out.push(text[i..i + 1])
+    }
+    out
+}

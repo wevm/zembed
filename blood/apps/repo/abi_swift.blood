@@ -1,0 +1,80 @@
+// The Swift SDK's table: one enum of errors for runtime and cell calls, and the codes.
+namespace repo
+
+/// The name a status raises in Swift's one enum: the cell's where the runtime call raises it.
+fn swift_name(row: Fold, in_cell: bool) -> str {
+    if in_cell || row.host == "Driver" { row.cell.clone() } else { row.host.clone() }
+}
+
+fn swift_error(c: Contract, row: Fold, name: str) -> str {
+    if reason_of(c, row.status) is .Some(reason) { return ".incompatible(.${cased(reason, .Camel)})" }
+    if name == "StaleSnapshot" { ".staleSnapshot(\"\")" } else { ".${cased(name, .Camel)}" }
+}
+
+fn push_swift_codes(mut out: str, doc: str, name: str, kind: str, names: [str]) {
+    out.push("}\n\n/// $doc\npublic enum $name: $kind, Sendable {\n")
+    for i in 0..names.len() { out.push("  case ${cased(names[i], .Camel)} = $i\n") }
+}
+
+fn swift_table(c: Contract) -> str {
+    let out = "// $BANNER\n\n"
+    out.push("""
+        /// A failure to admit or drive a run. A runtime call and a cell call each name a status's
+        /// error by one column of the contract's `errors`, as Rust's `HostError` and `Error` do.
+        public enum HostError: Error, Equatable, Sendable {
+
+        """)
+    let seen: Set<str> = Set.new()
+    for row in c.errors {
+        for name in [swift_name(row, false), row.cell.clone()] {
+            if name == "Incompatible" || !seen.insert(name.clone()) { continue }
+            if name == "StaleSnapshot" {
+                out.push("""
+                      /// The build, image, workspace, grants or locales changed. The text names a locale
+                      /// refusal, such as `locale fr extra`, and is empty for any other cause.
+                      case staleSnapshot(String)
+
+                    """)
+            } else {
+                out.push("  case ${cased(name, .Camel)}\n")
+            }
+        }
+    }
+    out.push("""
+          /// A restore refused a checkpoint another release wrote, for this reason.
+          case incompatible(Incompatibility)
+          /// Image setup failed. The text holds the setup error's name and message.
+          case imageSetup(String)
+          /// An invoked action failed with this message.
+          case action(String)
+        }
+
+        /// The error a C ABI status names, or nil when it succeeds. A cell call reads the cell's name,
+        /// and an unknown status reads as `Other`.
+        func hostError(_ status: Int32, cell: Bool = false) -> HostError? {
+          switch status {
+          case 0: return nil
+
+        """)
+    for i in 0..c.errors.len() {
+        let row = c.errors[i].clone()
+        let host = swift_name(row, false)
+        out.push("  case ${i + 1}: return ")
+        if host != row.cell { out.push("cell ? ${swift_error(c, row, row.cell)} : ") }
+        out.push("${swift_error(c, row, host)}\n")
+    }
+    let last = c.other()
+    out.push("  default: return ${swift_error(c, last, last.cell)}\n  }\n}\n\n")
+    out.push("/// Why a restore refuses a checkpoint another release wrote (specs/core/010-versioning).\n")
+    out.push("public enum Incompatibility: Equatable, Sendable {\n")
+    for reason in c.incompatibilities { out.push("  case ${cased(reason, .Camel)}\n") }
+    out.push("}\n\n/// Libraries a JavaScript tool selects, by their tsconfig `lib` names.\n")
+    out.push("public enum Library: String, Sendable {\n")
+    for name in c.libraries { out.push("  case ${cased(name, .Camel)} = \"$name\"\n") }
+    push_swift_codes(mut out, "A live mount worker's journal entry for an effect's ID.", "LiveRecord", "UInt32", c.live_records)
+    push_swift_codes(mut out, "What a live mount worker does with one request.", "LiveAction", "Int32", c.live_actions)
+    out.push("}\n\n/// Defaults and bounds.\npublic enum Bounds {\n")
+    for b in c.bounds { out.push("  public static let ${cased(b.name, .Camel)}: UInt64 = ${grouped(b.value)}\n") }
+    out.push("}\n")
+    out
+}
