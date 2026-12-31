@@ -8,7 +8,7 @@ namespace repo
 
 struct Group { name: str, about: str, script: str }
 
-const GROUPS: [Group; 69] = [
+const GROUPS: [Group; 70] = [
     // Repository.
     Group { name: "mutate", about: "Plant each bug against the Blood check it names", script: "for t in specs/*/*/tla/blood.mutations.json specs/javascript/018-cells/dst/blood.mutations.json tests/sim/blood/*.mutations.json; do repo mutate \"$$t\"; done" },
     Group { name: "abi", about: "Write each SDK's codes, names and bounds from the contract", script: "repo abi" },
@@ -26,6 +26,7 @@ const GROUPS: [Group; 69] = [
     Group { name: "test:pyext", about: "Run the tests of the C API bridge on its extension", script: "blood/tools/pyext/test.sh" },
     Group { name: "conform", about: "Build the program that runs the recorded suites", script: "cd blood; blood build apps/conform --release --target x86_64-unknown-linux-musl -o /tmp/conform" },
     Group { name: "jsmod:blood", about: "Run the module graphs on Blood", script: "@conform; /tmp/conform --jsmod tests/js/modules.txt" },
+    Group { name: "stack", about: "Run each interpreter on a 384 KiB thread, and bound the C library's frames", script: "L=$$(blood/tools/host.sh lib host esnext); cc -O1 -Iinclude tests/sdk/stack.c \"$$L\" -lm -lpthread -o /tmp/stack; /tmp/stack; \"$${ZEMBED_OBJDUMP:-llvm-objdump-22}\" -d --no-show-raw-insn \"$$L\" | repo frames 49152" },
     // Bindings.
     Group { name: "rust:toolchain", about: "Install the pinned Rust toolchain once", script: "rustc --version" },
     Group { name: "test:rust:e2e", about: "Check Rust, its coverage and its examples", script: "@rust:toolchain; cargo fmt --check; cargo clippy --locked --all-targets -- -D warnings; cargo test --locked --all-targets; cargo llvm-cov --locked --all-targets --features node --ignore-filename-regex '\\.test\\.rs$$' --summary-only --fail-under-lines 91 --fail-under-regions 91 --fail-under-functions 91; for e in cell files store inputs deterministic loop replay images pandas; do cargo run --locked --example $$e; done" },

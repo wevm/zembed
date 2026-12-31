@@ -112,7 +112,7 @@ pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64
         }
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } {
-                with_realm(v.image) { image => try spawned(v, image, source, options, std.mem.replace(mut spare, .None)) }
+                with_realm(v.image) { image => try spawned(v, image, source, options, std.mem.replace(mut spare, [])) }
             }
         }
         match move made {
@@ -127,23 +127,23 @@ pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64
 
 /// The engine of a finished cell of the same runtime, whose memory a new cell may take. The job
 /// goes in either case.
-fn spare_of(previous: u64, v: View) -> Option<cell.Cell> needs { Shim } {
-    if previous == 0 { return .None }
-    let .Some(taken) = move std.hot.try_box_into_inner<Job>(previous) else { return .None }
+fn spare_of(previous: u64, v: View) -> Vec<cell.Cell> needs { Shim } {
+    if previous == 0 { return [] }
+    let .Some(taken) = move std.hot.try_box_into_inner<Job>(previous) else { return [] }
     let j = move taken
     if j.kind != .Cell || j.home.host != v.host {
         j.drop()
-        return .None
+        return []
     }
     let own = move j.cells.try_pop()
     j.drop()
     match move own {
         .Some(m) => m.surrender(),
-        .None => .None,
+        .None => [],
     }
 }
 
-fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Option<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
+fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Vec<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
     let read = sdk.parse_spawn(options)?
     if read.language == .Js { return move v.rt.spawn(v.policy, image, source, move read.cell, move spare)? }
     let request = sdk.ScriptRequest { source: source.to_vec(), stdin: read.stdin, argv: read.argv, host_commands: read.host_commands }

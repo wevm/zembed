@@ -139,7 +139,7 @@ priv fn written_release(image: cell.Image, s: Scenario) -> Vec<u8> needs { Host,
     let options = parse_spawn("{\"id\":\"m\"}")?
     let rt = move loop_runtime(RELEASE_TOOLS)?
     let made = if s.language == .Js {
-        move try rt.spawn(rt.root(), image, s.source, move options.cell, .None)
+        move try rt.spawn(rt.root(), image, s.source, move options.cell, [])
     } else {
         move try rt.spawn_script(rt.root(), s.language, ScriptRequest { source: std.bytes.of_str(s.source) }, move options.cell, image)
     }

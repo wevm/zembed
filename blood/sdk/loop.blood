@@ -346,12 +346,13 @@ pub fn Machine.snapshot(mut m: Machine, image: cell.Image, mut out: Vec<u8>) fai
 /// Moves out the answers settled since the last take, as `Cell.take_answers` does.
 pub fn Machine.take_answers(mut m: Machine) -> Vec<Answered> { m.nodes[0].cell.take_answers() }
 
-/// Ends the machine and returns the engine of its cell, when a new cell may take its memory.
-pub fn Machine.surrender(move m: Machine) -> Option<cell.Cell> {
+/// Ends the machine and returns the engine of its cell, when a new cell may take its memory, or no
+/// engine.
+pub fn Machine.surrender(move m: Machine) -> Vec<cell.Cell> {
     let lends = !m.looped && m.nodes[0].cell.lends()
-    let .Some(own) = move m.into_cell() else { return .None }
+    let .Some(own) = move m.into_cell() else { return [] }
     let raw = own.surrender()
-    if lends { move raw } else { .None }
+    if lends { move raw } else { [] }
 }
 
 /// Settles one token of a manual cell's work. An unknown or settled token changes nothing.

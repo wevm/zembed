@@ -64,6 +64,9 @@ pub enum Limit {
 /// The static key cache's entries, a power of two.
 pub const STATIC_KEY_LEN: u32 = 64
 
+/// The objects `final_queue` holds.
+pub const FINAL_QUEUE_LEN: u32 = 256
+
 pub const STATIC_KEY_UNKNOWN_AT: u32 = 0xffffffff
 
 @derive(Copy, Eq, Show, std.EnumTag)
@@ -74,6 +77,8 @@ pub enum NewMode {
     Strict
 }
 
+/// A cell holds its machine by value and moves it, so each table is a vector: a function that moves
+/// a machine has a frame of at least this struct's size.
 pub struct Vm {
     heap: Heap
     marks: Vec<u32>
@@ -114,26 +119,26 @@ pub struct Vm {
     collections: u32 = 0
     /// Class attribute lookups by class and interned name. An entry holds while its epoch
     /// equals `attr_epoch`, which a change to any class dict and every collection advance.
-    attr_cache: [AttrEntry; 1024] = [AttrEntry {}; 1024]
+    attr_cache: Vec<AttrEntry>
     attr_epoch: u64 = 1
     /// Global lookups by code and program counter. An entry holds while its epoch equals
     /// `move_epoch`, which every collection advances, since collections move cells.
-    global_cache: [GlobalEntry; 512] = [GlobalEntry {}; 512]
+    global_cache: Vec<GlobalEntry>
     /// Instance attribute reads by code and program counter. An entry holds while its epoch
     /// equals `attr_epoch`.
-    attr_sites: [AttrSite; 512] = [AttrSite {}; 512]
+    attr_sites: Vec<AttrSite>
     /// Method loads by code and program counter, which hold while their epoch equals
     /// `attr_epoch`.
-    method_sites: [MethodSite; 512] = [MethodSite {}; 512]
+    method_sites: Vec<MethodSite>
     /// The parts of code objects, which hold while their epoch equals `move_epoch`.
-    code_sites: [CodeSite; 64] = [CodeSite {}; 64]
+    code_sites: Vec<CodeSite>
     /// Interned static keys by address, which hold while their epoch equals `move_epoch`.
-    static_keys: [StaticKey; 64] = [StaticKey {}; 64]
+    static_keys: Vec<StaticKey>
     /// Class calls by code and program counter, which hold while their epoch equals
     /// `attr_epoch`.
-    new_sites: [NewSite; 64] = [NewSite {}; 64]
+    new_sites: Vec<NewSite>
     /// Builtin class calls by class, which hold while their epoch equals `attr_epoch`.
-    class_sites: [ClassSite; 32] = [ClassSite {}; 32]
+    class_sites: Vec<ClassSite>
     move_epoch: u64 = 1
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0
@@ -143,8 +148,6 @@ pub struct Vm {
     extra_roots: Vec<Value> = []
     /// The state of the C extensions, which a build without them does not hold. apply.sh gives it its item.
     ext: [Ext; 0] = []
-    /// Scratch for building file paths.
-    path_buf: [u8; 1024] = [0; 1024]
     /// An exception a generator's `throw` raises in the frame it enters next.
     throw_into: Value = NONE
     /// The prelude's `_gen_throw_yf` generator that delivers `throw_into` to a delegate that
@@ -194,7 +197,7 @@ pub struct Vm {
     /// Unreachable objects a collection kept alive to finalize: instances whose class defines
     /// `__del__` and generators suspended in a `try` block. The loop runs their finalizers
     /// between instructions, and each object is finalized once.
-    final_queue: [u32; 256] = [0; 256]
+    final_queue: Vec<u32>
     final_len: u32 = 0
     /// The last collection found more of them than the queue holds and kept the rest alive
     /// unqueued, so a later collection finalizes them and `gc.collect` runs another.

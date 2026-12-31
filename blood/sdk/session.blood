@@ -21,7 +21,7 @@ pub linear struct Session {
 pub fn Runtime.open_session(rt: Runtime, policy: u64, image: cell.Image, move options: Spawn) -> Session needs { Host, files.Host } fails { Error } {
     let granted = rt.granted(policy)?
     let (context, limits) = rt.prepare(granted, options, false)?
-    let raw = move rt.open_raw(policy, limits, image, .None)?
+    let raw = move rt.open_raw(policy, limits, image, [])?
     let c = rt.wrap(policy, move raw, Bridge { policy })
     let state = provide { Engine(c.rt, c.bridge) } { c.raw[0].init_session(image, context) }
     if state != .Done {

@@ -102,7 +102,8 @@ struct Bridge {
     pended: bool = false
 }
 
-pub struct Running { priv m: python.Machine, priv bridge: Bridge, priv result: Option<python.Result> }
+/// A run holds its machine in a vector, so the functions that move a run have small frames.
+pub struct Running { priv m: Vec<python.Machine>, priv bridge: Bridge, priv result: Option<python.Result> }
 
 /// Builds the machine and compiles the source, with no slice run.
 pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Running needs { files.Host } fails { Error } {
@@ -113,7 +114,7 @@ pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Ru
     let served = i.files
     let argv: Vec<Vec<u8>> = [i.argv0]
     for arg in i.argv { argv.push(arg.clone()) }
-    let made = python.Machine.new(python.Options {
+    let made = machine(python.Options {
         memory: std.num.min(i.memory, MAX_HEAP).to_u32() & 0xFFFF_FFF8
         fuel: i.fuel
         serves: python.Serves {
@@ -125,8 +126,8 @@ pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Ru
         cwd: i.cwd.clone()
         env: i.env
         c_heap: C_HEAP
-    }) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
-    made.vm.level = i.depth
+    })?
+    made[0].vm.level = i.depth
     let r = Running { m: made, bridge: Bridge { files: served, cwd: i.cwd, read: i.read, write: i.write, time: i.time }, result: .None }
     let (source, filename) = match i.script {
         .None => (i.source, i.filename),
@@ -135,8 +136,14 @@ pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Ru
             (text, path)
         },
     }
-    if !r.m.start(source, filename) { fail .OutOfMemory }
+    if !r.m[0].start(source, filename) { fail .OutOfMemory }
     r
+}
+
+/// The only function here whose frame holds a machine. It returns before the source compiles.
+@inline(never)
+priv fn machine(move options: python.Options) -> Vec<python.Machine> fails { Error } {
+    [python.Machine.new(options) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }]
 }
 
 /// The script at `path`, or none after the run ends with CPython's error for a file it cannot open:
@@ -155,7 +162,7 @@ priv fn Running.read_script(mut r: Running, program: [u8], path: [u8], mut tree:
         _ => "[Errno 2] No such file or directory",
     }
     let status: u8 = if failure == .IsDirectory { 1 } else { 2 }
-    r.m.vm.stderr = if status == 1 {
+    r.m[0].vm.stderr = if status == 1 {
         python.cat([program, ": can't find '__main__' module in '", path, "'\n"])
     } else {
         python.cat([program, ": can't open file '", path, "': ", why, "\n"])
@@ -169,7 +176,7 @@ priv fn Running.read_script(mut r: Running, program: [u8], path: [u8], mut tree:
 pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } {
     if !AVAILABLE || r.result.is_some() { return .Ended }
     loop {
-        match r.m.run(SLICE_FUEL) {
+        match r.m[0].run(SLICE_FUEL) {
             .Done(result) => {
                 r.result = .Some(result)
                 return .Ended
@@ -177,7 +184,7 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { f
             .Paused => { return .Sliced },
             .Asking => {},
         }
-        let reply = match r.m.vm.question() {
+        let reply = match r.m[0].vm.question() {
             .None => python.unreachable(),
             .Some(q) => match q.op {
                 .Tool => { return .Tool { name: q.path.clone(), input: q.data.clone() } },
@@ -187,7 +194,7 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { f
                 _ => r.bridge.serve(q, mut tree),
             },
         }
-        r.m.vm.answer(reply)
+        r.m[0].vm.answer(reply)
     }
 }
 
@@ -197,7 +204,7 @@ pub fn Running.extend(
     mut r: Running, mut tree: files.Volume, call: (mut python.Machine, (python.Ask) -> python.Reply) -> (), outside: (Stop) -> Answer,
 ) needs { files.Host } {
     let bridge = std.mem.replace(mut r.bridge, Bridge { files: false, cwd: [], read: [], write: [], time: 0 })
-    call(mut r.m) { q =>
+    call(mut r.m[0]) { q =>
         match q.op {
             .Clock => replied(outside(.Clock(CLOCKS[q.a.to_u64()]))),
             .Entropy => replied(outside(.Entropy(q.a.to_u32()))),
@@ -211,7 +218,7 @@ pub fn Running.extend(
 
 /// Answers the tool, the clock or the entropy that `advance` stopped at.
 pub fn Running.answer(mut r: Running, move answer: Answer) {
-    r.m.vm.answer(replied(move answer))
+    r.m[0].vm.answer(replied(move answer))
 }
 
 priv fn replied(move answer: Answer) -> python.Reply {
@@ -233,13 +240,12 @@ pub fn Running.is_limited(r: Running) -> bool {
 /// The execution of an ended run. A run that met a bound fails.
 pub fn Running.finish(move r: Running) -> Execution fails { Error } {
     if r.is_limited() { fail .Limit }
-    let Running { m, result, .. } = r
-    let done = python.must(result)
-    Execution { exit_code: done.status, stdout: m.vm.stdout, stderr: m.vm.stderr }
+    let done = python.must(r.result)
+    Execution { exit_code: done.status, stdout: std.mem.replace(mut r.m[0].vm.stdout, []), stderr: std.mem.replace(mut r.m[0].vm.stderr, []) }
 }
 
 /// The fuel the run has left, ended or not.
-pub fn Running.fuel_left(r: Running) -> u64 { r.m.vm.fuel }
+pub fn Running.fuel_left(r: Running) -> u64 { r.m[0].vm.fuel }
 
 /// The top-level modules that the imports of `source` name and the machine cannot import, before any
 /// slice runs. None when a lookup waits on an unloaded file of a lazy mount, since the scan cannot
@@ -254,13 +260,13 @@ pub fn Running.missing(mut r: Running, source: [u8], mut tree: files.Volume) -> 
 
 priv fn Running.importable(mut r: Running, name: [u8], mut tree: files.Volume) -> bool needs { files.Host } {
     loop {
-        if r.m.importable(name) is .Some(found) { return found }
+        if r.m[0].importable(name) is .Some(found) { return found }
         // A lookup reads files alone.
-        let reply = match r.m.vm.question() {
+        let reply = match r.m[0].vm.question() {
             .Some(q) => r.bridge.serve(q, mut tree),
             .None => python.unreachable(),
         }
-        r.m.vm.answer(reply)
+        r.m[0].vm.answer(reply)
     }
 }
 

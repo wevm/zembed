@@ -107,9 +107,9 @@ pub fn reset(mut vm: js.Vm) {
     vm.transfer = .None
     vm.entry = js.UNDEFINED
     vm.remaining = 0
-    vm.own_cache = [0; 256]
+    std.slice.fill(mut vm.own_cache.slice_mut(0, js.OWN_SLOTS), 0)
     vm.indices = js.IndexRun { owner: 0, epoch: 0, first: 0, end: 0 }
-    vm.sites = [js.EMPTY_SITE; 256]
+    std.slice.fill(mut vm.sites.slice_mut(0, js.SITE_COUNT.to_u64()), js.EMPTY_SITE)
     vm.mark_top = 0
     vm.regexp_cache = js.regexp.Cache.new()
     vm.matches = [js.NO_SPANS; 8]
