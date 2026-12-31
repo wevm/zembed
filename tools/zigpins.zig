@@ -1,8 +1,9 @@
 //! Pins a release's C libraries in a `build.zig.zon`, one lazy dependency for each archive, so a
 //! Zig build fetches the one library it links and checks it by Zig's content hash:
 //!
-//!     zig run tools/zigpins.zig -- ZIG build.zig.zon TAG DIR
+//!     zig run tools/zigpins.zig -- ZIG build.zig.zon TAG DIR [URL]
 //!
+//! URL is the folder of the published archives, by default the release's.
 //! DIR holds one `zembedcore-TAG-TARGET-IMAGE.tar.gz` for each target and image, which holds the
 //! library under the name that `bindings/zig/build.zig` links, `libzembedcore.a` or
 //! `zembedcore.lib`. The file is at the top of the archive: Zig 0.17.1's `zig fetch` caches an
@@ -16,11 +17,12 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 5) {
-        std.debug.print("usage: zigpins ZIG ZON TAG DIR\n", .{});
+    if (args.len != 5 and args.len != 6) {
+        std.debug.print("usage: zigpins ZIG ZON TAG DIR [URL]\n", .{});
         std.process.exit(2);
     }
     const zig, const zon, const tag, const dir = args[1..5].*;
+    const url = if (args.len == 6) args[5] else try arena.print("{s}/{s}", .{ releases, tag });
     const prefix = try arena.print("zembedcore-{s}-", .{tag});
     const suffix = ".tar.gz";
 
@@ -53,12 +55,12 @@ pub fn main(init: std.process.Init) !void {
         // The dependency's name holds no version, so `build.zig` finds it in every release.
         try pins.writer.print(
             \\        .@"zembedcore-{s}" = .{{
-            \\            .url = "{s}/{s}/{s}",
+            \\            .url = "{s}/{s}",
             \\            .hash = "{s}",
             \\            .lazy = true,
             \\        }},
             \\
-        , .{ name[prefix.len .. name.len - suffix.len], releases, tag, name, hash });
+        , .{ name[prefix.len .. name.len - suffix.len], url, name, hash });
     }
     try pins.writer.writeAll("    },\n");
 

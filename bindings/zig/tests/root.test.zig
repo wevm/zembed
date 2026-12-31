@@ -404,7 +404,7 @@ test "create: formats numbers, plurals, locales, collation and dates as Node doe
     // djs's parity suites. tests/intl/departures.txt lists the cases Zembed formats otherwise.
     const departures = @embedFile("intl_departures");
     // Each case compacts the Intl image's heap several times, so Verify runs every eighth case
-    // and `zig build test:zig:intl-parity` runs all of them with ZEMBED_INTL_PARITY_ALL set.
+    // and `zig build test -Dlib=node -Dintl` runs all of them with ZEMBED_INTL_PARITY_ALL set.
     const all = try std.testing.environ.containsUnempty(gpa, "ZEMBED_INTL_PARITY_ALL");
     var lines = std.mem.splitScalar(u8, @embedFile("intl_parity"), '\n');
     _ = lines.next();

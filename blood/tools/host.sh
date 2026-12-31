@@ -8,6 +8,7 @@
 #   cell TARGET IMAGE        the cell program of blood/tools/cell.sh, or `host`, `wasm` or `wasm-ts`
 #   swift [TARGET...]        the package that bindings/swift links, in blood-out/swift: the
 #                            xcframework on a Mac, and the C library with its module map on Linux.
+#                            ZEMBED_IMAGE names its image, by default esnext.
 #
 # IMAGE is esnext, web or node, and `-intl` after it adds Intl and Temporal. ZEMBED_SQLITE,
 # ZEMBED_INTERPRETERS, ZEMBED_SCRIPTS and ZEMBED_CONTRACT change the output as in the scripts it runs.
@@ -18,7 +19,7 @@
 # reads a copy of the sources, so it leaves the images of the checkout alone. A second call waits for
 # the first.
 set -eu
-usage() { sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 root=$(CDPATH='' cd "$(dirname "$0")/../.." && pwd)
 out=$root/blood-out
@@ -31,10 +32,13 @@ fi
 log() { echo "host: $*" >&2; }
 
 # Neither the Zig engine, which shares `src` with the data, nor a test is a source of these outputs.
+# Blood loads the other programs of the workspace too, so the copy holds them and KEY does not.
 cd "$root"
 git ls-files -co --exclude-standard blood include src | grep -v -e '^src/.*\.zig$' -e '_tests\.blood$' | sort -u |
   while read -r file; do [ ! -f "$file" ] || echo "$file"; done >"$out/files"
-key=$({ blood --version; zig version; cat "$out/files"; git hash-object --stdin-paths <"$out/files"; } |
+others='bench|cell_snap|conform|corpus|js_sim|py_ext|py_probe|repo|shell_probe'
+grep -vE "^blood/apps/($others)/" "$out/files" >"$out/sources"
+key=$({ blood --version; zig version; cat "$out/sources"; git hash-object --stdin-paths <"$out/sources"; } |
   git hash-object --stdin | cut -c1-16)
 store=$out/$key
 tree=$out/tree
