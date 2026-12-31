@@ -29,11 +29,15 @@ tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
-cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-cell-ts) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|CUSTOM_IMAGE\|REUSE_MODULES' ;;
+cell) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES\|TYPESCRIPT' ;;
+cell-ts) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES' ;;
 core | core-sh | core-py | lib | lib-sh | lib-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
+# Setup scripts of a custom image hash with a native that Web Crypto uses too.
+if [ $entry != capi ] && grep -q '^pub const LIB: u32 = 0$' "$root/blood/realm/image.blood"; then
+  off="$off\|CUSTOM_IMAGE"
+fi
 
 # The path stays the same between runs, so Blood's cache holds.
 tree=${ZEMBED_WASM_TREE:-${TMPDIR:-/tmp}/zembed-wasm-tree}
@@ -66,6 +70,9 @@ if [ "$entry" != capi ]; then
   # The shim is a native object, so it keeps the exports it declares.
   sed -n 's/^@export("\([a-z_]*\)").*/\1/p' "$root/blood/apps/zembed_cell_wasm/exports.blood" >"$work/exports"
   [ "$1" = cell-ts ] || sed -i.all '/^zcc_start_ts$/d' "$work/exports"
+  # A host reads the module's library and Intl from the exports that only such an image has.
+  grep -q '^pub const LIB: u32 = 0$' "$root/blood/realm/image.blood" && sed -i.all '/^zcc_bind$/d; /^zcc_lib$/d' "$work/exports"
+  grep -q '^pub const INTL: bool = true$' "$root/blood/realm/image.blood" || sed -i.all '/^zcc_intl$/d' "$work/exports"
 else
   grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | tr -d '(' | sort -u >"$work/exports"
   # A program that links the library passes function pointers, so it needs no export for JavaScript.

@@ -4,6 +4,7 @@
 // `u32`. 0 means out of memory. A host frees a returned `(len << 32) | address` with `zcc_free`.
 // `shim.c` holds the exports that only move memory.
 //
+// `build.sh` leaves out `zcc_bind` and `zcc_lib` in an esnext module, and `zcc_intl` without Intl.
 // Without `js.TYPESCRIPT`, `zcc_turn` refuses typed source and `zcc_image_build` returns 0.
 //
 // Differences from Zig: a handle is a number, not the cell's address, and a call on a closed
@@ -93,6 +94,25 @@ pub fn clock(handle: u32, on: u32) {
         with(|mut own| {
             let slot = own.cells[index_of(handle)].view_of_mut()
             slot[0].set_clock(clock)
+        })
+    } } }
+}
+
+/// The library of a Web or Node image, 1 or 2. A host checks it before it runs a supplied module.
+@export("zcc_lib")
+pub fn lib() -> u32 { realm.LIB }
+
+/// Exported by an image with Intl and Temporal.
+@export("zcc_intl")
+pub fn intl() -> u32 { 1 }
+
+/// Sends the synchronous calls of a Web or Node cell's next run to `zembed.sync`.
+@export("zcc_bind")
+pub fn bind(handle: u32) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            slot[0].set_host(.Some(handle.to_u64()))
         })
     } } }
 }

@@ -7,6 +7,7 @@
 #define EXPORT(name) __attribute__((export_name(name)))
 
 IMPORT("zembed", "journal") double journal(uint32_t cell, uint32_t kind);
+IMPORT("zembed", "sync") uint32_t host_sync(uint32_t cell, const uint8_t *request, uint32_t len, uint8_t *out, uint32_t capacity);
 IMPORT("wasi_snapshot_preview1", "random_get") uint32_t random_get(uint8_t *bytes, size_t len);
 IMPORT("wasi_snapshot_preview1", "clock_time_get") uint32_t clock_time_get(uint32_t clock, uint64_t precision, uint64_t *out);
 
@@ -21,6 +22,10 @@ uint64_t zembed_wasm_root(void) { return root; }
 void zembed_wasm_set_root(uint64_t raw) { root = raw; }
 
 double zembed_wasm_journal(uint32_t cell, uint32_t kind) { return journal(cell, kind); }
+
+uint32_t zembed_wasm_sync(uint32_t cell, const uint8_t *request, size_t len, uint8_t *out, size_t capacity) {
+  return host_sync(cell, request, (uint32_t)len, out, (uint32_t)capacity);
+}
 
 uint64_t zembed_wasm_clock(uint32_t clock) {
   uint64_t ns = 0;

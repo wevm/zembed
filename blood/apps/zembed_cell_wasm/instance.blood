@@ -10,6 +10,7 @@ extern service Shim {
     fn random() -> u64 = "zembed_wasm_random"
     fn address(bytes: [u8]) -> u32 = "zembed_wasm_address"
     fn give(bytes: [u8]) -> u64 = "zembed_wasm_give"
+    fn sync(handle: u32, request: [u8], mut out: [u8]) -> u32 = "zembed_wasm_sync"
 }
 
 const CLOCK_WALL: u32 = 0
@@ -24,8 +25,14 @@ const KIND_DETERMINISTIC: u32 = 3
 /// Set in a journal's context when a deterministic cell reads its clock from it.
 const DETERMINISTIC: u64 = 1 << 32
 
+/// The most bytes of a synchronous call's reply, and of one that carries a single value.
+const MAX_REPLY: u64 = 1_048_576
+const SCALAR_REPLY: u64 = 128
+/// Set in a synchronous reply's length when the call waits on the host.
+const BLOCKED: u32 = 1 << 31
+
 /// The clocks, entropy and journal the module imports. A journal's context is its cell's handle.
-layer Imports: cell.Host needs { pages.Sys, Shim } {
+layer Imports: cell.Host needs { pages.Sys, realm.Linked, Shim } {
     fn wall_ms() -> f64 { (Shim.clock(CLOCK_WALL) / 1_000_000).to_f64() }
     fn monotonic_ms() -> f64 {
         let ns = Shim.clock(CLOCK_MONOTONIC)
@@ -47,6 +54,19 @@ layer Imports: cell.Host needs { pages.Sys, Shim } {
         }
         Shim.journal((context & 0xFFFF_FFFF).to_u32(), kind)
     }
+    /// Calls `zembed.sync`, which only a Web or Node module imports.
+    fn sync(context: u64, request: [u8]) -> cell.Reply {
+        if realm.LIB == 0 { return cell.Reply {} }
+        let scalar = request.ends_with(b",null]") && !request.starts_with(b"[\"info\"")
+        let text = Vec.filled(if scalar { SCALAR_REPLY } else { MAX_REPLY }, 0u8)
+        let raw = Shim.sync(context.to_u32(), request, mut text)
+        let len = (raw & ~BLOCKED).to_u64()
+        if len == 0 || len > text.len() { return cell.Reply {} }
+        text.truncate(len)
+        cell.Reply { text, blocked: raw & BLOCKED != 0 }
+    }
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
+    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { realm.format([], locales != cell.ENGLISH, request, MAX_REPLY) }
     fn grows() -> bool { true }
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
         if pages.Sys.map(mut heap, realm) == 1 { .Mapped } else { .Copy }
@@ -82,6 +102,10 @@ fn image_of(linked: [u8], custom: [u8]) -> cell.Image from { linked, custom } {
         linked,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
+        lib: realm.LIB,
+        intl: realm.INTL,
+        scripts: realm.HAS_SCRIPTS,
+        formatter: realm.INTL,
         id: if set { 1 } else { 0 },
     }
 }
