@@ -2,10 +2,11 @@
 // the head, and the receipts of network calls.
 namespace sdk
 
-const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs","mounts":["/repo"],"readOnly":[0]},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
+const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"sh"},{"type":"py"},{"type":"fs","mounts":["/repo"],"readOnly":[0]},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
 
-/// Which store call a test loses, and how many calls remain before it.
-struct Fault { store: Memory = Memory {}, left: u32 = 4294967295, bug: u32 = 0 }
+/// Which store call a test loses, how many calls remain before it, and how many heads the store still
+/// takes. `synced` is what a store that acknowledged too early had kept by then.
+struct Fault { store: Memory = Memory {}, left: u32 = 4294967295, heads: u32 = 4294967295, bug: u32 = 0, synced: Option<Memory> = .None }
 
 fn Fault.next(mut f: Fault) -> bool {
     if f.left == 0 { return true }
@@ -13,7 +14,14 @@ fn Fault.next(mut f: Fault) -> bool {
     false
 }
 
-/// The fixed host over one store. `bug` 1 commits heads without their blocks.
+/// The store's process ends with the owner's, and takes every head again.
+fn Fault.restart(mut f: Fault) {
+    f.heads = std.u32.MAX
+    if std.mem.replace(mut f.synced, .None) is .Some(kept) { f.store = kept }
+}
+
+/// The fixed host over one store. `bug` 1 commits heads without their blocks. `bug` 2 acknowledges the heads
+/// that the store refuses, and loses them at its restart.
 layer Storing(kept: view Shared<Mutex<Fault>>): Host {
     fn now() -> i64 { 1700000000000000000 }
     fn awake() -> i64 { 5000000 }
@@ -46,6 +54,9 @@ layer Storing(kept: view Shared<Mutex<Fault>>): Host {
     fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } {
         kept.with_mutex { mut f => {
             if f.next() { fail .Storage }
+            if f.heads == 0 && f.bug != 2 { fail .Storage }
+            if f.heads == 0 && f.synced.is_none() { f.synced = .Some(f.store.clone()) }
+            f.heads = f.heads.saturating_sub(1)
             f.store.exchange(id, expected, image, tree, if f.bug == 1 { image.batch.len() } else { from })?
         } }
     }
@@ -53,6 +64,14 @@ layer Storing(kept: view Shared<Mutex<Fault>>): Host {
 
 /// Opens the runtime `id`, or claims it, and returns the error's name when it refuses.
 priv fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
+    let remotes = Shared.new_mutex(Remotes {})
+    let made = try stored_among(remotes, claim, extra)
+    remotes.release_mutex()
+    move made?
+}
+
+/// The same runtime, whose mounts answer through `remotes`.
+priv fn stored_among(remotes: Shared<Mutex<Remotes>>, claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
     let text: Vec<u8> = []
     text.push_bytes(STORE_TOOLS)
     if claim { text.push_bytes(",\"restore\":true") }
@@ -61,13 +80,7 @@ priv fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.H
     let named: Vec<Slot> = []
     let options = parse_create(text, true, 0, mut named)?
     options.store = true
-    let remotes = Shared.new_mutex(Remotes {})
-    let made = try sdk.create(move options, remotes)
-    remotes.release_mutex()
-    match move made {
-        .Ok(rt) => move rt,
-        .Err(e) => { fail e },
-    }
+    move sdk.create(move options, remotes)?
 }
 
 priv fn push_error(e: Error, mut log: Vec<u8>) { log.push_bytes("$e") }
@@ -272,5 +285,236 @@ test "a saved reply answers a rerun and a lost one stays uncertain" {
         let short = log.replace(r#","logs":[],"stored":{}}"#, "").replace(r#"{"status":"ok","output":[{"type":"text","text":"#, "")
         let id = "7daa6c1b05a0903b81a6c19a0722191c51dd183c7dd4eb90fc238bd723d9ebe3"
         std.test.assert_eq_str("log", short, "sent \"hi\"}]\n\"hi\"}]\nsent \n\"Error: OwnershipLost\"}]\n[{\"id\":\"$id\",\"run\":\"lost\",\"sequence\":0,\"hop\":0,\"url\":\"https://ok.dev/a\",\"generation\":1}]\n\"Error: Uncertain\"}]\n")
+    }
+}
+
+// The schedules of `zig build sim-durability` whose store refuses a head, which no host of the C library can
+// open: `stored`, `sh_wait` and `py_wait`, each killed during its commit or after it. The other shell and
+// Python schedules run in blood/tools/pyprobe/sims.py.
+
+/// What leaves the owner once its commit returns: the status of an applied reply, or a script's wait.
+@derive(Copy, Eq)
+enum Leaving { Apply, ShWait, PyWait }
+
+const LEAVINGS: [Leaving; 3] = [.Apply, .ShWait, .PyWait]
+
+/// The two files of one commit.
+fn Leaving.files(l: Leaving) -> (str, str) {
+    match l {
+        .Apply => ("/repo/r1", "/repo/d/n"),
+        .ShWait | .PyWait => ("/work/a", "/work/b"),
+    }
+}
+
+/// A read-only mount that holds `main` and `d/keep` at the revision `A`.
+layer Pinned: Backends {
+    fn call(op: u32, path: [u8], _arg: [u8], mut reply: Vec<u8>) -> u32 {
+        let size: u32 = if path == b"/main" || path == b"/d/keep" { 1 } else { 0 }
+        let folder = path == b"/" || path == b"/d"
+        match op {
+            0 if size == 1 => reply.push_bytes(if path == b"/main" { "A" } else { "K" }),
+            2 if folder => reply.push_bytes(if path == b"/d" { "\0keep\0" } else { "\0main\0\x01d\0" }),
+            3 if size == 1 || folder => {
+                reply.push(if folder { 1 } else { 0 })
+                push_le32(mut reply, size)
+                push_le32(mut reply, 0)
+            },
+            7 => reply.push('A'),
+            _ => { return 1 },
+        }
+        0
+    }
+}
+
+priv fn file_text(rt: Runtime, action: str, input: str) -> str needs { Host, files.Host } fails { Error } {
+    let out: Vec<u8> = []
+    rt.file_action(rt.root(), false, action, input, "", mut out)?
+    std.text.from_utf8_lossy(out)
+}
+
+/// A Hand's edits to the mount: two new files, one in a folder it removed and made again.
+priv fn hand_changes() -> str needs { Host, Backends } fails { Error } {
+    let remotes = Shared.new_mutex(Remotes {})
+    let done = provide { Served(remotes) } { try hand_edits(remotes) }
+    remotes.release_mutex()
+    done?
+}
+
+priv fn hand_edits(remotes: Shared<Mutex<Remotes>>) -> str needs { Host, files.Host } fails { Error } {
+    let named: Vec<Slot> = []
+    let options = parse_create(r#"{"lite":true,"tools":[{"type":"fs","mounts":["/repo"],"readOnly":[0]}]}"#, true, 0, mut named)?
+    let rt = move sdk.create(move options, remotes)?
+    let done = try edited(rt)
+    rt.release()
+    done?
+}
+
+priv fn edited(rt: Runtime) -> str needs { Host, files.Host } fails { Error } {
+    let _ = file_text(rt, "writeFile", r#"{"path":"/repo/r1","data":"1"}"#)?
+    let _ = file_text(rt, "rm", r#"{"path":"/repo/d","recursive":true}"#)?
+    let _ = file_text(rt, "mkdir", r#"{"path":"/repo/d"}"#)?
+    let _ = file_text(rt, "writeFile", r#"{"path":"/repo/d/n","data":"n"}"#)?
+    file_text(rt, "changes", r#"{"path":"/repo"}"#)?
+}
+
+/// Runs the owner up to what leaves it. Returns false when the store refused.
+priv fn left(image: cell.Image, rt: Runtime, leaving: Leaving, reply: str) -> bool needs { Host, files.Host } fails { Error } {
+    if leaving == .Apply {
+        let base = file_text(rt, "changes", r#"{"path":"/repo"}"#)?
+        return match try file_text(rt, "apply", "{\"path\":\"/repo\",\"changes\":$reply,\"base\":$base}") {
+            .Ok(text) => text.starts_with("{\"status\":\"committed\""),
+            .Err(.Storage) => false,
+            .Err(e) => { fail e },
+        }
+    }
+    let language: Interpreter = if leaving == .ShWait { .Sh } else { .Py }
+    let source: str = if language == .Sh {
+        "printf A > /work/a; printf B > /work/b; hand build"
+    } else {
+        "open('/work/a', 'w').write('A')\nopen('/work/b', 'w').write('B')\ntools.hand('build')"
+    }
+    // The first pass runs at the spawn, so its commit can refuse there or at the first step.
+    match move try rt.spawn_script(rt.root(), language, ScriptRequest { source: std.bytes.of_str(source) }, Spawn { id: .Some(b"turn-1".to_vec()) }, image) {
+        .Ok(made) => {
+            let m = manual_machine(move made)
+            let stepped = try settle_all(image, mut m)
+            let waits = !m.pending_calls().is_empty()
+            m.release()
+            match stepped {
+                .Ok(_) => waits,
+                .Err(.Storage) => false,
+                .Err(e) => { fail e },
+            }
+        },
+        .Err(.Storage) => false,
+        .Err(e) => { fail e },
+    }
+}
+
+priv fn holds_file(rt: Runtime, path: str) -> bool needs { Host, files.Host } fails { Error } {
+    match try file_text(rt, "readFile", "{\"path\":\"$path\",\"encoding\":\"utf8\"}") {
+        .Ok(_) => true,
+        .Err(.NotFound) => false,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Kills an owner whose store takes `room` more heads, and returns the law of 009-durability that the next
+/// owner finds broken, or nothing.
+priv fn killed(image: cell.Image, remotes: Shared<Mutex<Remotes>>, kept: Shared<Mutex<Fault>>, leaving: Leaving, room: u32) -> str needs { Host, files.Host, Backends } fails { Error } {
+    let reply = hand_changes()?
+    let rt = move stored_among(remotes, false, "")?
+    kept.with_mutex { mut f => { f.heads = room } }
+    let told = try left(image, rt, leaving, reply)
+    rt.release()
+    kept.with_mutex { mut f => { f.restart() } }
+    let exposed = told?
+    let next = move stored_among(remotes, true, "")?
+    let first = try holds_file(next, leaving.files().0)
+    let second = try holds_file(next, leaving.files().1)
+    next.release()
+    let kept_first = first?
+    if kept_first != second? { return "D3: half of the commit" }
+    if exposed && !kept_first { return "D2: an early acknowledgement" }
+    if !exposed && kept_first { return "D2: an unreported commit" }
+    if exposed != (room > 0) { return "a refused head was taken" }
+    ""
+}
+
+priv fn killed_with(bug: u32, leaving: Leaving, room: u32) -> str needs { realm.Linked } {
+    let kept = Shared.new_mutex(Fault { bug })
+    let remotes = Shared.new_mutex(Remotes {})
+    let done = provide { Storing(kept), Pinned } { provide { Served(remotes) } { lent { image => try killed(image, remotes, kept, leaving, room) } } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    match done {
+        .Ok(broken) => broken,
+        .Err(e) => "$e",
+    }
+}
+
+/// One owner of a drawn schedule: the language of its scripts, how many it runs, and the heads that the store
+/// takes from them.
+@derive(Copy)
+struct Turn { python: bool, scripts: u32, room: u32 }
+
+/// Runs a script that appends `ab` to the log in two writes. Returns false when the store refused it.
+priv fn logged(image: cell.Image, rt: Runtime, python: bool) -> bool needs { Host, files.Host } fails { Error } {
+    let language: Interpreter = if python { .Py } else { .Sh }
+    let source: str = if python {
+        "open('/work/log', 'a').write('a')\nopen('/work/log', 'a').write('b')"
+    } else {
+        "printf a >> /work/log; printf b >> /work/log"
+    }
+    let s = move rt.begin_script(rt.root(), image, language, ScriptRequest { source: std.bytes.of_str(source) })?
+    let out: Vec<u8> = []
+    let done: Result<bool, Error> = .Ok(false)
+    while done == .Ok(false) { done = try s.step(mut out) }
+    s.release()
+    match done {
+        .Ok(_) => true,
+        .Err(.Storage) => false,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Runs each owner until the store refuses it or its scripts end, and kills it. Returns the scripts whose
+/// result left an owner, and the log that the last owner reads.
+priv fn owners(image: cell.Image, kept: Shared<Mutex<Fault>>, turns: Vec<Turn>) -> (u64, str) needs { Host, files.Host } fails { Error } {
+    let told: u64 = 0
+    let first = move stored_runtime(false, "")?
+    first.release()
+    for turn in turns {
+        let rt = move stored_runtime(true, "")?
+        kept.with_mutex { mut f => { f.heads = turn.room } }
+        let done: Result<bool, Error> = .Ok(true)
+        for _ in 0..turn.scripts {
+            done = try logged(image, rt, turn.python)
+            if done != .Ok(true) { break }
+            told += 1
+        }
+        rt.release()
+        kept.with_mutex { mut f => { f.restart() } }
+        let _ = done?
+    }
+    let last = move stored_runtime(true, "")?
+    let log = try file_text(last, "readFile", r#"{"path":"/work/log","encoding":"utf8"}"#)
+    last.release()
+    match log {
+        .Ok(text) => (told, text.clone()),
+        .Err(.NotFound) => (told, "\"\"".clone()),
+        .Err(e) => { fail e },
+    }
+}
+
+/// Whether the log holds each script whose result left its owner, whole and once, and no other.
+priv fn keeps_told(mut t: std.Tape, bug: u32) -> bool needs { realm.Linked } {
+    let turns: Vec<Turn> = []
+    for _ in 0..1 + t.pick(3) { turns.push(Turn { python: t.pick(2) == 1, scripts: 1 + t.pick(3).to_u32(), room: t.pick(4).to_u32() }) }
+    let kept = Shared.new_mutex(Fault { bug })
+    let remotes = Shared.new_mutex(Remotes {})
+    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try owners(image, kept, turns) } } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    match done {
+        .Ok((told, log)) => log == "\"${"ab".repeat(told)}\"",
+        .Err(_) => false,
+    }
+}
+
+test "owners whose store refuses drawn heads keep each script that ended" (seed: u64) {
+    provide { realm.Linked } {
+        verify.property(seed: seed, trials: 30, shrink_replays: 0) { mut t => keeps_told(mut t, 0) }
+        verify.breaks("an early acknowledgement", verify.check(name: "refusals", seed: 1, trials: 30, shrink_replays: 0) { mut t => keeps_told(mut t, 2) }, .{}).assert_caught()
+    }
+}
+
+test "a store that refuses a head leaves the whole commit or nothing" {
+    provide { realm.Linked } {
+        for leaving in LEAVINGS {
+            for room in 0u32..3 { std.test.assert_eq_str("room $room", killed_with(0, leaving, room), "") }
+            // An owner that acknowledges the refused head loses files that the Brain counts on.
+            std.test.assert_eq_str("early", killed_with(2, leaving, 0), "D2: an early acknowledgement")
+        }
     }
 }
