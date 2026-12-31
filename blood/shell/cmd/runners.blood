@@ -20,7 +20,7 @@ priv fn start(mut sh: shell.Shell, move s: Vec<u8>, command: [Vec<u8>], bare: bo
 /// `nohup` runs its command as it is, since no descriptor is a terminal.
 pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let k: u64 = if argv.len() > 1 && argv[1][..] == b"--" { 2 } else { 1 }
-    if k >= argv.len() { return .Some(sh.try_help("nohup", ["missing operand"], 125)) }
+    if k >= argv.len() { return .Some(sh.try_help_apart("nohup", ["missing operand"], 125)) }
     start(mut sh, b"( ".to_vec(), argv[k..], false)?
     .None
 }
@@ -36,7 +36,7 @@ pub fn nice(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Ho
         if arg == b"-n" || stdbuf && arg.len() == 2 { k += 1 }
     }
     if k >= argv.len() {
-        if stdbuf { return .Some(sh.try_help("stdbuf", ["missing operand"], 125)) }
+        if stdbuf { return .Some(sh.try_help_apart("stdbuf", ["missing operand"], 125)) }
         sh.write(1, "0\n")?
         return .Some(0)
     }
@@ -58,7 +58,7 @@ struct EnvPlan {
 pub fn env(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(e) = env_args(mut sh, argv) else { return .Some(125) }
     if e.command.is_empty() {
-        if e.dir is .Some(_) { return .Some(sh.try_help("env", ["must specify command with --chdir (-C)"], 125)) }
+        if e.dir is .Some(_) { return .Some(sh.try_help_apart("env", ["must specify command with --chdir (-C)"], 125)) }
         print_env(mut sh, tree, e)?
         return .Some(0)
     }
@@ -147,13 +147,13 @@ priv fn env_args(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<EnvPlan> needs 
         if w.len() < 2 || w[0] != '-' { k -= 1; break }
         let letter = if w[1] == '-' { long_letter(w) } else { w[1] }
         if !shell.has_byte("uCS", letter) {
-            let _ = sh.try_help("env", ["invalid option -- '", w[1..], "'"], 125)
+            let _ = sh.try_help_apart("env", ["invalid option -- '", w[1..], "'"], 125)
             return .None
         }
         let value: Vec<u8> = []
         if attached(w) is .Some(v) { value = v.to_vec() } else {
             if k >= words.len() {
-                let _ = sh.try_help("env", ["option requires an argument -- '", [letter][..], "'"], 125)
+                let _ = sh.try_help_apart("env", ["option requires an argument -- '", [letter][..], "'"], 125)
                 return .None
             }
             value = words[k].clone()

@@ -8,7 +8,7 @@ fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command
         .Group(body) => sh.push_list(body)?
         .Subshell(body) => {
             let loops = sh.loops
-            let saved = sh.enter_subshell()
+            let saved = sh.enter_subshell()?
             sh.subshells.push(Subshell { saved, loops: .Some(loops) })
             sh.push(.Subshell, sh.subshells.len() - 1)?
             sh.loops = 0

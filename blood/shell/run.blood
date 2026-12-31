@@ -13,6 +13,7 @@ pub fn Shell.push(mut sh: Shell, kind: FrameKind, at: u64) needs { Host } fails 
         sh.report(["maximum nesting level exceeded (4096)"])
         fail .Limit
     }
+    if (try sh.grow_state(FRAME)) is .Err(e) { sh.drop_entry(kind); fail e }
     sh.frames.push(Frame { kind, at: at.to_u32(), tree: sh.tree, cond: sh.cond })
 }
 
@@ -147,7 +148,8 @@ priv fn Shell.end_timeout(mut sh: Shell) {
 }
 
 /// Runs `sh` in a copy of its env and returns the one to go back to.
-pub fn Shell.enter_subshell(mut sh: Shell) -> Env {
+pub fn Shell.enter_subshell(mut sh: Shell) -> Env fails { Error } {
+    sh.grow_state(sh.env.size())?
     let copy = sh.subshell_env()
     sh.subshell += 1
     std.mem.replace(mut sh.env, copy)
@@ -225,6 +227,7 @@ pub fn Shell.run(mut sh: Shell) needs { Host } fails { Error } {
             continue
         }
         if sh.chld_trap()? { continue }
+        sh.step_words = 0
         sh.step()?
         sh.preempt()
     }

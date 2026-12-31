@@ -50,6 +50,8 @@ pub fn Process.new(move c: Config) -> Process needs { Host } {
     sh.k.procs.push(Shell.new())
     sh.memory = c.memory
     sh.k.memory = c.memory
+    sh.k.state.limit = c.memory / 2
+    sh.words.limit = c.memory / 2
     sh.stdout = sh.new_out(Out {})
     sh.stderr = sh.new_out(Out {})
     sh.stdin = sh.new_in(In { data: c.stdin })
@@ -103,6 +105,8 @@ pub fn Process.advance(mut p: Process, steps: Option<u64>) -> bool needs { Host 
     p.ended = match try p.sh.schedule() {
         .Ok(ended) => ended
         .Err(e) => {
+            // The run ends here, and its message counts for nothing.
+            p.sh.k.state = Meter {}
             p.sh.report([if e is .Limit { "resource limit reached" } else if e is .OutOfMemory { "out of memory" } else { "internal error" }])
             while !p.sh.frames.is_empty() { p.sh.pop() }
             p.sh.status = 2

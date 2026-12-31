@@ -458,7 +458,7 @@ pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
         return .Some(2)
     }
     let fmt = argv[i][..]
-    let p = Printf { args: argv[i + 1..].to_vec(), flush: target is .None, limit: sh.memory / 4 }
+    let p = Printf { args: argv[i + 1..].to_vec(), flush: target is .None, limit: sh.words_left() }
     for _ in 0u64..1 << 20 {
         if !p.fits(fmt.len()) { break }
         let before = p.next
@@ -473,6 +473,7 @@ pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
         if p.stop || p.next == p.args.len() || p.next == before { break }
     }
     if p.full { fail .OutOfMemory }
+    sh.grow_words(p.o.len())?
     let .Some(name) = target else {
         sh.write(1, p.o)?
         return .Some(p.status)

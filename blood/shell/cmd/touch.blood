@@ -125,7 +125,7 @@ pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
                 't' | 'd' | 'r' => {
                     let value = arg[k + 1..].to_vec()
                     if value.is_empty() {
-                        if i >= argv.len() { return sh.try_help("touch", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
+                        if i >= argv.len() { return sh.try_help_apart("touch", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
                         value = argv[i].clone()
                         i += 1
                     }
@@ -133,12 +133,12 @@ pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
                     if o.time is .None { return 1 }
                     break
                 }
-                _ => return sh.try_help("touch", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("touch", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }
     if o.access == o.modify { o.access = true; o.modify = true }
-    if names.is_empty() { return sh.try_help("touch", ["missing file operand"], 1) }
+    if names.is_empty() { return sh.try_help_apart("touch", ["missing file operand"], 1) }
     let status: u8 = 0
     for name in names { status |= touch_one(mut sh, o, name)? }
     status

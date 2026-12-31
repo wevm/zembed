@@ -160,7 +160,7 @@ fn is_static(raw: [u8]) -> bool {
         }
     }
     if !brace { return true }
-    match try shell.braces(raw) { .Ok(list) => list.len() == 1, .Err(_) => false }
+    match try shell.braces(raw, shell.MAX_WORDS) { .Ok(list) => list.len() == 1, .Err(_) => false }
 }
 
 /// Whether a redirection opens a file to write or to read, or `None` for no file.

@@ -24,11 +24,11 @@ pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host }
                 'v' => { verbose = true }
                 'q' | 's' => { verbose = false }
                 'z' => { nul = true }
-                _ => return sh.try_help("readlink", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("readlink", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }
-    if names.is_empty() { return sh.try_help("readlink", ["missing operand"], 1) }
+    if names.is_empty() { return sh.try_help_apart("readlink", ["missing operand"], 1) }
     let end: [u8] = if nul { "\0" } else if newline || names.len() > 1 { "\n" } else { "" }
     let status: u8 = 0
     for name in names {
@@ -71,7 +71,7 @@ pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host }
                 'q' => { quiet = true }
                 'z' => { end = b"\0" }
                 'L' | 'P' => {}
-                _ => return sh.try_help("realpath", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("realpath", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }
@@ -163,12 +163,12 @@ pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails
                 'L' | 'P' | 'i' | 'b' => {}
                 't' => {
                     if k + 1 < arg.len() { o.dir = .Some(arg[k + 1..].to_vec()); break }
-                    if i >= argv.len() { return sh.try_help("ln", ["option requires an argument -- 't'"], 1) }
+                    if i >= argv.len() { return sh.try_help_apart("ln", ["option requires an argument -- 't'"], 1) }
                     o.dir = .Some(argv[i].clone())
                     i += 1
                     break
                 }
-                _ => return sh.try_help("ln", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("ln", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }
@@ -178,7 +178,7 @@ pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails
 priv fn last_part(path: [u8]) -> [u8] from { path } { shell.base_name(shell.trim_right(path, "/")) }
 
 priv fn link_all(mut sh: shell.Shell, o: LnOptions, words: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
-    if words.is_empty() { return sh.try_help("ln", ["missing file operand"], 1) }
+    if words.is_empty() { return sh.try_help_apart("ln", ["missing file operand"], 1) }
     let status: u8 = 0
     if o.dir is .Some(d) {
         for t in words { status |= link_one(mut sh, o, t, shell.concat([d[..], "/", last_part(t)]))? }

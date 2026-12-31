@@ -1,14 +1,16 @@
-// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host|inspect] [ROUNDS]`. A case is
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host|inspect] [ROUNDS]`,
+// or for `shell-probe run FILE mem|least BYTES`. A case is
 // NUL-separated: the argument count, the arguments, the input, the file count, and then a path
 // and its contents for each file.
 namespace shell_probe
 
 const FUEL: u64 = 2_000_000_000
+const MEMORY: u64 = 256 << 20
 
 /// What to do with each case: run it, run it without printing, answer the commands it leaves to its
-/// host, or inspect its script.
+/// host, inspect its script, or find the least memory in which it runs as in twice `MEMORY`.
 @derive(Copy, Eq)
-enum How { Run, Quiet, Host, Inspect }
+enum How { Run, Quiet, Host, Inspect, Least }
 
 struct Fields { all: [u8], at: u64 }
 
@@ -167,7 +169,7 @@ fn inspect_case(mut w: Vec<u8>, argv: Vec<Vec<u8>>, mut v: files.Volume, n: u64)
     let source = if argv.len() > 1 && argv[0][..] == b"-c" { argv[1].clone() } else { argv[0].clone() }
     let i = shell.Invocation {
         argv: argv.clone(), env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")], files: true
-        cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), fuel: FUEL, memory: 256 << 20
+        cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), fuel: FUEL, memory: MEMORY
     }
     let kind = n % 6
     let o = shell.InspectOptions { python: kind == 1 || kind == 2 }
@@ -189,43 +191,91 @@ fn inspect_case(mut w: Vec<u8>, argv: Vec<Vec<u8>>, mut v: files.Volume, n: u64)
     w.push('\n')
 }
 
-fn run_case(mut f: Fields, args: u64, n: u64, how: How, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
-    let argv: Vec<Vec<u8>> = []
-    for _ in 0..args { argv.push(f.next().to_vec()) }
-    let stdin = f.next().to_vec()
+struct Placed { path: Vec<u8>, data: Vec<u8> }
+
+struct Case { argv: Vec<Vec<u8>>, stdin: Vec<u8>, placed: Vec<Placed> }
+
+fn volume(c: Case) -> files.Volume needs { shell.Host } fails { files.Error } {
     let v = files.Volume.new()
     v.now = 1_767_225_600_000_000_000
     let access = files.Access { read: b"/work", write: b"/work" }
     let dirs: [[u8]; 3] = [b"/work/tmp", b"/work/case", b"/work/home"]
     for d in dirs { let _ = v.apply(access, files.Request { op: .Mkdir, path: d, whole: true })? }
-    for _ in 0..f.count() {
-        let path = f.next().to_vec()
-        let data = f.next()
-        seed(mut v, path, data)?
-    }
-    if how is .Inspect {
-        w.push_str("== ")
-        w.push_u64(n)
-        w.push('\n')
-        inspect_case(mut w, argv, mut v, n)
-        put_files(mut w, mut v, "/work/case")
-        return
-    }
+    for p in c.placed { seed(mut v, p.path, p.data)? }
+    v
+}
+
+fn execute(c: Case, move v: files.Volume, memory: u64, host: bool, steps: Option<u64>) -> shell.Outcome needs { shell.Host } {
     let p = shell.Process.new(shell.Config {
-        argv, name: b"bash".to_vec(), stdin
+        argv: c.argv.clone(), name: b"bash".to_vec(), stdin: c.stdin.clone()
         env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
         volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
-        fuel: FUEL, memory: 256 << 20, host: how is .Host
+        fuel: FUEL, memory, host
     })
     while !p.advance(steps) {
         let reply: Option<shell.HostReply> = match p.asks() { .Some(call) => .Some(answer(call)), .None => .None }
         if reply is .Some(r) { p.answer(r) }
     }
-    let r = p.result()
+    p.result()
+}
+
+/// The status, bound flag, output length and first errors of a run in `memory` bytes.
+fn outcome(c: Case, memory: u64) -> Vec<u8> needs { shell.Host } fails { files.Error } {
+    let r = execute(c, volume(c)?, memory, false, .None)
+    let w: Vec<u8> = []
+    w.push_str("status ")
+    w.push_u64(r.status.to_u64())
+    w.push_str(" limited ")
+    put_flag(mut w, r.limited)
+    w.push_str(" out ")
+    w.push_u64(r.stdout.len())
+    w.push(' ')
+    w.push_u64(shell.wyhash.hash(r.stdout, 0))
+    w.push_str(" err ")
+    w.push_bytes(r.stderr[..std.num.min(r.stderr.len(), 300)])
+    w.push('\n')
+    w
+}
+
+fn least(c: Case, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
+    let want = outcome(c, 2 * MEMORY)?
+    let lo: u64 = 1 << 10
+    let hi = 2 * MEMORY
+    while hi - lo > std.num.max(hi / 256, 64) {
+        let mid = lo + (hi - lo) / 2
+        if outcome(c, mid)?[..] == want[..] { hi = mid } else { lo = mid }
+    }
+    w.push_str("least ")
+    w.push_u64(hi)
+    w.push('\n')
+    w.push_bytes(want[..std.num.min(want.len(), 300)])
+    w.push_str("\n--\n")
+    w.push_bytes(outcome(c, lo)?)
+}
+
+fn run_case(mut f: Fields, args: u64, n: u64, how: How, memory: u64, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
+    let c = Case { argv: [], stdin: [], placed: [] }
+    for _ in 0..args { c.argv.push(f.next().to_vec()) }
+    c.stdin = f.next().to_vec()
+    for _ in 0..f.count() {
+        let path = f.next().to_vec()
+        c.placed.push(Placed { path, data: f.next().to_vec() })
+    }
+    if !(how is .Quiet) {
+        w.push_str("== ")
+        w.push_u64(n)
+        w.push('\n')
+    }
+    if how is .Least { return least(c, mut w)? }
+    if how is .Inspect {
+        let v = volume(c)?
+        inspect_case(mut w, c.argv, mut v, n)
+        put_files(mut w, mut v, "/work/case")
+        return
+    }
+    let r = execute(c, volume(c)?, memory, how is .Host, steps)
     if how is .Quiet { return }
-    w.push_str("== ")
-    w.push_u64(n)
-    w.push_str("\nstatus ")
+    w.push_str("status ")
     w.push_u64(r.status.to_u64())
     w.push_str(" signal ")
     w.push_u64(r.signal.to_u64())
@@ -243,7 +293,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, how: How, steps: Option<u64>, mut 
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], how: How, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
+fn run_cases(all: [u8], how: How, memory: u64, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }
@@ -251,7 +301,7 @@ fn run_cases(all: [u8], how: How, steps: Option<u64>, rounds: u64, mut w: Vec<u8
         while f.at < all.len() {
             n += 1
             let args = f.count()
-            run_case(mut f, args, n, how, steps, mut w)?
+            run_case(mut f, args, n, how, memory, steps, mut w)?
         }
     }
     if how is .Quiet { w.push_u64(n); w.push_str(" cases\n") }

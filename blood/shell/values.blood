@@ -491,6 +491,7 @@ pub fn Shell.set_var(mut sh: Shell, name: [u8], move value: Vec<u8>, move o: Set
         let changes = attrs.upper || attrs.lower || attrs.capitalize || special
         if key is .None && !changes && !attrs.unset && (!sh.env.options.allexport || attrs.exported) && !computed(n) {
             if found is .Some(i) && sh.env.vars.at(i).kind is .Scalar {
+                sh.grow_state(text.len())?
                 sh.env.vars.map.entries[i].value.text.push_bytes(text)
                 return
             }
@@ -500,14 +501,15 @@ pub fn Shell.set_var(mut sh: Shell, name: [u8], move value: Vec<u8>, move o: Set
         text = old
     }
     change_case(attrs, mut text)
+    sh.grow_state(text.len())?
     let i = sh.env.vars.ensure(n)
     if sh.env.options.allexport && key is .None { sh.env.vars.map.entries[i].value.attrs.exported = true }
     if !o.getopts && n == b"OPTIND" { sh.env.getopt.reset(text) }
     if key is .Some(k) { return sh.set_element(n, k, text)? }
     let kind = sh.env.vars.at(i).kind
     match kind {
-        .Indexed => sh.env.vars.map.entries[i].value.set_index(0, text)
-        .Assoc => sh.env.vars.map.entries[i].value.set_key("0", text)
+        .Indexed => sh.put_element(i, 0, text)?
+        .Assoc => sh.put_pair(i, "0", text)?
         .Scalar => {
             sh.env.vars.map.entries[i].value.text = text
             sh.env.vars.map.entries[i].value.attrs.unset = false
@@ -540,7 +542,7 @@ priv fn Getopt.reset(mut g: Getopt, value: [u8]) {
 priv fn Shell.set_element(mut sh: Shell, name: [u8], key: [u8], value: [u8]) needs { Host } fails { Error } {
     let i = sh.env.vars.ensure(name)
     if sh.env.vars.at(i).kind is .Assoc || sh.env.vars.at(i).attrs.assoc {
-        sh.env.vars.map.entries[i].value.set_key(key, value)
+        sh.put_pair(i, key, value)?
         return
     }
     let index = sh.arith(key)?
@@ -552,7 +554,7 @@ priv fn Shell.set_element(mut sh: Shell, name: [u8], key: [u8], value: [u8]) nee
             fail .Expansion
         }
     }
-    sh.env.vars.map.entries[at].value.set_index(index, value)
+    sh.put_element(at, index, value)?
 }
 
 /// Assigns from an expansion, such as `${x:=y}`.

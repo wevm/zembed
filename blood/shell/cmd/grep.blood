@@ -299,7 +299,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
     if parse(mut sh, argv, mut o)? is .Some(status) { return status }
     let .Some(m) = compile(mut sh, o)? else { return 2 }
     if hopeless(o, m) { return 1 }
-    let r = Run { max: o.max }
+    let r = Run { max: o.max, room: sh.tool_room() }
     if o.color { r.codes = color_codes(sh.scalar_or("GREP_COLORS", "")) }
     let inputs = inputs_of(mut sh, o)?
     if on_pipe(mut sh, o, m, mut r, argv, inputs)? is .Some(status) { return status }

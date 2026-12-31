@@ -51,10 +51,9 @@ priv fn Repo.move_head(
     let to = listing(r.tree_items(mut sh, target)?)
     let lost = r.move_tree(mut sh, from, to)?
     if lost.len() > 0 {
-        let out: Vec<u8> = b"error: Your local changes to the following files would be overwritten by checkout:\n".to_vec()
-        for p in lost { shell.diff.push_all(mut out, ["\t", p, "\n"]) }
-        out.push_bytes("Please commit your changes or stash them before you switch branches.\nAborting")
-        sh.usage([out])
+        sh.usage(["error: Your local changes to the following files would be overwritten by checkout:"])
+        for p in lost { sh.usage(["\t", p]) }
+        sh.usage(["Please commit your changes or stash them before you switch branches.\nAborting"])
         return .Some(1)
     }
     write_file(mut sh, r.path("HEAD"), if ref is .Some(name) { shell.concat(["ref: ", name, "\n"]) } else { shell.concat([hex_of(target), "\n"]) })?

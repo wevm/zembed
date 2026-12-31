@@ -50,7 +50,9 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
                 .Err(e) => { status = sh.tool_error("cut", path, e); continue }
             }
         }
-        sh.write(1, cut_lines(o, data))?
+        let out = cut_lines(o, data, sh.tool_room())
+        sh.check_tool(out.len())?
+        sh.write(1, out)?
     }
     status
 }
@@ -186,16 +188,17 @@ priv fn position(s: [u8]) -> Option<u64> {
 }
 
 /// What the command prints for a text.
-priv fn cut_lines(o: Options, data: [u8]) -> Vec<u8> {
+/// The selected parts of every line. It stops after the line that passes `room` bytes.
+priv fn cut_lines(o: Options, data: [u8], room: u64) -> Vec<u8> {
     let delimiter: u8 = match o.delimiter { .Some(d) => if d.is_empty() { 0 } else { d[0] }, .None => '\t' }
     let out: Vec<u8> = Vec.with_capacity(data.len() + 1)
     let fields = o.mode is .Fields
     if fields && !o.blanks && delimiter != o.end {
-        split_fields(mut out, o, data, delimiter)
+        split_fields(mut out, o, data, delimiter, room)
         return out
     }
     let at: u64 = 0
-    while at < data.len() {
+    while at < data.len() && out.len() <= room {
         let end = shell.find_or_end(data, at, o.end)
         let kept = if fields { push_blank_fields(mut out, o, data[at..end]) } else { push_positions(mut out, o, data[at..end]); true }
         if kept { out.push(o.end) }
@@ -222,10 +225,10 @@ priv fn push_positions(mut out: Vec<u8>, o: Options, line: [u8]) {
 }
 
 /// Prints the selected fields of every line of `data` in one pass over its bytes.
-priv fn split_fields(mut out: Vec<u8>, o: Options, data: [u8], delimiter: u8) {
+priv fn split_fields(mut out: Vec<u8>, o: Options, data: [u8], delimiter: u8, room: u64) {
     let sep = match o.output { .Some(s) => s.clone(), .None => [delimiter].to_vec() }
     let line: u64 = 0
-    while line < data.len() {
+    while line < data.len() && out.len() <= room {
         let field = line
         let index: u64 = 1
         let first = true

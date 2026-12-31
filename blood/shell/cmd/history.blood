@@ -66,6 +66,8 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Request needs { shell.Hos
 }
 
 pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    // The lines of the call before count for nothing until here.
+    sh.grow_state(0)?
     let r = match try parse(mut sh, argv) { .Ok(r) => r, .Err(e) => return .Some(e.status) }
     if r.store { return .Some(store(mut sh, r)) }
     if r.expand {

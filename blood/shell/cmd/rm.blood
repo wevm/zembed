@@ -156,10 +156,10 @@ pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
         if arg[..] == b"--parents" { o.parents = true; continue }
         if arg[..] == b"--verbose" { o.verbose = true; continue }
         if arg[..] == b"--ignore-fail-on-non-empty" { o.ignore = true; continue }
-        if arg[1] == '-' { return sh.try_help("rmdir", ["unrecognized option '", arg[..], "'"], 1) }
+        if arg[1] == '-' { return sh.try_help_apart("rmdir", ["unrecognized option '", arg[..], "'"], 1) }
         for c in arg[1..] {
             if c == 'p' { o.parents = true } else if c == 'v' { o.verbose = true } else {
-                return sh.try_help("rmdir", ["invalid option -- '", [c][..], "'"], 1)
+                return sh.try_help_apart("rmdir", ["invalid option -- '", [c][..], "'"], 1)
             }
         }
     }

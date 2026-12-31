@@ -14,6 +14,13 @@ pub fn Shell.try_help(mut sh: Shell, name: [u8], parts: [[u8]], status: u8) -> u
     status
 }
 
+/// The same in two writes, as some tools of the Zig shell do. Each moves the clock of a file it goes to.
+pub fn Shell.try_help_apart(mut sh: Shell, name: [u8], parts: [[u8]], status: u8) -> u8 needs { Host } {
+    sh.usage([name, ": ", concat(parts)])
+    sh.usage(["Try '", name, " --help' for more information."])
+    status
+}
+
 /// Runs a request of a tool on the volume, whose paths are as the script wrote them.
 pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
     if sh.probe {

@@ -220,7 +220,7 @@ pub fn Shell.builtin_read(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
         let fields = split_read(ifs, r, std.u64.MAX)
         let at = sh.env.vars.ensure(sh.target(name))
         sh.env.vars.map.entries[at].value.clear_array()
-        for k in 0..fields.len() { sh.env.vars.map.entries[at].value.set_index(k.to_i64(), fields[k]) }
+        for k in 0..fields.len() { sh.put_element(at, k.to_i64(), fields[k])? }
         return .Some(status)
     }
     let fields = split_read(ifs, r, names.len())
@@ -340,7 +340,7 @@ pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) 
     }
     if !o.keep { sh.env.vars.map.entries[v].value.clear_array() }
     sh.env.vars.map.entries[v].value.make_indexed()
-    let calls = sh.map_lines(v, o)
+    let calls = sh.map_lines(v, o)?
     if calls.is_empty() { return .Some(0) }
     // The callbacks run after the lines are stored, and mapfile still succeeds.
     calls.push_str(":\n")
@@ -349,7 +349,7 @@ pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) 
 }
 
 /// Stores the lines in variable `v`. Returns the callbacks to run.
-priv fn Shell.map_lines(mut sh: Shell, v: u64, o: MapOptions) -> Vec<u8> {
+priv fn Shell.map_lines(mut sh: Shell, v: u64, o: MapOptions) -> Vec<u8> fails { Error } {
     let calls: Vec<u8> = []
     let i: u32 = match sh.env.fd(o.fd) {
         .In(i) => i
@@ -370,9 +370,10 @@ priv fn Shell.map_lines(mut sh: Shell, v: u64, o: MapOptions) -> Vec<u8> {
         if o.count > 0 && seen - o.skip > o.count { break }
         let text = line[..find_or_end(line, 0, 0)]
         if o.callback is .Some(cb) && (seen - o.skip) % o.quantum == 0 {
+            sh.grow_words(cb.len() + text.len())?
             calls.push_bytes(concat([cb[..], " ", number(to)[..], " ", single_quote(text)[..], "\n"]))
         }
-        sh.env.vars.map.entries[v].value.set_index(to, text)
+        sh.put_element(v, to, text)?
         to += 1
     }
     calls

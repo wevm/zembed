@@ -243,6 +243,7 @@ pub fn Shell.builtin_alias(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
                 sh.fault(argv[0], ["`", arg[..eq], "': invalid alias name"])
                 status = 1
             } else {
+                sh.grow_state(2 * PLACE + arg.len())?
                 let _ = sh.env.aliases.put(arg[..eq], arg[eq + 1..].to_vec())
             }
         } else if sh.env.aliases.has(arg) { sh.print_alias(arg, reusable)? } else {

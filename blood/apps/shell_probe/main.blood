@@ -3,6 +3,8 @@
 //
 // shell-probe syntax FILE [quiet]            the tree of each NUL-separated script
 // shell-probe run FILE [quiet|slices|host|inspect] [ROUNDS]      each case of the file, as run.blood describes them
+// shell-probe run FILE mem BYTES      each case with that memory
+// shell-probe run FILE least          the least memory in which each case runs to its end
 namespace shell_probe
 
 @derive(Copy)
@@ -14,11 +16,12 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let all = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
     let out: Vec<u8> = []
     if args[0] == "syntax" { put_scripts(all.view_of(), args.len() == 3, mut out) } else if args[0] == "run" {
-        let rounds: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) catch { _ => { fail .Usage } } } else { 1 }
+        let number: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) catch { _ => { fail .Usage } } } else { 1 }
+        let mem = args.len() > 2 && args[2] == "mem"
         // Slices of three steps show what a caller between them may change.
         let slices = args.len() > 2 && args[2] == "slices"
-        let how: How = if args.len() < 3 || slices { .Run } else if args[2] == "host" { .Host } else if args[2] == "inspect" { .Inspect } else { .Quiet }
-        let done = provide { files.Host.None, shell.Commands = Answers } { try run_cases(all.view_of(), how, if slices { .Some(3) } else { .None }, rounds, mut out) }
+        let how: How = if args.len() < 3 || slices || mem { .Run } else if args[2] == "host" { .Host } else if args[2] == "inspect" { .Inspect } else if args[2] == "least" { .Least } else { .Quiet }
+        let done = provide { files.Host.None, shell.Commands = Answers } { try run_cases(all.view_of(), how, if mem { number } else { MEMORY }, if slices { .Some(3) } else { .None }, if mem { 1 } else { number }, mut out) }
         if done is .Err(_) { fail .File }
     } else { fail .Usage }
     std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
@@ -28,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     match try run() {
         .Ok(_) => 0,
         .Err(.Usage) => {
-            std.sys.Stdio.eprintln("usage: shell-probe syntax|run FILE [quiet|slices|host|inspect] [ROUNDS]")
+            std.sys.Stdio.eprintln("usage: shell-probe syntax|run FILE [quiet|slices|host|inspect|mem|least] [NUMBER]")
             2
         },
         .Err(_) => 1,

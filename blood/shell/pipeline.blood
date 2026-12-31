@@ -162,7 +162,7 @@ fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { Host }
     let input = sh.pipelines[at].input
     if forks {
         let sig = sh.pipelines[at].group_sig
-        let saved = sh.enter_subshell()
+        let saved = sh.enter_subshell()?
         sh.set_signal(sig)
         sh.debug_ran = simple && sh.env.traps.has(TRAP_DEBUG)
         let uncounted = cmd.kind is .Subshell(_) && cmd.redirects.is_empty()

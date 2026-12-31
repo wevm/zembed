@@ -261,7 +261,7 @@ priv fn Shell.start_capture(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: synta
     let text: Vec<u8> = if ticks { backtick(raw[1..raw.len() - 1], tick_quoted(tree, cmd, span.at)) } else { [] }
     let out = sh.new_out(Out {})
     let monitor = sh.env.options.monitor
-    let saved = sh.enter_subshell()
+    let saved = sh.enter_subshell()?
     sh.captures.push(Capture { out, at: span.at, src: raw.to_vec(), requester: x.to_u32(), saved: .Some(saved) })
     sh.push(.Capture, sh.captures.len() - 1)?
     sh.env.set_fd(1, .Out(out))
@@ -304,6 +304,7 @@ fn Shell.deliver(mut sh: Shell, move c: Capture, move text: Vec<u8>) needs { Hos
         text.retain(|b| b != 0)
     }
     if c.requester.to_u64() >= sh.execs.len() { return }
+    sh.note_words(text.len())
     sh.execs[c.requester].subs.push(Sub { at: c.at, src: c.src, text })
 }
 
@@ -319,7 +320,8 @@ priv fn Shell.set_fd(mut sh: Shell, x: u64, fd: u32, open: Open) needs { Host } 
 }
 
 /// An input that lives as long as the redirections of command `x`.
-priv fn Shell.own_in(mut sh: Shell, x: u64, move data: Vec<u8>) -> u32 {
+priv fn Shell.own_in(mut sh: Shell, x: u64, move data: Vec<u8>) -> u32 fails { Error } {
+    sh.grow_state(data.len())?
     let i = sh.new_in(In { data })
     sh.execs[x].owned.push(.In(i))
     i
@@ -362,13 +364,13 @@ priv fn Shell.redirect(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], r:
             let doc = tree.docs[r.heredoc ?? 0]
             let body = tree.view_text(doc.body)
             let text = if doc.quoted { body.to_vec() } else { sh.expand_text(body, doc.body.at, subs, .Heredoc, false)? }
-            let i = sh.own_in(x, text)
+            let i = sh.own_in(x, text)?
             sh.set_fd(x, fd, .In(i))?
         }
         .Herestring => {
             let text = sh.expand_text(tree.raw(r.target), r.target.raw.at, subs, .Text, false)?
             text.push('\n')
-            let i = sh.own_in(x, text)
+            let i = sh.own_in(x, text)?
             sh.set_fd(x, fd, .In(i))?
         }
         .DupIn | .DupOut => sh.duplicate_fd(x, fd, tree, subs, r)?
@@ -427,7 +429,7 @@ priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { Host } {
 
 priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { Host } fails { Error } {
     if op is .Read && sh.is_dir(path) {
-        let i = sh.own_in(x, [])
+        let i = sh.own_in(x, [])?
         sh.k.ins[i].directory = true
         return sh.set_fd(x, fd, .In(i))?
     }
@@ -438,7 +440,7 @@ priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, p
             fail .Redirect
         }
     }
-    let i = sh.own_in(x, data)
+    let i = sh.own_in(x, data)?
     if op is .Read { return sh.set_fd(x, fd, .In(i))? }
     let _ = try sh.file_op(.Append, path, "")
     let o = sh.own_out(x, Out { kind: .File, path: path.to_vec() })
@@ -465,7 +467,7 @@ fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: 
     }
     let full = path == b"/dev/full"
     if full || path == b"/dev/null" || path == b"/dev/tty" {
-        let open: Open = if op is .Read { .In(sh.own_in(x, [])) } else {
+        let open: Open = if op is .Read { .In(sh.own_in(x, [])?) } else {
             .Out(sh.own_out(x, Out { kind: if full { .Full } else { .Discard } }))
         }
         sh.set_fd(x, fd, open)?

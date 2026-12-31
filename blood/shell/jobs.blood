@@ -68,7 +68,9 @@ priv fn Shell.holds_pid(sh: Shell, pid: u32) -> bool {
 }
 
 /// A process with a copy of this shell's env, and `stdin` for its input.
-priv fn Shell.fork(mut sh: Shell) -> Shell {
+priv fn Shell.fork(mut sh: Shell) -> Shell fails { Error } {
+    let room = words_room(sh.memory)
+    sh.grow_state(room + sh.env.size())?
     let stdin = sh.new_in(In {})
     let env = sh.subshell_env()
     env.owner = env.pid
@@ -77,6 +79,7 @@ priv fn Shell.fork(mut sh: Shell) -> Shell {
         env, p, stdout: sh.stdout, stderr: sh.stderr, stdin, memory: sh.memory / 2, now: sh.now, line: sh.line
         subshell: sh.subshell + 1, random: sh.random.wrapping_add(CHILD_SEED), next_fd: sh.next_fd
     }
+    child.words.limit = room
     child.persist.push(.In(stdin))
     child.env.set_fd(0, .In(stdin))
     // Files have a position of their own in the child, where bash shares it.
@@ -139,7 +142,7 @@ pub fn Shell.spawn(mut sh: Shell, tree: syntax.Tree, cmds: syntax.List<syntax.Co
     }
     let text = print_job(tree, cmds)?
     let first = tree.command(cmds, 0)
-    let child = sh.fork()
+    let child = sh.fork()?
     child.p.job = sh.next_job(sh.env.pid)
     child.env.exec = cmds.n == 1 && first.kind is .Simple(_)
     if child.env.exec { let _ = child.env.traps.take(TRAP_ERR) }
@@ -159,7 +162,7 @@ pub fn Shell.run_foreground(mut sh: Shell, tree: syntax.Tree, cmd: u32, argv: [V
     if sh.env.pid != sh.p.pid || sh.env.exec || sh.k.procs.len() >= MAX_PROCS { return false }
     let words: Vec<Vec<u8>> = []
     for arg in argv { words.push(quote(arg)) }
-    let child = sh.fork()
+    let child = sh.fork()?
     child.p.text = print_job(tree, syntax.List { at: cmd, n: 1 })?
     child.p.job = sh.next_job(sh.env.pid)
     child.env.exec = true
@@ -217,7 +220,7 @@ pub fn Shell.spawn_reader(mut sh: Shell, text: [u8]) -> u32 needs { Host } fails
 
 priv fn Shell.substitute(mut sh: Shell, text: [u8], line: u32) -> Shell needs { Host } fails { Error } {
     if sh.k.procs.len() >= MAX_PROCS { fail .Limit }
-    let child = sh.fork()
+    let child = sh.fork()?
     child.p.text = text.to_vec()
     child.p.psub = true
     child.env.inherited = Traps {}
@@ -231,7 +234,7 @@ fn Shell.spawn_stage(mut sh: Shell, tree: syntax.Tree, cmd: u32, input: Option<u
     if sh.k.procs.len() >= MAX_PROCS { return .None }
     let c = tree.commands[cmd]
     let out = sh.k.pipes[pipe].out
-    let child = sh.fork()
+    let child = sh.fork()?
     child.p.gone = true
     child.p.foreground = true
     child.env.set_fd(0, if input is .Some(i) { .In(i) } else { sh.env.fd(0) })
@@ -645,8 +648,7 @@ pub fn Shell.input_ended(sh: Shell) -> bool {
 /// Runs the processes until the first one ends (true), or until the steps are spent or the host
 /// has to answer (false).
 pub fn Shell.schedule(mut sh: Shell) -> bool needs { Host } fails { Error } {
-    // The first process runs first on each call.
-    let current: u32 = MAIN_PID
+    let current = sh.k.first
     let asked = false
     for i in 0..sh.k.procs.len() {
         if sh.proc(i).p.state is .Host {

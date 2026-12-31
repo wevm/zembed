@@ -1,0 +1,189 @@
+// What a run holds, against its memory. Follows `Budget` and the scratch buffers of
+// src/shell/root.zig and src/shell/interp.zig at 22f80cc7.
+//
+// Half of a run's memory is for its state: variables, parameters, trees, outputs and inputs. The
+// other half is for the words of its commands. A job, a stage and a substitution that runs beside
+// the shell reserve room for words of their own from the state's half.
+//
+// The count is of the bytes values take: the length of each text and the size of its place in a
+// list. It leaves out the spare room of vectors, except in an output, whose buffer doubles. An
+// owner reports what it is about to add to a `Meter`. When the reports reach the limit, a walk over
+// what is left replaces them, so no owner has to report what it frees.
+namespace shell
+
+/// The bytes a text takes besides its own: a pointer, a length and a capacity.
+pub const PLACE: u64 = 24
+/// The places of an element of an array, of a variable, and of one an outer scope still holds.
+const ELEMENT: u64 = 32
+const VARIABLE: u64 = 144
+/// A frame on the stack, at the size of the largest kind.
+const FRAME: u64 = std.mem.size_of<Exec>() + std.mem.size_of<Frame>()
+/// The most room for words a process beside the shell reserves.
+pub const MAX_WORDS: u64 = 2 << 20
+
+@derive(Copy)
+pub struct Meter {
+    /// The bytes at the last walk, and those reported since.
+    held: u64 = 0
+    fresh: u64 = 0
+    limit: u64 = 18446744073709551615
+}
+
+@inline
+priv fn Meter.fits(m: Meter) -> bool { m.held + m.fresh <= m.limit }
+
+/// Starts the count again from a walk that found `held` bytes, with `fresh` more on the way. It
+/// fails near the limit already, so that a run at its limit does not walk at every command.
+priv fn Meter.restart(mut m: Meter, held: u64, fresh: u64, limit: u64) fails { Error } {
+    m.held = held
+    m.fresh = fresh
+    m.limit = limit
+    if held + fresh > limit - limit / 256 { fail .OutOfMemory }
+}
+
+/// The room for words of a process that a shell with `memory` bytes starts.
+@inline
+fn words_room(memory: u64) -> u64 { std.num.min(memory / 8, MAX_WORDS) }
+
+/// What the processes leave of the run's memory for its state.
+fn Shell.room(sh: Shell) -> u64 {
+    let left = sh.k.memory / 2
+    for i in 1..sh.k.procs.len() {
+        let p = sh.proc(i)
+        if !(p.p.state is .Done) { left = left.saturating_sub(p.words.limit) }
+    }
+    left
+}
+
+/// Reports `n` more bytes of state. The caller adds them after the call.
+@inline
+pub fn Shell.grow_state(mut sh: Shell, n: u64) fails { Error } {
+    sh.k.state.fresh += n
+    if !sh.k.state.fits() { sh.count_state(n)? }
+}
+
+/// Reports state for a caller that cannot fail, so the next `grow_state` finds the limit passed.
+@inline
+pub fn Shell.note_state(mut sh: Shell, n: u64) { sh.k.state.fresh += n }
+
+/// Sets element `key` of array `i`.
+pub fn Shell.put_element(mut sh: Shell, i: u64, key: i64, text: [u8]) fails { Error } {
+    sh.grow_state(ELEMENT + text.len())?
+    sh.env.vars.map.entries[i].value.set_index(key, text)
+}
+
+/// Sets the pair of `key` in associative array `i`.
+pub fn Shell.put_pair(mut sh: Shell, i: u64, key: [u8], text: [u8]) fails { Error } {
+    sh.grow_state(2 * PLACE + key.len() + text.len())?
+    sh.env.vars.map.entries[i].value.set_key(key, text)
+}
+
+/// Reports `n` more bytes of words, which count until the step ends and then where the words went.
+@inline
+pub fn Shell.grow_words(mut sh: Shell, n: u64) fails { Error } {
+    sh.words.fresh += n
+    sh.step_words += n
+    if !sh.words.fits() { sh.count_words()? }
+}
+
+/// Reports words for a caller that cannot fail.
+@inline
+pub fn Shell.note_words(mut sh: Shell, n: u64) {
+    sh.words.fresh += n
+    sh.step_words += n
+}
+
+/// The most bytes one text may grow to in this step.
+@inline
+pub fn Shell.words_left(sh: Shell) -> u64 { sh.words.limit.saturating_sub(sh.step_words) }
+
+/// The most bytes a tool may hold in buffers of its own.
+pub fn Shell.tool_room(sh: Shell) -> u64 {
+    std.num.max(sh.words.limit.saturating_sub(sh.words.held), sh.k.state.limit.saturating_sub(sh.k.state.held))
+}
+
+/// Fails if a tool's buffers of `n` bytes do not fit what the run has left. A tool that can write more
+/// than it reads calls it as its output grows.
+@inline
+pub fn Shell.check_tool(sh: Shell, n: u64) fails { Error } { if n > sh.tool_room() { fail .OutOfMemory } }
+
+/// The bytes of state of the whole run.
+fn Shell.state_size(sh: Shell) -> u64 {
+    let n = sh.k.size()
+    for i in 0..sh.k.procs.len() { n += sh.proc(i).size() }
+    n
+}
+
+@cold
+priv fn Shell.count_state(mut sh: Shell, more: u64) fails { Error } {
+    let held = sh.state_size()
+    let limit = sh.room()
+    sh.k.state.restart(held, more, limit)?
+}
+
+@cold
+priv fn Shell.count_words(mut sh: Shell) fails { Error } {
+    let held: u64 = 0
+    for x in sh.execs {
+        held += texts_size(x.argv) + texts_size(x.items) + x.called.len()
+        if x.last is .Some(text) { held += text.len() }
+        for s in x.subs { held += s.src.len() + s.text.len() + 2 * PLACE }
+        for o in x.outsubs { held += o.text.len() + PLACE }
+        if x.parked is .Some(r) { held += texts_size(r.argv) + r.text.len() }
+    }
+    let n = sh.step_words
+    let limit = sh.words.limit
+    sh.words.restart(held, n, limit)?
+}
+
+pub fn texts_size(list: [Vec<u8>]) -> u64 {
+    let n = list.len() * PLACE
+    for s in list { n += s.len() }
+    n
+}
+
+pub fn Var.size(v: Var) -> u64 {
+    let n = VARIABLE + v.text.len()
+    for e in v.items { n += ELEMENT + e.value.len() }
+    for p in v.pairs { n += 2 * PLACE + p.key.len() + p.value.len() }
+    n
+}
+
+pub fn Vars.size(s: Vars) -> u64 {
+    let n: u64 = 0
+    for e in s.map.entries { n += e.key.len() + e.value.size() }
+    for x in s.saved { n += x.name.len() + match x.previous { .Some(v) => v.size(), .None => 0 } }
+    n
+}
+
+priv fn Traps.size(t: Traps) -> u64 {
+    let n: u64 = 0
+    for x in t.list { n += x.text.len() + PLACE }
+    n
+}
+
+pub fn Env.size(e: Env) -> u64 {
+    let n = e.vars.size() + texts_size(e.positional) + texts_size(e.dirs) + e.traps.size() + e.inherited.size() + e.cwd.len()
+    for a in e.aliases.entries { n += a.key.len() + a.value.len() + 2 * PLACE }
+    for f in e.functions.entries { n += f.key.len() + 2 * PLACE }
+    for h in e.hashed { n += h.name.len() + h.path.len() + 2 * PLACE }
+    n
+}
+
+/// The state of one process: its env, those it goes back to, and the parameters of its callers.
+priv fn Shell.size(sh: Shell) -> u64 {
+    let n = sh.env.size() + sh.frames.len() * FRAME + sh.completion.size() + sh.keymaps.size() + texts_size(sh.history.lines) + texts_size(sh.disabled)
+    for s in sh.subshells { n += s.saved.size() }
+    for c in sh.captures { if c.saved is .Some(env) { n += env.size() } }
+    for c in sh.calls { n += texts_size(c.positional) + c.name.len() + c.file.len() }
+    n
+}
+
+/// What the processes share: outputs, inputs, and the trees of the sources and functions.
+priv fn Kernel.size(k: Kernel) -> u64 {
+    let n: u64 = 0
+    for o in k.outs { n += o.data.cap() + o.path.len() }
+    for i in k.ins { n += i.data.len() }
+    for held in k.trees { for t in held { n += t.size() } }
+    n
+}

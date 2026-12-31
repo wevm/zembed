@@ -179,6 +179,7 @@ pub fn Shell.builtin_set(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> O
         }
         i += 1
     }
+    sh.grow_state(texts_size(argv))?
     if i < argv.len() || replace { sh.env.positional = argv[std.num.min(i, argv.len())..].to_vec() }
     .Some(0)
 }

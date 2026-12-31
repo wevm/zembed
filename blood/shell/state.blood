@@ -537,7 +537,13 @@ pub service Commands default Commands.None {
     /// Whether the owner ended the run at the file call that just failed. The shell then runs no
     /// further step.
     fn stopped() -> bool { false }
+    /// Receives the branch that runs each command. A simulation compares them with an inspection.
+    fn reached(branch: Branch, name: [u8], args: [Vec<u8>]) {}
 }
+
+/// What the shell found for a command's name. `None` is a name that only the host may have.
+@derive(Copy, Eq)
+pub enum Branch { Function, Builtin, Utility, Script, Path, None }
 
 /// No such command.
 pub layer Commands.None: Commands {
@@ -549,11 +555,14 @@ pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {
-    /// The bytes the run's processes share.
+    /// The bytes the run's processes share, and what their state takes of them.
     memory: u64 = 0
+    state: Meter = Meter {}
     /// The processes in the order they started. The slot of the running one is vacant.
     procs: Vec<Shell> = []
     at: u64 = 0
+    /// The process that each `advance` starts with if it can run.
+    first: u32 = MAIN_PID
     outs: Vec<Out> = []
     free_outs: Vec<u32> = []
     ins: Vec<In> = []
@@ -619,6 +628,9 @@ pub struct Shell {
     stderr: u32 = 0
     stdin: u32 = 0
     memory: u64 = 0
+    /// What the words of its commands take, and what this step added.
+    words: Meter = Meter {}
+    step_words: u64 = 0
     pipestatus: Vec<u8> = []
     next_fd: u32 = 10
     in_debug: bool = false

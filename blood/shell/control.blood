@@ -346,12 +346,12 @@ priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8
         if arg == b"-m" || arg == b"--mode" {
             if i < argv.len() { mode = .Some(argv[i].clone()); i += 1; continue }
             let why: [u8] = if arg.len() == 2 { "option requires an argument -- 'm'" } else { "option '--mode' requires an argument" }
-            let _ = sh.try_help("mkfifo", [why], 1)
+            let _ = sh.try_help_apart("mkfifo", [why], 1)
             return .None
         }
         if arg[1] == 'm' { mode = .Some(arg[2..].to_vec()); continue }
-        let _ = if arg[1] == '-' { sh.try_help("mkfifo", ["unrecognized option '", arg, "'"], 1) } else {
-            sh.try_help("mkfifo", ["invalid option -- '", arg[1..2], "'"], 1)
+        let _ = if arg[1] == '-' { sh.try_help_apart("mkfifo", ["unrecognized option '", arg, "'"], 1) } else {
+            sh.try_help_apart("mkfifo", ["invalid option -- '", arg[1..2], "'"], 1)
         }
         return .None
     }
@@ -363,7 +363,7 @@ priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8
 pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let names: Vec<Vec<u8>> = []
     let .Some(text) = sh.fifo_options(argv, mut names) else { return 1 }
-    if names.is_empty() { return sh.try_help("mkfifo", ["missing operand"], 1) }
+    if names.is_empty() { return sh.try_help_apart("mkfifo", ["missing operand"], 1) }
     let mode = 438 & ~sh.env.umask
     if text is .Some(t) {
         let .Some(m) = cmd.meta.parse_mode(t, 438, sh.env.umask, false) else {

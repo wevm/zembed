@@ -1,0 +1,115 @@
+// Any script parses, inspects and runs without a trap, as the targets of tests/shell/fuzz.zig ask of
+// Zig: with an output within the memory, a message whenever the shell reports trouble, and a volume
+// whose every entry still answers. `blood test --fuzz` searches each of the first three tests.
+namespace shell
+
+/// Parts of scripts, and of the languages of the tools: a script joins any of them.
+const SCRAPS: [str; 167] = [
+    "a", "b=1 ", "x", "f", "$$x", "$$1", "\"$$@\"", "$$*", "$$#", "$$?", "$$!", "$$$$", "$$-", "$${x", "$${#x}", "$${x:-", "$${x:1:2}", "$${x//a/b}", "$${x^^}", "$${!x}"
+    "$${a[@]}", "$${a[1]}", "a[", "]=", "a=(1 2 3)", "m=([k]=v)", "}", "{", "$$(", ")", "`", "$$((", "((", "))", "<(", ">(", "[[ ", " ]]", "[ ", " ]"
+    "\"", "'", "$$'\\x41", "\\", "\n", " ", "\t", ";", ";;", ";&", "&", "&&", "||", "|", "|&", "!", "#", "~", "*", "?", "[a-z]", "[!", "@(a|b)", "+("
+    "{1..3}", "{a,b}", "..", "<", ">", ">>", ">|", "<>", "<&", ">&2", "2>&1", "&>", "3<", "<<E\n", "\nE\n", "<<-'E'\n", "<<<"
+    "if ", "then ", "elif ", "else ", "fi", "for i in ", "for ((", "do ", "done", "while ", "until ", "case x in ", "esac", "select i in ", "function g ", "f() ", "time ", "coproc "
+    "echo ", "printf '%s\\n' ", "printf %d ", "read x y", "local z=2", "declare -A m", "declare -i n=", "export x", "unset x", "set -- 1 2", "set -e", "shopt -s extglob"
+    "shift", "return 3", "exit 4", "break", "continue 2", "eval ", "trap 'echo t' EXIT", "wait", "sleep 1 &", "kill %1", "cd d", "alias f=echo", "let i++", "test -f ", ". p", "exec 3>o"
+    "cat ", "sort -k1,1n ", "head -n 2 ", "wc -l ", "tr a-z A-Z", "grep -o '\\(a\\)*' ", "sed -n 's/\\(.\\)a/\\1/gp;$$!N;D' ", "awk '{ print $$1, NF; s += $$2 } END { printf \"%5.2f\", s }' "
+    "jq -c '.[]? | {a: .b, c: [limit(3; ..)]}' ", "find . -name '*.t' -exec echo {} + ", "xargs -n1 echo", "date -u +%s -d @5", "git init", "diff p in ", "cut -c1-3,5 ", "seq 1 3 "
+    "p", "in", "d/a.txt", "/work/in", "-1", "0", "08", "9223372036854775807", "-9223372036854775808", "1e9", "0x1f", "16#ff", "+=", "=", "==", "=~", "-eq", "%", "**", "<<", "?:", ","
+    "\u{E9}", "\u{1}"
+]
+
+priv fn scraps(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(max) {
+        // A rare byte of any kind, which may be no UTF-8.
+        if t.pick(40) == 39 { out.push(1 + t.pick(255).to_u8()) } else { out.push_str(SCRAPS[t.pick(SCRAPS.len())]) }
+    }
+    out
+}
+
+priv fn fuzz_volume(input: [u8]) -> files.Volume needs { files.Host } {
+    let v = files.Volume.new()
+    let work = files.Access { read: b"/work", write: b"/work" }
+    v.now = 1_767_225_600_000_000_000
+    for dir in ["/work/tmp", "/work/d"] { assert (try v.apply(work, files.Request { op: .Mkdir, path: std.bytes.of_str(dir), whole: true })) is .Ok(_) }
+    for path in ["/work/p", "/work/in", "/work/d/a.txt"] { assert (try v.apply(work, files.Request { op: .Put, path: std.bytes.of_str(path), a: input })) is .Ok(_) }
+    v
+}
+
+/// Runs `argv` within the bounds of the fuzz targets, in slices of `steps`.
+priv fn fuzzed(move argv: Vec<Vec<u8>>, input: [u8], steps: Option<u64>) -> Outcome {
+    provide { files.Host.None, Commands.None } {
+        let env: Vec<Entry> = [Entry { name: b"PATH".to_vec(), value: b"/usr/local/bin:/usr/bin:/bin".to_vec() }, Entry { name: b"HOME".to_vec(), value: b"/work".to_vec() }]
+        let p = Process.new(Config {
+            argv, name: b"bash".to_vec(), stdin: input.to_vec(), env, volume: .Some(fuzz_volume(input)), cwd: b"/work".to_vec(), read: b"/work".to_vec()
+            write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec(), fuel: 500_000, memory: 8 << 20
+        })
+        while !p.advance(steps) {}
+        p.result()
+    }
+}
+
+/// Whether `-n` answers a script with status 0 and nothing, or with a message.
+priv fn parses(script: [u8], silent: bool) -> bool {
+    let r = fuzzed([b"-n".to_vec(), b"-c".to_vec(), script.to_vec()], b"", .None)
+    let told = !silent && !r.stderr.is_empty()
+    r.stdout.is_empty() && if r.status == 0 { !r.limited } else { told }
+}
+
+/// Whether a report of `script` is JSON, and leaves the volume as it was.
+priv fn reports(script: [u8]) -> bool {
+    provide { files.Host.None, Commands.None } {
+        let v = fuzz_volume(b"a\n")
+        let before = v.revision
+        let i = Invocation { argv: [], files: true, cwd: b"/work".to_vec(), read: b"/work".to_vec(), write: b"/work/d".to_vec(), fuel: 500_000, memory: 8 << 20 }
+        let told = try inspect(i, mut v, script, InspectOptions { python: true })
+        if v.revision != before { return false }
+        match told {
+            .Ok(json) => (try std.json.decode<std.json.Value>(std.text.from_utf8_lossy(json))) is .Ok(_)
+            .Err(e) => e is .Limit | .OutOfMemory
+        }
+    }
+}
+
+/// Whether a run ends in its bounds, tells of its end at one, leaves every entry in place, and does the
+/// same in slices. `torn` plants a comparison with the run of another script.
+priv fn runs(script: [u8], input: [u8], steps: u64, torn: bool) -> bool {
+    let whole = fuzzed([b"-c".to_vec(), script.to_vec()], input, .None)
+    let changed = script.to_vec()
+    if torn { changed.push_str("\necho torn") }
+    let sliced = fuzzed([b"-c".to_vec(), changed], input, .Some(steps))
+    if whole.stdout.len() + whole.stderr.len() > 8 << 20 { return false }
+    // A run that redirects its errors tells of nothing.
+    if whole.limited && whole.status != 2 { return false }
+    if whole.stdout != sliced.stdout || whole.stderr != sliced.stderr || whole.status != sliced.status || whole.fuel_left != sliced.fuel_left { return false }
+    let (a, b) = (std.mem.take(mut whole.volume), std.mem.take(mut sliced.volume))
+    let .Some(left) = a else { return false }
+    let .Some(right) = b else { return false }
+    provide { files.Host.None } { listing(mut left) == listing(mut right) }
+}
+
+test "any script parses or reports an error" (seed: u64, mut t: std.Tape) { assert parses(scraps(mut t, 40), false) }
+
+test "any script has a report" (seed: u64, mut t: std.Tape) { assert reports(scraps(mut t, 40)) }
+
+test "any script runs within its bounds, and the same in slices" (seed: u64, mut t: std.Tape) {
+    let script = scraps(mut t, 30)
+    assert runs(script, scraps(mut t, 10), 1 + t.pick(200), false)
+}
+
+test "scraps of scripts parse, report and run" {
+    verify.property(seed: 41, trials: 3000) { mut t =>
+        let script = scraps(mut t, 40)
+        t.show("script", std.text.from_utf8_lossy(script))
+        parses(script, false) && reports(script)
+    }
+    verify.property(seed: 42, trials: 2000) { mut t =>
+        let script = scraps(mut t, 30)
+        t.show("script", std.text.from_utf8_lossy(script))
+        runs(script, scraps(mut t, 10), 1 + t.pick(200), false)
+    }
+    let silent = verify.check(.{ name: "parse", seed: 41, trials: 200 }) { mut t => parses(scraps(mut t, 40), true) }
+    verify.breaks("a syntax error without a message", silent, .{}).assert_caught()
+    let torn = verify.check(.{ name: "run", seed: 42, trials: 200 }) { mut t => runs(scraps(mut t, 30), b"a\n", 7, true) }
+    verify.breaks("a script that differs in slices", torn, .{}).assert_caught()
+}

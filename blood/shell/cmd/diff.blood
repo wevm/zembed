@@ -29,7 +29,8 @@ const LONG: [([u8], u8); 24] = [
 ]
 
 priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } {
-    sh.usage(["diff: ", shell.concat(parts), "\ndiff: Try 'diff --help' for more information."])
+    sh.usage(["diff: ", shell.concat(parts)])
+    sh.usage(["diff: Try 'diff --help' for more information."])
     .Some(2)
 }
 

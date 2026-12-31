@@ -68,6 +68,11 @@ struct Exec {
     readers: Vec<Reader> = []
 }
 
+/// The bytes of the spaces and of the output that waits.
+priv fn Exec.held(x: Exec) -> u64 {
+    x.pattern.len() + x.hold.len() + x.spare.len() + x.queue.len() + x.out.len() + x.stdout.len()
+}
+
 /// Reads the next chunk of a lazy input.
 priv fn Exec.load(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let .Some(l) = x.input.lazy else { return }
@@ -173,11 +178,11 @@ priv fn push_cased(mut out: Vec<u8>, text: [u8], mut c: Case) {
     c.once = 0
 }
 
-/// Appends the replacement of a match of `s`.
-priv fn push_replacement(mut out: Vec<u8>, s: [u8], repl: [u8], spans: [Option<shell.regex.Span>]) {
+/// Appends the replacement of a match of `s`. It stops past `room` bytes.
+priv fn push_replacement(mut out: Vec<u8>, s: [u8], repl: [u8], spans: [Option<shell.regex.Span>], room: u64) {
     let case = Case {}
     let i: u64 = 0
-    while i < repl.len() {
+    while i < repl.len() && out.len() <= room {
         let c = repl[i]
         i += 1
         if c == '&' {
@@ -211,6 +216,7 @@ priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: C
     let count: u64 = 0
     let before: Option<u64> = .None
     let done = false
+    let room = sh.tool_room()
     while from <= s.len() {
         let .Some(spans) = script.regexes[re].search(s, from)? else { break }
         let .Some(span) = spans[0] else { break }
@@ -218,7 +224,8 @@ priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: C
         count += 1
         if count >= cmd.nth {
             out.push_bytes(s[copied..span.start])
-            push_replacement(mut out, s, cmd.replacement, spans)
+            push_replacement(mut out, s, cmd.replacement, spans, room)
+            if out.len() > room { fail .OutOfMemory }
             copied = span.end
             done = true
             if !cmd.global { break }
@@ -283,6 +290,8 @@ priv fn Exec.first_line(x: Exec) -> u64 { shell.find_or_end(x.pattern, 0, '\n') 
 priv fn Exec.step(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script, mut pc: u64) -> Flow needs { shell.Host } fails { shell.Error } {
     let k = pc
     let cmd = script.cmds[k]
+    // Every command can double a buffer.
+    if x.held() > sh.tool_room() { fail .OutOfMemory }
     if x.selects(mut sh, script, k)? == cmd.negate {
         pc = if cmd.op == '{' { cmd.target } else { k + 1 }
         return .Next

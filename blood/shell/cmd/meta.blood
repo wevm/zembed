@@ -87,9 +87,9 @@ pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
         for k in 1..arg.len() {
             if arg[k] == 'p' { parents = true; continue }
             if arg[k] == 'v' { verbose = true; continue }
-            if arg[k] != 'm' { return sh.try_help("mkdir", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
+            if arg[k] != 'm' { return sh.try_help_apart("mkdir", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
             if k + 1 < arg.len() { text = .Some(arg[k + 1..].to_vec()); break }
-            if i >= argv.len() { return sh.try_help("mkdir", ["option requires an argument -- 'm'"], 1) }
+            if i >= argv.len() { return sh.try_help_apart("mkdir", ["option requires an argument -- 'm'"], 1) }
             text = .Some(argv[i].clone())
             i += 1
             break
@@ -100,7 +100,7 @@ pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
         mode = parse_mode(t, 511, 0, true)
         if mode is .None { sh.usage(["mkdir: invalid mode \u{2018}", t[..], "\u{2019}"]); return 1 }
     }
-    if names.is_empty() { return sh.try_help("mkdir", ["missing operand"], 1) }
+    if names.is_empty() { return sh.try_help_apart("mkdir", ["missing operand"], 1) }
     let status: u8 = 0
     for name in names {
         status |= if name.is_empty() { not_made(mut sh, name, .File(.NotFound)) } else if parents {
@@ -182,10 +182,10 @@ pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
         if arg[..] == b"--changes" { o.changes = true; continue }
         if arg[..] == b"--silent" || arg[..] == b"--quiet" { o.quiet = true; continue }
         for k in 1..arg.len() {
-            if !o.set(arg[k]) { return sh.try_help("chmod", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
+            if !o.set(arg[k]) { return sh.try_help_apart("chmod", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
         }
     }
-    if words.is_empty() { return sh.try_help("chmod", ["missing operand"], 1) }
+    if words.is_empty() { return sh.try_help_apart("chmod", ["missing operand"], 1) }
     let mode: Vec<u8> = []
     let from: u64 = 0
     if reference is .Some(path) {
@@ -197,9 +197,9 @@ pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fa
     } else {
         mode = words[0].clone()
         from = 1
-        if words.len() == 1 { return sh.try_help("chmod", ["missing operand after \u{2018}", mode[..], "\u{2019}"], 1) }
+        if words.len() == 1 { return sh.try_help_apart("chmod", ["missing operand after \u{2018}", mode[..], "\u{2019}"], 1) }
         if parse_mode(mode, 420, sh.env.umask, false) is .None {
-            return sh.try_help("chmod", ["invalid mode: \u{2018}", mode[..], "\u{2019}"], 1)
+            return sh.try_help_apart("chmod", ["invalid mode: \u{2018}", mode[..], "\u{2019}"], 1)
         }
     }
     let status: u8 = 0

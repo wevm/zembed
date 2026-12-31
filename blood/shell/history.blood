@@ -64,6 +64,7 @@ pub fn Shell.record_line(mut sh: Shell, line: [u8]) fails { Error } {
 
 pub fn Shell.add_line(mut sh: Shell, line: [u8]) {
     if sh.history.lines.len() >= MAX_HISTORY { sh.history.shift() }
+    sh.note_state(PLACE + line.len())
     sh.history.lines.push(line.to_vec())
     sh.trim_history()
 }

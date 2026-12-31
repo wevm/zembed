@@ -22,6 +22,7 @@ pub fn Shell.free_tree(mut sh: Shell, id: u32) { sh.k.free_trees.push(id) }
 
 /// Runs the source `text`.
 pub fn Shell.push_program(mut sh: Shell, text: [u8], kind: ProgramKind) needs { Host } fails { Error } {
+    sh.grow_state(text.len())?
     let id = sh.source_tree(text)
     let src = syntax.Text { at: 0, n: text.len().to_u32() }
     let parser = syntax.Parser.new(src)
@@ -99,7 +100,10 @@ fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { Host
     let list: Option<syntax.List<syntax.Command>> = .None
     if !closed {
         match try sh.next_fed(i, mut tree) {
-            .Ok(l) => list = l
+            .Ok(l) => {
+                list = l
+                sh.grow_state(tree.size().saturating_sub(sh.programs[i].src.n.to_u64()))?
+            }
             .Err(.Syntax) => return sh.syntax_error(i, tree)?
             .Err(e) => fail e
         }

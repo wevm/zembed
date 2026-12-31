@@ -4,7 +4,8 @@
 namespace shell
 
 /// A script, its input, its output, its messages, and its status and fuel.
-const RECORDED: [(str, str, str, str, str); 81] = [
+const RECORDED: [(str, str, str, str, str); 82] = [
+    ("chmod 2>r; stat -c %.3Y r; ls >s; stat -c %.3Y s; hash ls; hash >t; stat -c %.3Y t; seq 3 | ls -l d >u; stat -c %.3Y u; bash -Z 2>v; stat -c %.3Y v", "", "1767225600.003\n1767225600.009\n1767225600.014\n1767225600.017\n1767225600.020\n", "", "0 43"),
     ("x=5; y=$$x; echo \"$$x $$y $${x}z $${#x} $${u:-def} $${x:+alt}\"; unset x; echo \"[$${x-unset}]\"", "", "5 5 5z 1 def alt\n[unset]\n", "", "0 18"),
     ("for i in 1 2 3; do echo $$i; [[ $$i = 2 ]] && break; done", "", "1\n2\n", "", "0 27"),
     ("i=0; while ((i<5)); do ((i++)); ((i==3)) && continue; echo $$i; done; until ((i==0)); do ((i--)); done; echo $$i", "", "1\n2\n4\n5\n0\n", "", "0 171"),

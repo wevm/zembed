@@ -1,0 +1,458 @@
+// Ports tests/sim/shell.zig at 22f80cc7: the shell's processes and the volume they write, under seeded
+// schedules, volume faults and small memories. A seed draws the script that it draws in Zig, and the
+// generator writes what bash prints for it.
+//
+// The Zig simulation draws which process runs and for how long inside the kernel. Here `advance` ends
+// after a drawn number of steps, and the next call starts with a drawn process.
+namespace shell
+
+const SIM_FUEL: u64 = 20_000_000
+const SIM_MEMORY: u64 = 64 << 20
+const SCHEDULES: u64 = 4
+const FAULTED: u64 = 3
+const MAX_BLOCKS: u64 = 7
+
+/// The failure of one volume call that writes, counted from the start of the run.
+struct Fault { left: Option<u64> = Option.None, error: files.Error = .Storage, writes: u64 = 0 }
+
+/// Fails the call that the fault waits for.
+priv fn Fault.next(mut f: Fault, op: files.Operation) -> Option<files.Error> {
+    if !writes(op) { return .None }
+    f.writes += 1
+    let .Some(left) = f.left else { return .None }
+    // A descriptor keeps the access it opened with, so only an open, a rename or a removal meets a
+    // mode that changed. Any call may meet a failing disk.
+    if f.error is .Denied && op is .Append { return .None }
+    f.left = if left > 0 { .Some(left - 1) } else { .None }
+    if left > 0 { .None } else { .Some(f.error) }
+}
+
+layer Faulty(fault: view std.sync.Shared<std.sync.Mutex<Fault>>): files.Host {
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { files.Error } { fail .Storage }
+    fn list(id: u32, path: [u8], mut entries: files.Entries) fails { files.Error } { fail .Storage }
+    fn stat(id: u32, path: [u8]) -> files.Stat fails { files.Error } { fail .Storage }
+    fn write(id: u32, path: [u8], data: [u8]) fails { files.Error } { fail .Storage }
+    fn mkdir(id: u32, path: [u8]) fails { files.Error } { fail .Storage }
+    fn remove(id: u32, path: [u8]) fails { files.Error } { fail .Storage }
+    fn rename(id: u32, path: [u8], target: [u8]) fails { files.Error } { fail .Storage }
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { files.Error } { fail .Storage }
+    fn chmod(id: u32, path: [u8], mode: u32) fails { files.Error } { fail .Storage }
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { files.Error } { fail .Storage }
+    fn version(id: u32, mut out: Vec<u8>) fails { files.Error } { fail .Storage }
+    fn clock(id: u32, now: i64) {}
+    fn operation(id: u32, operation: [u8]) {}
+    fn attempt(id: u32, pending: bool) {}
+    fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } { fail .Storage }
+    fn replace(id: u32, mut upper: files.Volume, note: [u8; 32]) fails { files.Error } { fail .Storage }
+    fn before(access: files.Access, request: files.Request) -> Option<files.Replay> fails { files.Error } {
+        let hit = std.sync.Shared.with_mutex(fault, |mut f| f.next(request.op))
+        if hit is .Some(e) { fail e }
+        .None
+    }
+    fn after(volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } {}
+}
+
+/// What a run printed, its status, the files it left, and the writes it made.
+@derive(Eq)
+struct Ending { stdout: str, stderr: str, status: u8, limited: bool, tree: str, writes: u64 }
+
+priv fn Ending.same(a: Ending, b: Ending) -> bool { a.stdout == b.stdout && a.stderr == b.stderr && a.status == b.status && a.tree == b.tree }
+
+/// The steps until the next process runs: a few, some, or up to the kernel's own quantum.
+priv fn drawn_steps(mut d: draws.Draws) -> u64 {
+    match d.below(4) { 0 => 1 + d.below(8), 1 => 1 + d.below(256), _ => 1 + d.below(4096) }
+}
+
+/// Runs a script on a new volume, in the shipped order without `order`.
+priv fn run_sim(script: [u8], memory: u64, move order: Option<draws.Draws>, move fault: Fault) -> Ending {
+    let shared = std.sync.Shared.new_mutex(move fault)
+    let work = files.Access { read: b"/work", write: b"/work" }
+    let v = files.Volume.new()
+    v.now = 1_767_225_600_000_000_000
+    let env: Vec<Entry> = []
+    for e in [("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", "/work"), ("TZ", "UTC"), ("LC_ALL", "C")] {
+        env.push(Entry { name: std.bytes.of_str(e.0), value: std.bytes.of_str(e.1) })
+    }
+    provide { files.Host = Faulty(shared), Commands.None } {
+        let made = try v.apply(work, files.Request { op: .Mkdir, path: b"/work/tmp", whole: true })
+        assert made is .Ok(_)
+        v.traced = true
+        let p = Process.new(Config {
+            argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), env, volume: .Some(v), cwd: b"/work".to_vec()
+            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec(), fuel: SIM_FUEL, memory
+        })
+        if order is .Some(d) {
+            while !p.advance(.Some(drawn_steps(mut d))) {
+                let next = d.below(p.sh.k.procs.len())
+                p.sh.k.first = p.sh.proc(next).p.pid
+            }
+        } else {
+            let ended = p.advance(.None)
+            assert ended
+        }
+        // An ended run keeps no command, and no pipe that a later one would read. A job whose output a
+        // substitution read to its end may still have its last step to take.
+        for pipe in p.sh.k.pipes { assert !pipe.live }
+        assert p.sh.frames.is_empty()
+        let r = p.result()
+        let left = std.mem.take(mut r.volume)
+        let writes = std.sync.Shared.with_mutex(shared, |mut f| f.writes)
+        let tree = ""
+        if left is .Some(vol) {
+            vol.traced = false
+            tree = listing(mut vol)
+        }
+        std.sync.Shared.release_mutex(shared)
+        Ending {
+            stdout: std.text.from_utf8_lossy(r.stdout), stderr: std.text.from_utf8_lossy(r.stderr), status: r.status, limited: r.limited, tree
+            writes
+        }
+    }
+}
+
+/// The answer to a request that must not fail: a run leaves no name without its entry.
+priv fn answered(mut v: files.Volume, r: files.Request) -> files.Reply needs { files.Host } {
+    let got = try v.apply(files.Access { read: b"/work", write: b"/work" }, r)
+    assert got is .Ok(_)
+    match got { .Ok(reply) => reply, .Err(_) => files.Reply {} }
+}
+
+/// Every entry below `/work` in order, with its mode and a file's bytes.
+fn listing(mut v: files.Volume) -> str needs { files.Host } {
+    let out: Vec<u8> = []
+    let pending: Vec<Vec<u8>> = [b"/work".to_vec()]
+    while pending.try_pop() is .Some(dir) {
+        let r = answered(mut v, files.Request { op: .List, path: dir })
+        let names = if r.count > 0 { split_nul(v.data(r)) } else { [] }
+        names.sort()
+        for name in names {
+            let full = concat([dir[..], "/", name[..]])
+            let st = answered(mut v, files.Request { op: .Lstat, path: full })
+            out.push_bytes(full)
+            out.push(' ')
+            out.push_u64(st.meta.mode.to_u64())
+            out.push('\n')
+            let kind = st.meta.mode & files.MODE_TYPE
+            if kind == files.MODE_DIRECTORY { pending.push(full); continue }
+            if kind != files.MODE_FILE { continue }
+            let data = answered(mut v, files.Request { op: .Read, path: full, end: 1 << 20 })
+            v.append_data(data, mut out)
+            out.push('\n')
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn split_nul(data: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at <= data.len() {
+        let end = find_or_end(data, at, 0)
+        out.push(data[at..end].to_vec())
+        at = end + 1
+    }
+    out
+}
+
+/// A script and what bash prints for it.
+struct Scene { script: Vec<u8> = [], expected: Vec<u8> = [], d: draws.Draws, block: u64 = 0 }
+
+priv fn Scene.line(mut g: Scene, parts: [str]) { for p in parts { g.script.push_str(p) }; g.script.push('\n') }
+priv fn Scene.want(mut g: Scene, parts: [str]) { for p in parts { g.expected.push_str(p) }; g.expected.push('\n') }
+
+priv fn drawn_scene(seed: u64) -> Scene {
+    let g = Scene { d: draws.seeded(seed) }
+    g.line(["mkdir -p d"])
+    let trap = g.d.below(2) == 0
+    if trap { g.line(["trap 'echo bye' EXIT"]) }
+    let count = 2 + g.d.below(MAX_BLOCKS - 1)
+    for i in 0..count {
+        g.block = i
+        match g.d.below(11) {
+            0 => g.writers()
+            1 => g.statuses()
+            2 => g.kills()
+            3 => g.timeouts()
+            4 => g.traps()
+            5 => g.sleepers()
+            6 => g.pipeline()
+            7 => g.wait_any()
+            8 => g.computes()
+            9 => g.clock()
+            _ => g.file_commands()
+        }
+    }
+    g.line(["jobs -rp > d/jobs; echo \"jobs=$$(wc -l < d/jobs)\""])
+    g.want(["jobs=0"])
+    if trap { g.want(["bye"]) }
+    g
+}
+
+/// Jobs that each write lines to a file of their own, then a `wait` for all.
+priv fn Scene.writers(mut g: Scene) {
+    let b = g.block
+    let jobs = 1 + g.d.below(4)
+    let lines: Vec<u64> = []
+    for i in 1..jobs + 1 {
+        let n = 1 + g.d.below(5)
+        lines.push(n)
+        g.line(["(for j in $$(seq $n); do echo w$b.$i.$$j; done > d/w$b.$i) &"])
+    }
+    g.line(["wait"])
+    g.script.push_str("cat")
+    for i in 1..jobs + 1 { g.script.push_str(" d/w$b.$i") }
+    g.script.push('\n')
+    for i in 1..jobs + 1 { for j in 1..lines[i - 1] + 1 { g.want(["w$b.$i.$j"]) } }
+}
+
+/// Jobs that end with drawn statuses after drawn sleeps, each waited for by pid in a drawn order. A
+/// job without a sleep may end before its wait starts, so the wait takes the status at once.
+priv fn Scene.statuses(mut g: Scene) {
+    let b = g.block
+    let jobs = 1 + g.d.below(3)
+    let codes: Vec<u64> = []
+    for i in 0..jobs {
+        let code = g.d.below(256)
+        codes.push(code)
+        let pause = g.d.below(3)
+        g.line([if pause == 0 { "(exit $code) & p${b}x$i=$$!" } else { "(sleep 0.$pause; exit $code) & p${b}x$i=$$!" }])
+    }
+    let order: [u32; 3] = [0, 1, 2]
+    g.d.shuffle(mut order[0..jobs])
+    for k in 0..jobs {
+        let i = order[k].to_u64()
+        g.line(["wait $$p${b}x$i; echo \"s$b.$i=$$?\""])
+        g.want(["s$b.$i=${codes[i]}"])
+    }
+}
+
+const ENDINGS: [(str, u64); 6] = [("TERM", 15), ("KILL", 9), ("HUP", 1), ("USR1", 10), ("USR2", 12), ("ALRM", 14)]
+
+/// A sleeping job that a signal ends. The pause lets bash's child start `sleep`: a signal before that
+/// reaches a copy of the shell, which runs its EXIT trap.
+priv fn Scene.kills(mut g: Scene) {
+    let b = g.block
+    let s = g.d.below(6)
+    let flag = if g.d.below(2) == 0 { "-s " } else { "-" }
+    let name = ENDINGS[s].0
+    g.line(["sleep 9 & k$b=$$!; sleep 0.1; kill $flag$name $$k$b; wait $$k$b; echo \"k$b=$$?\""])
+    g.want(["k$b=${128 + ENDINGS[s].1}"])
+}
+
+/// `timeout` over a `sleep` that ends before or after it.
+priv fn Scene.timeouts(mut g: Scene) {
+    let b = g.block
+    let limits: [u64; 3] = [1, 3, 5]
+    let limit = limits[g.d.below(3)]
+    let length = limits[g.d.below(3)]
+    if length == limit { length += 1 }
+    g.line(["timeout 0.$limit sleep 0.$length; echo \"t$b=$$?\""])
+    g.want(["t$b=${if limit < length { 124u64 } else { 0u64 }}"])
+}
+
+/// A signal the shell traps and sends itself.
+priv fn Scene.traps(mut g: Scene) {
+    let b = g.block
+    g.line(["trap 'echo trap$b' USR1"])
+    g.line(["kill -USR1 $$$$"])
+    g.line(["echo after$b; trap - USR1"])
+    g.want(["trap$b"])
+    g.want(["after$b"])
+}
+
+/// Jobs whose distinct sleeps order the lines they append to one file.
+priv fn Scene.sleepers(mut g: Scene) {
+    let b = g.block
+    let times: [u32; 4] = [1, 2, 3, 4]
+    g.d.shuffle(mut times)
+    let jobs = 2 + g.d.below(3)
+    for k in 0..jobs { g.line(["(sleep 0.${times[k]}; echo o$b.${times[k]} >> d/o$b) &"]) }
+    g.line(["wait; cat d/o$b"])
+    for t in 1u32..5 { for k in 0..jobs { if times[k] == t { g.want(["o$b.$t"]) } } }
+}
+
+/// A pipeline of utilities and the statuses of its stages.
+priv fn Scene.pipeline(mut g: Scene) {
+    let b = g.block
+    let n = 1 + g.d.below(50)
+    let h = 1 + g.d.below(n)
+    g.line(["seq $n | sort -rn | head -$h | tr '\\n' ' '; echo \"p$b=$${PIPESTATUS[*]}\""])
+    for k in 0..h { g.expected.push_str("${n - k} ") }
+    g.want(["p$b=0 0 0 0"])
+}
+
+/// `wait -n` over two jobs whose sleeps order their ends. bash keeps an ended job listed after `wait`
+/// until `jobs` reports it, so `jobs` clears the table first.
+priv fn Scene.wait_any(mut g: Scene) {
+    let b = g.block
+    let first = g.d.below(256)
+    let second = g.d.below(256)
+    let short = 1 + g.d.below(2)
+    g.line(["(sleep 0.${short + 2}; exit $second) & (sleep 0.$short; exit $first) &"])
+    g.line(["jobs >/dev/null; wait -n; echo \"n$b=$$?\"; wait"])
+    g.want(["n$b=$first"])
+}
+
+/// A job that counts beside the main shell, so each takes many quanta, and a substitution that a job
+/// still writes when its command ends.
+priv fn Scene.computes(mut g: Scene) {
+    let b = g.block
+    let n = 50 + g.d.below(1500)
+    let m = 50 + g.d.below(1500)
+    g.line(["(i=0; while [ $$i -lt $n ]; do i=$$((i+1)); done; echo $$i > d/c$b) &"])
+    g.line(["j=0; while [ $$j -lt $m ]; do j=$$((j+1)); done; wait"])
+    g.line(["echo \"c$b=$$(cat d/c$b) $$j\""])
+    g.want(["c$b=$n $m"])
+    g.line(["v$b=$$( (sleep 0.1; echo late) & echo early ); echo \"$$v$b\""])
+    g.want(["early\nlate"])
+}
+
+/// A wait for a job that already ended, which leaves the shell's clock where it was, so a later sleep
+/// still ends after an older job's.
+priv fn Scene.clock(mut g: Scene) {
+    let b = g.block
+    g.line(["(sleep 0.3; echo late$b >> d/t$b) &"])
+    g.line(["(exit 0) & q$b=$$!"])
+    g.line(["sleep 0.2; wait $$q$b; sleep 0.2; echo mid$b >> d/t$b"])
+    g.line(["wait; cat d/t$b"])
+    g.want(["late$b"])
+    g.want(["mid$b"])
+}
+
+/// File commands and their statuses, which a volume fault changes.
+priv fn Scene.file_commands(mut g: Scene) {
+    let b = g.block
+    g.line(["echo data$b > d/f$b; echo \"f$b=$$?\""])
+    g.line(["cp d/f$b d/g$b; echo \"cp$b=$$?\"; mv d/g$b d/h$b; echo \"mv$b=$$?\""])
+    g.line(["cat d/h$b; echo more >> d/h$b; rm d/h$b; echo \"rm$b=$$?\""])
+    g.line(["mkdir d/m$b && touch d/m$b/t && ls d/m$b"])
+    for text in ["f$b=0", "cp$b=0", "mv$b=0", "data$b", "rm$b=0", "t"] { g.want([text.clone()]) }
+}
+
+/// The readers of a pipe that `bounded` draws from.
+const COUNTERS: [str; 11] = [
+    "wc -l", "cat | wc -l", "tac | head -1", "{ while read -r x; do n=$$((n+1)); done; echo $$n; }"
+    "cat | { while read -r x; do n=$$((n+1)); done; echo $$n; }", "grep -c .", "head -n 999999999 | grep -c ''"
+    "cat | head -c 999999999 | wc -l", "tail -n 1", "tail -n +1 | wc -l", "command tail -c 999999999 | wc -l"
+]
+
+/// Runs the script after a pipeline of a drawn size, in a drawn memory. The reader reads all that its
+/// writer wrote, so its count shows whether a pipe dropped the end of the stream. The run prints what
+/// bash prints, or ends at its memory. A reader that takes lines as they come always gets to its count.
+/// Returns whether the run met its bound.
+priv fn bounded(seed: u64, g: Scene) -> bool {
+    let d = draws.seeded(seed ^ 0xb00ded)
+    let loops = d.coin()
+    let lines = 1 + d.below(if loops { 4000 } else { 500000 })
+    let writer = if loops { "l=$$(printf %01023d 0); for ((i=1;i<=$lines;i++)); do echo $$l; done" } else { "seq $lines" }
+    let r = d.below(COUNTERS.len())
+    let small = (8 + d.below(17)) << 20
+    let last_line = r == 2 || r == 8
+    let zeros: Vec<u8> = Vec.filled(1023, '0')
+    let count = if last_line && loops { "${std.text.from_utf8_lossy(zeros)}\n" } else { "$lines\n" }
+    let script = concat(["$writer | ${COUNTERS[r]}\n", g.script[..]])
+    let run = run_sim(script, small, .Some(draws.seeded(seed ^ 0x5ca1e)), Fault {})
+    let streams = r != 2 && r != 10
+    if run.limited {
+        assert !streams || run.stdout.starts_with(count)
+        assert run.status == 2
+        assert run.stderr.ends_with("out of memory\n")
+        return true
+    }
+    assert run.stdout == "$count${std.text.from_utf8_lossy(g.expected)}"
+    assert run.status == 0
+    false
+}
+
+/// Checks one seed under other schedules and with faults. Returns how many faults changed the outcome.
+priv fn check_seed(seed: u64) -> u64 {
+    let g = drawn_scene(seed)
+    let plain = run_sim(g.script, SIM_MEMORY, .None, Fault {})
+    assert plain.stdout == std.text.from_utf8_lossy(g.expected)
+    assert plain.status == 0
+    for i in 0..SCHEDULES {
+        let run = run_sim(g.script, SIM_MEMORY, .Some(draws.seeded(seed.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(i))), Fault {})
+        assert run.stdout == plain.stdout
+        assert run.stderr == plain.stderr
+        assert run.same(plain)
+    }
+    let d = draws.seeded(seed ^ 0x5eedfa17)
+    let visible: u64 = 0
+    for i in 0..FAULTED {
+        let at = d.below(std.num.max(plain.writes, 1))
+        let error: files.Error = if d.coin() { .Storage } else { .Denied }
+        let run = run_sim(g.script, SIM_MEMORY, .Some(draws.seeded(seed.wrapping_add(i))), Fault { left: .Some(at), error })
+        if run.same(plain) { continue }
+        visible += 1
+        assert run.stderr.contains(if error is .Storage { "Input/output error" } else { "Permission denied" })
+    }
+    visible
+}
+
+/// Checks 10 seeds from `first`, of which `visible` faults change the outcome.
+priv fn check_seeds(first: u64, visible: u64) {
+    let seen: u64 = 0
+    for seed in first..first + 10 { seen += check_seed(seed) }
+    assert seen == visible
+}
+
+/// Checks the pipelines of 10 seeds from `first`, of which `limited` end at their memory.
+priv fn check_bounds(first: u64, limited: u64) {
+    let seen: u64 = 0
+    for seed in first..first + 10 { if bounded(seed, drawn_scene(seed)) { seen += 1 } }
+    assert seen == limited
+}
+
+test "the simulation of processes draws the scripts that it draws in Zig" {
+    let all: Vec<u8> = []
+    for seed in 0u64..200 {
+        let g = drawn_scene(seed)
+        all.push_bytes(concat(["#%%SEED $seed\n", g.script[..], "#%%EXPECTED\n", g.expected[..], "#%%END\n"]))
+    }
+    // The digest of what `shell_sim print 0 200` prints.
+    assert std.enc.hex_str(files.digest(all)) == "e4f399368ae92ce9cf40a64e02756bdcf1e4efc3dec3a5e0d7cce8a1935bc91b"
+}
+
+// Over 200 seeds 425 faults show, as in Zig. 34 pipelines end at their memory, and 47 in Zig, whose
+// buffers take more (shell.blood, Memory). Some seeds read up to 500,000 lines in a loop, so with
+// `--guard` the pipelines need `--timeout 600`.
+test "scripts print the same under any schedule, and report faults: seeds 0 to 9" { check_seeds(0, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 10 to 19" { check_seeds(10, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 20 to 29" { check_seeds(20, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 30 to 39" { check_seeds(30, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 40 to 49" { check_seeds(40, 24) }
+test "scripts print the same under any schedule, and report faults: seeds 50 to 59" { check_seeds(50, 23) }
+test "scripts print the same under any schedule, and report faults: seeds 60 to 69" { check_seeds(60, 24) }
+test "scripts print the same under any schedule, and report faults: seeds 70 to 79" { check_seeds(70, 23) }
+test "scripts print the same under any schedule, and report faults: seeds 80 to 89" { check_seeds(80, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 90 to 99" { check_seeds(90, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 100 to 109" { check_seeds(100, 18) }
+test "scripts print the same under any schedule, and report faults: seeds 110 to 119" { check_seeds(110, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 120 to 129" { check_seeds(120, 27) }
+test "scripts print the same under any schedule, and report faults: seeds 130 to 139" { check_seeds(130, 27) }
+test "scripts print the same under any schedule, and report faults: seeds 140 to 149" { check_seeds(140, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 150 to 159" { check_seeds(150, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 160 to 169" { check_seeds(160, 21) }
+test "scripts print the same under any schedule, and report faults: seeds 170 to 179" { check_seeds(170, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 180 to 189" { check_seeds(180, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 190 to 199" { check_seeds(190, 23) }
+test "pipelines keep all they carry, or end at their memory: seeds 0 to 9" { check_bounds(0, 0) }
+test "pipelines keep all they carry, or end at their memory: seeds 10 to 19" { check_bounds(10, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 20 to 29" { check_bounds(20, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 30 to 39" { check_bounds(30, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 40 to 49" { check_bounds(40, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 50 to 59" { check_bounds(50, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 60 to 69" { check_bounds(60, 0) }
+test "pipelines keep all they carry, or end at their memory: seeds 70 to 79" { check_bounds(70, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 80 to 89" { check_bounds(80, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 90 to 99" { check_bounds(90, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 100 to 109" { check_bounds(100, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 110 to 119" { check_bounds(110, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 120 to 129" { check_bounds(120, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 130 to 139" { check_bounds(130, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 140 to 149" { check_bounds(140, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 150 to 159" { check_bounds(150, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 160 to 169" { check_bounds(160, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 170 to 179" { check_bounds(170, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 180 to 189" { check_bounds(180, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 190 to 199" { check_bounds(190, 3) }

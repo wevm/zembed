@@ -1,0 +1,338 @@
+// Ports tests/sim/inspect.zig at 22f80cc7: what `inspect` reports of a script against what a run of
+// the script reaches. A seed draws the script that it draws in Zig, from blocks whose verdicts the
+// tables below hold. The tables follow from the options each utility documents and from the grants.
+//
+// An even seed runs as the SDK's `spawn` does: its host runs Python and answers two tools, and in half
+// of these seeds it takes the commands of `HANDED` too. An odd seed runs as `exec` does, without a host.
+namespace shell
+
+/// A block of a script. `words` are the arguments of a utility it runs, separated by `|`, and
+/// `options` is whether the utility takes them. `path` is where its redirection goes, and `allowed`
+/// is whether the grants allow it. `defines` is a function that later blocks must not call as a
+/// utility. Some of a `dynamic` block shows only when it runs.
+struct Block { text: str, words: str = "", options: bool = true, path: str = "", allowed: bool = true, defines: str = "", dynamic: bool = false }
+
+priv fn Block.utility(b: Block) -> str {
+    for part in b.words.split("|") { return part.clone() }
+    ""
+}
+
+const SUPPORTED: [Block; 15] = [
+    Block { text: "grep -n beta a.txt", words: "grep|-n|beta|a.txt" },
+    Block { text: "sort -r a.txt", words: "sort|-r|a.txt" },
+    Block { text: "head -n 2 a.txt", words: "head|-n|2|a.txt" },
+    Block { text: "tail -n 1 a.txt", words: "tail|-n|1|a.txt" },
+    Block { text: "cut -c1-2 a.txt", words: "cut|-c1-2|a.txt" },
+    Block { text: "uniq -c a.txt", words: "uniq|-c|a.txt" },
+    Block { text: "ls -a", words: "ls|-a" },
+    Block { text: "cat -n a.txt", words: "cat|-n|a.txt" },
+    Block { text: "seq 3", words: "seq|3" },
+    Block { text: "rev a.txt", words: "rev|a.txt" },
+    Block { text: "basename /x/y.txt .txt", words: "basename|/x/y.txt|.txt" },
+    Block { text: "sed -n 1p a.txt", words: "sed|-n|1p|a.txt" },
+    Block { text: "awk '{print $$1}' a.txt", words: "awk|{print $$1}|a.txt" },
+    Block { text: "wc -l \"a.txt\"", words: "wc|-l|a.txt" },
+    Block { text: "g\\rep -c beta a.txt", words: "grep|-c|beta|a.txt" },
+]
+
+const UNSUPPORTED: [Block; 9] = [
+    Block { text: "grep --bogus x a.txt", words: "grep|--bogus|x|a.txt", options: false },
+    Block { text: "sort --frob a.txt", words: "sort|--frob|a.txt", options: false },
+    Block { text: "wc -Z a.txt", words: "wc|-Z|a.txt", options: false },
+    Block { text: "ls --nope", words: "ls|--nope", options: false },
+    Block { text: "head -Q a.txt", words: "head|-Q|a.txt", options: false },
+    Block { text: "uniq --zzz a.txt", words: "uniq|--zzz|a.txt", options: false },
+    Block { text: "basename --zzz x", words: "basename|--zzz|x", options: false },
+    Block { text: "rev --qq a.txt", words: "rev|--qq|a.txt", options: false },
+    Block { text: "'tail' --qq a.txt", words: "tail|--qq|a.txt", options: false },
+]
+
+const PLAIN: [Block; 34] = [
+    Block { text: "echo hi" },
+    Block { text: "printf '%s\\n' x" },
+    Block { text: "true; :" },
+    Block { text: "test -f a.txt && echo yes" },
+    Block { text: "frob x" },
+    Block { text: "deploy now" },
+    Block { text: "echo hi | notify" },
+    Block { text: "ls() { echo mine; }; ls", defines: "ls" },
+    Block { text: "wc() { echo counted; }\nwc -l a.txt", defines: "wc" },
+    Block { text: "(cd /bin && ./ls -d .)", words: "./ls|-d|." },
+    Block { text: "echo $$(seq 2)", words: "seq|2" },
+    Block { text: "n=$$(grep -c beta a.txt)", words: "grep|-c|beta|a.txt" },
+    Block { text: "echo \"$$(echo `seq 1`)\"", words: "seq|1" },
+    Block { text: "cat a.txt | sort | uniq -c", words: "uniq|-c" },
+    Block { text: "grep -q zeta a.txt || echo none" },
+    Block { text: "true && wc -c a.txt" },
+    Block { text: "echo hi > /work/out.txt", path: "/work/out.txt" },
+    Block { text: "seq 2 >> /work/log.txt", path: "/work/log.txt" },
+    Block { text: "echo x > /etc/denied", path: "/etc/denied", allowed: false },
+    Block { text: "sort < /work/a.txt", path: "/work/a.txt" },
+    Block { text: "wc -l < /etc/hosts", path: "/etc/hosts", allowed: false },
+    Block { text: "for f in a.txt; do wc -c \"$$f\"; done" },
+    Block { text: "if test -f a.txt; then head -n 1 a.txt; fi" },
+    Block { text: "case a in a) tail -n 1 a.txt;; esac" },
+    Block { text: "while false; do frob; done" },
+    Block { text: "{ echo grouped; } > /work/g.txt", path: "/work/g.txt" },
+    Block { text: "alias q=seq; q 2" },
+    Block { text: "(mkdir -p made && cd made && ls)" },
+    Block { text: "python3 -c 'print(1)'" },
+    Block { text: "python -c 'print(2)' > /work/py.txt", path: "/work/py.txt" },
+    Block { text: "python3 tool.py || echo missing" },
+    Block { text: "python3 -V || python3 -m json.tool < /work/a.txt" },
+    Block { text: "python3 -c || python3 -m || echo 'print(5)' | python3 -" },
+    Block { text: "python3() { echo shadow; }; python3 -c 'print(3)'", defines: "python3" },
+]
+
+const DYNAMIC: [Block; 18] = [
+    Block { text: "cmd=seq; $$cmd 2", dynamic: true },
+    Block { text: "eval 'seq 2'", dynamic: true },
+    Block { text: "env seq 2", dynamic: true },
+    Block { text: "seq 2 | xargs echo", dynamic: true },
+    Block { text: "bash -c 'echo hi'", dynamic: true },
+    Block { text: "trap 'echo bye' EXIT", dynamic: true },
+    Block { text: "shopt -s expand_aliases; alias s=seq\ns 2", dynamic: true },
+    Block { text: "PATH=/usr/bin:/bin; seq 2", dynamic: true },
+    Block { text: "source /work/sub/run.sh", dynamic: true },
+    Block { text: "(cd sub && ./run.sh)", dynamic: true },
+    Block { text: "(cd bin && build)", dynamic: true },
+    Block { text: "if true; then cat() { echo c; }; fi; cat a.txt", dynamic: true, defines: "cat" },
+    Block { text: "find . -name a.txt -exec wc -c {} \\;", dynamic: true },
+    Block { text: "command seq 2", dynamic: true },
+    Block { text: "py=python3; $$py -c 'print(4)'", dynamic: true },
+    Block { text: "python3 -c \"$$code\"", dynamic: true },
+    Block { text: "tee mine.sh < sub/run.sh > /dev/null; chmod +x mine.sh; mine.sh", dynamic: true },
+    Block { text: "cp sub/run.sh runner; runner", dynamic: true },
+]
+
+const REGISTERED: [str; 2] = ["deploy", "notify"]
+const HANDED: [str; 4] = ["grep", "python3", "sort", "wc"]
+
+/// The report, as a reader of its JSON has it.
+@derive(std.Json)
+struct Told { complete: bool, commands: Vec<Entered> }
+
+@derive(std.Json)
+struct Entered { name: Option<str>, argv: Option<Vec<str>>, kind: str, reason: Option<str>, options: Option<bool>, paths: Vec<Opened> }
+
+@derive(std.Json)
+struct Opened { path: str, allowed: Option<bool> }
+
+/// A command that a run reached.
+struct Reach { branch: Branch, name: str, args: Vec<str> }
+
+struct Case { script: str = "", dynamic: bool = false, blocks: Vec<Block> = [], exec: bool, leaves: bool }
+
+/// Whether `text` runs `name`, so that a function of the name would shadow it.
+priv fn calls(text: str, name: str) -> bool {
+    let word: Vec<u8> = []
+    for c in std.bytes.of_str(text) {
+        if !has_byte(b" \n;|&(){}$'\"`", c) { word.push(c); continue }
+        if word[..] == std.bytes.of_str(name)[..] { return true }
+        word.clear()
+    }
+    word[..] == std.bytes.of_str(name)[..]
+}
+
+priv fn drawn_block(mut d: draws.Draws) -> Block {
+    let pool: [Block] = match d.below(8) {
+        0 | 1 => SUPPORTED[..]
+        2 => UNSUPPORTED[..]
+        3 | 4 | 5 => PLAIN[..]
+        _ => if d.below(3) == 0 { DYNAMIC[..] } else { PLAIN[..] }
+    }
+    pool[d.below_64(pool.len())].clone()
+}
+
+/// `blocks` keeps those whose verdicts hold: a block after a dynamic one has none.
+priv fn drawn_case(seed: u64) -> Case {
+    let d = draws.seeded(seed)
+    let c = Case { exec: seed % 2 == 1, leaves: seed % 4 == 2 }
+    let defined: Vec<str> = []
+    let count = 1 + d.below(8)
+    let placed: u64 = 0
+    for _ in 0..count * 8 {
+        if placed == count { break }
+        let b = drawn_block(mut d)
+        let shadowed = false
+        for name in defined { if calls(b.text, name) { shadowed = true } }
+        // An earlier call in a loop or a branch would make the name dynamic.
+        if shadowed || b.defines != "" && calls(c.script, b.defines) { continue }
+        placed += 1
+        // A function that a branch defines leaves every call of its name dynamic, earlier ones too.
+        if b.defines != "" && b.dynamic { c.blocks.retain({ e => e.utility() != b.defines }) }
+        c.script.push(b.text)
+        c.script.push("\n")
+        if b.defines != "" { defined.push(b.defines.clone()) }
+        if b.dynamic { c.dynamic = true }
+        if !c.dynamic { c.blocks.push(b) }
+    }
+    c
+}
+
+priv fn is_listed(list: [str], name: [u8]) -> bool {
+    for x in list { if std.bytes.of_str(x)[..] == name { return true } }
+    false
+}
+
+priv fn argument(args: [Vec<u8>], i: u64) -> [u8] from { args } { if i < args.len() { args[i] } else { b"" } }
+
+/// Whether the SDK runs `name` in its Python, stated here without `python_command`.
+priv fn runs_python(name: [u8], args: [Vec<u8>]) -> bool {
+    if name != b"python" && name != b"python3" { return false }
+    let first = argument(args, 0)
+    if first == b"-c" || first == b"-m" { return args.len() >= 2 }
+    args.is_empty() || first == b"-" || !starts(first, "-")
+}
+
+/// Answers as the host of `spawn` does.
+priv fn spawned(call: HostCall) -> HostReply {
+    let name = call.argv[0][..]
+    if runs_python(name, call.argv[1..]) { return HostReply { status: .Some(0), stdout: b"python ok\n".to_vec() } }
+    if !is_listed(REGISTERED, name) { return HostReply { status: .None } }
+    HostReply { status: .Some(0), stdout: concat([name, " ok\n"]) }
+}
+
+layer Watched(seen: view std.sync.Shared<std.sync.Mutex<Vec<Reach>>>): Commands {
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply { spawned(call) }
+    fn reached(branch: Branch, name: [u8], args: [Vec<u8>]) {
+        let r = Reach { branch, name: std.text.from_utf8_lossy(name), args: [] }
+        for a in args { r.args.push(std.text.from_utf8_lossy(a)) }
+        std.sync.Shared.with_mutex(seen, |mut list| list.push(r))
+    }
+}
+
+priv fn seeded_volume() -> files.Volume needs { files.Host } {
+    let v = files.Volume.new()
+    v.now = 1_767_225_600_000_000_000
+    let work = files.Access { read: b"/work", write: b"/work" }
+    for dir in ["/work/sub", "/work/bin"] {
+        let made = try v.apply(work, files.Request { op: .Mkdir, path: std.bytes.of_str(dir), whole: true })
+        assert made is .Ok(_)
+    }
+    for (path, data, mode) in [("/work/a.txt", "beta\nalpha\nbeta\ngamma\n", 420u32), ("/work/sub/run.sh", "echo run\n", 493), ("/work/bin/build", "echo build\n", 493)] {
+        let put = try v.apply(work, files.Request { op: .Put, path: std.bytes.of_str(path), a: std.bytes.of_str(data) })
+        assert put is .Ok(_)
+        let set = try v.apply(work, files.Request { op: .Chmod, path: std.bytes.of_str(path), start: mode })
+        assert set is .Ok(_)
+    }
+    v
+}
+
+priv fn invocation(c: Case) -> Invocation {
+    Invocation {
+        argv: [b"-c".to_vec(), std.bytes.of_str(c.script)], files: true, cwd: b"/work".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec()
+        fuel: 20_000_000, memory: 64 << 20, hidden: if c.leaves { names(HANDED) } else { [] }
+    }
+}
+
+/// Inspects the script of a case, and runs it. Returns the report and the commands the run reached.
+priv fn told_and_reached(c: Case) -> (Told, Vec<Reach>) {
+    let seen = std.sync.Shared.new_mutex([])
+    let told = provide { files.Host.None, Commands.None } {
+        let options = if c.exec { InspectOptions {} } else { InspectOptions { registered: names(REGISTERED), python: true } }
+        let v = seeded_volume()
+        inspect(invocation(c), mut v, std.bytes.of_str(c.script), options) catch { _ => [] }
+    }
+    provide { files.Host.None, Commands = Watched(seen) } {
+        let v = seeded_volume()
+        let i = invocation(c)
+        let p = Process.new(Config {
+            argv: i.argv, name: b"bash".to_vec(), volume: .Some(v), cwd: i.cwd, read: i.read, write: i.write, hidden: i.hidden, fuel: i.fuel
+            memory: i.memory, host: !c.exec
+        })
+        while !p.advance(.None) {
+            let reply = match p.asks() { .Some(call) => spawned(call), .None => HostReply { status: .None } }
+            p.answer(reply)
+        }
+        assert !p.result().limited
+    }
+    let list = std.sync.Shared.with_mutex(seen, |mut l| std.mem.take(mut l))
+    std.sync.Shared.release_mutex(seen)
+    let read = try std.json.decode<Told>(std.text.from_utf8_lossy(told))
+    assert read is .Ok(_)
+    (match move read { .Ok(t) => t, .Err(_) => Told { complete: false, commands: [] } }, list)
+}
+
+/// The kind a report must have for a command, or nothing for a script or a path without a utility,
+/// which only running reveals.
+priv fn kind_of(c: Case, r: Reach) -> Option<str> {
+    match r.branch {
+        .Function => .Some("function")
+        .Builtin => .Some("builtin")
+        .Utility => .Some("utility")
+        .Script | .Path => .None
+        .None => {
+            let name = std.bytes.of_str(r.name)
+            if c.exec || c.leaves && is_listed(HANDED, name) { return .Some("unknown") }
+            let args: Vec<Vec<u8>> = []
+            for a in r.args { args.push(std.bytes.of_str(a)) }
+            .Some(if runs_python(name, args) { "utility" } else if is_listed(REGISTERED, name) { "tool" } else { "unknown" })
+        }
+    }
+}
+
+/// Whether the report has the command that a run reached, with its kind and arguments.
+priv fn is_covered(c: Case, told: Told, r: Reach) -> bool {
+    let want = kind_of(c, r)
+    for e in told.commands {
+        if e.kind == "dynamic" && c.dynamic { return true }
+        if e.name != .Some(r.name.clone()) { continue }
+        if e.kind == "dynamic" { return true }
+        if want != .Some(e.kind.clone()) { continue }
+        if e.argv is .Some(argv) && argv[1..] != r.args[..] { continue }
+        return true
+    }
+    false
+}
+
+/// Whether the report of a script without a dynamic block resolves every name, except one that an
+/// earlier command may have written.
+priv fn is_precise(told: Told) -> bool {
+    for e in told.commands { if e.kind == "dynamic" && e.reason != .Some("files") && e.reason != .Some("directory") { return false } }
+    told.complete
+}
+
+/// Whether the report has the verdict on a block's options.
+priv fn options_hold(told: Told, b: Block) -> bool {
+    for e in told.commands {
+        let .Some(argv) = e.argv else { continue }
+        let words = ""
+        for i in 0..argv.len() { words.push(if i > 0 { "|${argv[i]}" } else { argv[0].clone() }) }
+        if words != b.words { continue }
+        return e.kind == "dynamic" && e.reason == .Some("files") || e.options == .Some(b.options)
+    }
+    false
+}
+
+priv fn path_holds(told: Told, b: Block) -> bool {
+    for e in told.commands { for p in e.paths { if p.path == b.path { return p.allowed == .Some(b.allowed) } } }
+    false
+}
+
+/// What is wrong with the report of a case, or nothing.
+priv fn wrong(c: Case) -> str {
+    let (told, seen) = told_and_reached(c)
+    for r in seen { if !is_covered(c, told, r) { return "no entry for ${r.name}" } }
+    if !c.dynamic && !is_precise(told) { return "a command without a verdict" }
+    for b in c.blocks {
+        let name = b.utility()
+        if b.words != "" && !(c.leaves && is_listed(HANDED, std.bytes.of_str(name))) && !options_hold(told, b) { return "options of $name" }
+        if b.path != "" && !path_holds(told, b) { return "path ${b.path}" }
+    }
+    ""
+}
+
+test "the simulation of inspection draws the scripts that it draws in Zig" {
+    let all = ""
+    for seed in 0u64..2000 { all.push("#%%SEED $seed\n${drawn_case(seed).script}#%%END\n") }
+    // The digest of what `inspect_sim print 0 2000` prints.
+    assert std.enc.hex_str(files.digest(std.bytes.of_str(all))) == "b066171a38b77ac81791d59fd60536797f5ab10eb5ad81630f797448eb235e2b"
+}
+
+test "a report covers each command a run reaches, with its verdicts: seeds 0 to 1999" {
+    for seed in 0u64..2000 {
+        let c = drawn_case(seed)
+        assert "seed $seed: ${wrong(c)}\n${c.script}" == "seed $seed: \n${c.script}"
+    }
+}

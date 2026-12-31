@@ -84,6 +84,19 @@ pub struct Specs {
     defined: bool = false
 }
 
+priv fn held(text: Option<Vec<u8>>) -> u64 { match text { .Some(t) => t.len(), .None => 0 } }
+
+priv fn Named.size(n: Named) -> u64 {
+    let s = n.spec
+    2 * shell.PLACE + n.name.len() + held(s.glob) + held(s.words) + held(s.prefix) + held(s.suffix) + held(s.filter) + held(s.command) + held(s.function)
+}
+
+pub fn Specs.size(s: Specs) -> u64 {
+    let size: u64 = 0
+    for n in s.list { size += n.size() }
+    size
+}
+
 priv fn Specs.find(s: Specs, name: [u8]) -> Option<u64> {
     for i in 0..s.list.len() { if s.list[i].name[..] == name { return .Some(i) } }
     .None
@@ -230,9 +243,11 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
     }
     sh.completion.defined = true
     for name in names {
+        let one = Named { name: name.clone(), spec: r.spec.clone() }
+        sh.grow_state(one.size())?
         if sh.completion.find(name) is .Some(k) {
             sh.completion.list[k].spec = r.spec.clone()
-        } else { sh.completion.list.push(Named { name: name.clone(), spec: r.spec.clone() }) }
+        } else { sh.completion.list.push(one) }
     }
     .Some(0)
 }
@@ -402,7 +417,7 @@ pub fn compgen(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) ->
     if r.spec.array is .Some(name) {
         let v = sh.env.vars.ensure(sh.target(name))
         sh.env.vars.map.entries[v].value.clear_array()
-        for i in 0..all.len() { sh.env.vars.map.entries[v].value.set_index(i.to_i64(), all[i]) }
+        for i in 0..all.len() { sh.put_element(v, i.to_i64(), all[i])? }
     } else {
         for m in all { sh.print(1, [m[..], "\n"])? }
     }
@@ -482,7 +497,7 @@ priv fn push_words(mut sh: shell.Shell, list: [u8], word: [u8], mut out: Vec<Vec
 priv fn expand_words(mut sh: shell.Shell, list: [u8], mut out: Vec<Vec<u8>>) needs { shell.Host } fails { shell.Error } {
     let ifs = sh.ifs().to_vec()
     for piece in split_words(list, ifs) {
-        for b in shell.braces(plain_dollars(piece))? {
+        for b in shell.braces(plain_dollars(piece), sh.words_left())? {
             let subs = sh.runtime_subs(b, false)
             sh.push_fields(b, 0, subs, false, mut out)?
         }
