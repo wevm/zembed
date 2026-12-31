@@ -6,7 +6,7 @@
 # commit, for a machine without a release: the fork's tools/build-wevm-toolchain.sh writes one in
 # about 17 minutes on 4 cores, and needs clang and lld 22 ($BLOOD_CC).
 set -eu
-commit=b6d9ae1c3b8419cce15c15df02f9bf55a72cfb2a
+commit=79c3a96ce49a944a8640944fd781c74d646e7f8a
 version=0.0.28
 sums="36c78273e0ad5477a7cb2892e83e04e00bf12878a7c8cacdb491b5527de1d8ab  blood-0.0.28-linux-arm64.tar.gz
 092eece0201483ff31c0665cd287284823b623fa9024aa9e051471027758e614  blood-0.0.28-linux-x86_64.tar.gz
