@@ -145,7 +145,8 @@ priv fn parse(mut sh: shell.Shell, name: [u8], argv: [Vec<u8>]) -> Request needs
         let arg = argv[i][..]
         i += 1
         if arg == b"--" { break }
-        if arg.len() < 2 || arg[0] != '-' && arg[0] != '+' { i -= 1; break }
+        // Only `compopt` reads `+o`. Here bash takes a word with a plus as a name.
+        if arg.len() < 2 || arg[0] != '-' { i -= 1; break }
         r.given = true
         for k in 1..arg.len() {
             let c = arg[k]
@@ -161,7 +162,7 @@ priv fn parse(mut sh: shell.Shell, name: [u8], argv: [Vec<u8>]) -> Request needs
             }
             let value = if attached { arg[k + 1..] } else { argv[i][..] }
             if !attached { i += 1 }
-            valued(mut sh, name, mut r.spec, c, value, arg[0] == '+')?
+            valued(mut sh, name, mut r.spec, c, value)?
             break
         }
     }
@@ -183,14 +184,14 @@ priv fn flag(mut r: Request, c: u8, complete: bool) -> bool {
     complete
 }
 
-priv fn valued(mut sh: shell.Shell, name: [u8], mut spec: Spec, c: u8, value: [u8], off: bool) needs { shell.Host } fails { Refused } {
+priv fn valued(mut sh: shell.Shell, name: [u8], mut spec: Spec, c: u8, value: [u8]) needs { shell.Host } fails { Refused } {
     match c {
         'o' => {
             let .Some(k) = option_index(value) else {
                 sh.report([name, ": ", value, ": invalid option name"])
                 fail Refused { status: 2 }
             }
-            spec.options[k] = !off
+            spec.options[k] = true
         }
         'A' => {
             let .Some(k) = action_index(value) else {
@@ -355,7 +356,7 @@ pub fn compopt(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) ->
         if shell.has_byte("DEI", arg[1]) { special = first_special(special, arg[1]); continue }
         let attached = arg.len() > 2
         if arg[1] != 'o' || !attached && i >= argv.len() {
-            sh.report(["compopt: ", arg, ": invalid option"])
+            sh.report(["compopt: ", arg[..2], ": invalid option"])
             usage(mut sh, "compopt")
             return .Some(2)
         }
