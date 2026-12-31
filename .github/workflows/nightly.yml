@@ -13,8 +13,11 @@ permissions:
 jobs:
   # The startup images, which almost every program links.
   images:
-    name: Images
+    name: Images · ${{ matrix.image }}
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        image: [esnext, esnext-intl, web, web-intl, node, node-intl]
     timeout-minutes: 7
 
     steps:
@@ -27,8 +30,8 @@ jobs:
       - name: Record images
         uses: ./.github/actions/build
         with:
-          name: images
-          outputs: tools/host.sh images esnext
+          name: images${{ matrix.image != 'esnext' && format('-{0}', matrix.image) || '' }}
+          outputs: tools/host.sh images ${{ matrix.image }}
 
   # The programs and libraries that the suites below link, one per job. Linux builds those for macOS.
   outputs:
@@ -113,7 +116,7 @@ jobs:
       - name: Restore images
         uses: ./.github/actions/outputs
         with:
-          names: images
+          names: images${{ matrix.image != 'esnext' && format('-{0}', matrix.image) || '' }}
 
       - name: Build module
         uses: ./.github/actions/build

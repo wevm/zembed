@@ -91,6 +91,12 @@ fi
 export BLOOD_WASM_LD="$tree/wasm-ld" ZEMBED_LINK_DIR="${ZEMBED_LINK_DIR:-$work}" ZEMBED_LINK_EXPORTS="$work/exports"
 zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin="$BLOOD_WASM_LD"
 "$BLOOD_WASM_LD" --self-test
+# The program that packs the module builds beside it, which takes the longest.
+packer=
+if [ -z "${ZEMBED_LINK_ARCHIVE:-}" ]; then
+  (cd "$root" && blood build src/apps/wasm_pack --release -o "$work/wasm_pack") >"$work/packer" 2>&1 &
+  packer=$!
+fi
 (cd "$tree" && blood build "$entry" --release --emit cdylib --target wasm32-unknown-unknown \
   --opt z --strip-blame --lto full -o "$work/raw.wasm")
 [ -z "${ZEMBED_RAW:-}" ] || cp "$work/raw.wasm" "$ZEMBED_RAW"
@@ -109,7 +115,7 @@ if [ -z "$extensions" ]; then set -- --flatten --rereloop; else set -- --enable-
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
 
 # wasm_pack compresses the data segments and makes `zcc_unpack` the start function.
-(cd "$root" && blood build src/apps/wasm_pack --release -o "$work/wasm_pack")
+wait "$packer" || { cat "$work/packer" >&2; exit 1; }
 "$work/wasm_pack" 16777216 "$work/small.wasm" "$work/packed.wasm"
 
 # pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core. It

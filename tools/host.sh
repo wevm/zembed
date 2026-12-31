@@ -157,6 +157,14 @@ images)
   record "$2"
   echo "$store/python"
   echo "$store/realm-$name"
+  # The core modules link another image of Intl, whose host supplies the other locales.
+  case $2 in
+  *-intl)
+    images "$2" english
+    record "$2" english
+    echo "$store/realm-$name"
+    ;;
+  esac
   ;;
 swift)
   shift
