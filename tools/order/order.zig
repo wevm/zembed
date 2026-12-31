@@ -9,6 +9,13 @@
 //!     --target x86_64-unknown-linux-musl -o /tmp/$app; done)
 //! zig run tools/order/order.zig -- /tmp/zembed_cell /tmp/cell_snap
 //!
+//! With one program it writes `library.txt`, the order of the C library, from the shell's, Python's and
+//! the cell's bench scripts. The program is `library.c` beside this file on a library with symbols:
+//!
+//! tools/images.sh realm esnext && ZEMBED_SYMBOLS=1 tools/release.sh x86_64-unknown-linux-gnu /tmp/library.a
+//! cc -O1 -no-pie -Iinclude tools/order/library.c /tmp/library.a -lm -lpthread -o /tmp/library
+//! zig run tools/order/order.zig -- /tmp/library
+//!
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
 //! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
 //! sets the marks. The scripts come from `bench/workloads.txt`, so this runs at the repository's root.
@@ -82,12 +89,13 @@ const Function = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len == 2) return library(init, arena, args[1]);
     if (args.len != 3) return error.InvalidArguments;
     const cell: Command = &.{ args[1], null };
     const image = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .unlimited);
     const functions = try symbols(arena, image);
     var place: u32 = 0;
-    const cases = try scriptsOf(init, arena);
+    const cases = try scriptsOf(init, arena, workloads);
     for (cases, 0..) |script, i| {
         const request = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(.{ .id = "c0", .source = script.source }, .{})});
         try trace(functions, cell, request, @intCast(i), &place);
@@ -133,12 +141,62 @@ pub fn main(init: std.process.Init) !void {
     try dir.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
 }
 
+/// Writes the order of the C library, which no mark follows: every function of it compiles for speed.
+fn library(init: std.process.Init, arena: std.mem.Allocator, program: [:0]const u8) !void {
+    const dir = std.Io.Dir.cwd();
+    const functions = try symbols(arena, try dir.readFileAlloc(init.io, program, arena, .unlimited));
+    var place: u32 = 0;
+    var index: u32 = 0;
+    try trace(functions, &.{ program, "fs", "", null }, "", index, &place);
+    const suites = [_]struct { language: [:0]const u8, scripts: []const Script }{
+        .{ .language = "sh", .scripts = try scriptsOf(init, arena, "bench/shells/cases.txt") },
+        .{ .language = "py", .scripts = try filesOf(init, arena, "bench/python/workloads") },
+        .{ .language = "js", .scripts = try scriptsOf(init, arena, workloads) },
+    };
+    for (suites) |suite| for (suite.scripts) |script| {
+        index += 1;
+        try trace(functions, &.{ program, suite.language, try arena.dupeSentinel(u8, script.source, 0), null }, "", index, &place);
+        std.log.info("{s} {s}", .{ suite.language, script.name });
+    };
+    std.mem.sort(Function, functions, {}, Function.sooner);
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var listed: std.StringHashMapUnmanaged(void) = .empty;
+    for (functions) |f| {
+        if (f.runs == 0) break;
+        // The C library and the test program are no part of the library.
+        if (std.mem.indexOf(u8, f.name, "blood") == null and !std.mem.startsWith(u8, f.name, "z")) continue;
+        // `release.sh` orders the functions before it renames those that no host calls.
+        const name = stem(std.mem.cutPrefix(u8, f.name, "zembedcore.") orelse f.name);
+        const entry = try listed.getOrPut(arena, name);
+        if (!entry.found_existing) try out.writer.print("{s}\n", .{name});
+    }
+    try dir.writeFile(init.io, .{ .sub_path = "tools/order/library.txt", .data = out.written() });
+}
+
+/// Every file of the directory `path`, by name.
+fn filesOf(init: std.process.Init, arena: std.mem.Allocator, path: []const u8) ![]const Script {
+    var dir = try std.Io.Dir.cwd().openDir(init.io, path, .{ .iterate = true });
+    defer dir.close(init.io);
+    var list: std.ArrayList(Script) = .empty;
+    var entries = dir.iterate();
+    while (try entries.next(init.io)) |entry| {
+        const source = try dir.readFileAlloc(init.io, entry.name, arena, .unlimited);
+        try list.append(arena, .{ .name = try arena.dupe(u8, entry.name), .source = source });
+    }
+    std.mem.sort(Script, list.items, {}, struct {
+        fn before(_: void, a: Script, b: Script) bool {
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    }.before);
+    return list.items;
+}
+
 const Script = struct { name: []const u8, source: []const u8 };
 
 /// The cases of `workloads`, as `bench cells` reads them (src/apps/bench/text.blood): the lines
 /// `## KEY: VALUE` after `## case: NAME`, then the source, or a file beside it that `file` names.
-fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator) ![]const Script {
-    const text = try std.Io.Dir.cwd().readFileAlloc(init.io, workloads, arena, .unlimited);
+fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator, path: []const u8) ![]const Script {
+    const text = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .unlimited);
     var list: std.ArrayList(Script) = .empty;
     var blocks = std.mem.splitSequence(u8, text, "## case: ");
     _ = blocks.next();
@@ -150,8 +208,8 @@ fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator) ![]const Script {
             if (!std.mem.startsWith(u8, line, "## ")) break;
             _ = lines.next();
             const file = std.mem.cutPrefix(u8, line, "## file: ") orelse continue;
-            const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(workloads).?, file });
-            source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .unlimited);
+            const beside = try std.fs.path.join(arena, &.{ std.fs.path.dirname(path).?, file });
+            source = try std.Io.Dir.cwd().readFileAlloc(init.io, beside, arena, .unlimited);
         }
         try list.append(arena, .{ .name = name, .source = source orelse std.mem.trimEnd(u8, lines.rest(), "\n") });
     }

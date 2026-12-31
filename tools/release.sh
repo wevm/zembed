@@ -155,6 +155,22 @@ if [ -f "$tree/src/pyext/lib/libpyext.a" ]; then
   for object in "$work"/pyext/*; do mv "$object" "$work/objects/pyext-${object##*/}"; done
 fi
 
+if [ $format = elf ]; then
+  # A linker keeps the order of an object's sections, so the functions that a call enters lie
+  # together. A process reads its text in windows of 64 KiB, each for one page fault. Each function
+  # keeps a section of its own, which a linker can drop. A name that the list lacks, or that no longer
+  # exists, changes only its place.
+  "$nm" --defined-only --just-symbol-name "$work/objects/prelink.o" |
+    awk 'NR == FNR {
+        if ($0 !~ /^(__)?blood/) next
+        stem = $0; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
+        names[stem] = names[stem] $0 "\n"; next }
+      { printf "%s", ($1 in names) ? names[$1] : $1 "\n" }' - "$tools/order/library.txt" |
+    awk 'BEGIN { print "SECTIONS {" } { printf "\".text.%s\" : { *(\".text.%s\") }\n", $0, $0 } END { print "}" }' >"$work/order"
+  "${ZEMBED_LLD:-ld.lld-22}" -r -T "$work/order" -o "$work/ordered.o" "$work/objects/prelink.o"
+  mv "$work/ordered.o" "$work/objects/prelink.o"
+fi
+
 # Only the symbols of include/zembed.h keep their names, so a program can link a second library
 # that Blood built.
 prefix=
