@@ -20,7 +20,7 @@ const SCRAPS: [str; 167] = [
 
 priv fn scraps(mut t: std.Tape, max: u64) -> Vec<u8> {
     let out: Vec<u8> = []
-    for _ in 0..t.pick(max) {
+    for _ in 0..t.pick(max + 1) {
         // A rare byte of any kind, which may be no UTF-8.
         if t.pick(40) == 39 { out.push(1 + t.pick(255).to_u8()) } else { out.push_str(SCRAPS[t.pick(SCRAPS.len())]) }
     }

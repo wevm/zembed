@@ -52,7 +52,7 @@ test "a tree sorts as if it ended in a slash" {
 
 fn bytes_of(mut t: std.Tape, most: u64) -> Vec<u8> {
     let out: Vec<u8> = []
-    for _ in 0..t.pick(most) { out.push(t.pick(256).to_u8()) }
+    for _ in 0..t.pick(most + 1) { out.push(t.pick(256).to_u8()) }
     out
 }
 

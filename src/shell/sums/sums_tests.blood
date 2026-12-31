@@ -42,7 +42,7 @@ test "digests at the edges of a block" {
 
 fn bytes_of(mut t: std.Tape, alphabet: str, most: u64) -> Vec<u8> {
     let out: Vec<u8> = []
-    for _ in 0..t.pick(most) { out.push(alphabet.byte(t.pick(alphabet.len()))) }
+    for _ in 0..t.pick(most + 1) { out.push(alphabet.byte(t.pick(alphabet.len()))) }
     out
 }
 

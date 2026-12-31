@@ -49,7 +49,7 @@ fn joined(lines: [Vec<u8>]) -> Vec<u8> {
 
 fn lines_of(mut t: std.Tape, most: u64) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    for _ in 0..t.pick(most) { out.push(std.bytes.of_str(["a", "b", "", "f()", " x", "+"][t.pick(6)])) }
+    for _ in 0..t.pick(most + 1) { out.push(std.bytes.of_str(["a", "b", "", "f()", " x", "+"][t.pick(6)])) }
     out
 }
 
