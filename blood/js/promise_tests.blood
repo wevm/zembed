@@ -392,3 +392,16 @@ test "a damaged promise leaves the model" {
         verify.breaks(name, sp.try_conform(space, mut engine, .{ name: "jobs" }), .{}).assert_caught()
     }
 }
+
+// A resolved promise can still be pending, on the promise it adopted.
+test "a settling function changes nothing once either of the pair ran" {
+    let w = js.run.world_tests.world("globalThis.log = []; const show = (name, p) => { p.then(v => { log.push(name + ' ok ' + v) }, e => { log.push(name + ' no ' + e) }) }")
+    w.script("show('adopts', new Promise((a, b) => { a(Promise.resolve(1)); b(2) }))")
+    w.script("show('rejects', new Promise((a, b) => { b(3); a(4) }))")
+    w.script("show('throws', new Promise((a) => { a(Promise.resolve(5)); throw 6 }))")
+    let status = js.engine.run_jobs(mut w.vm)
+    assert status == .Done
+    w.script("globalThis.log = log.sort().join()")
+    let log = w.global("log")
+    assert js.run.world_tests.text(w.vm, log) == "adopts ok 1,rejects no 3,throws ok 5"
+}
