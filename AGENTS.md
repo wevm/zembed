@@ -141,7 +141,7 @@ Answer these in order before writing code. If one has no answer yet, write the c
 Each upstream is pinned in `oracle.lock` and has one job. `tools/oracle.sh NAME` fetches one.
 
 - **ECMA-262 and test262** decide semantics. `repo run test:js` runs djs's active set of test262, and Test262's workflow moves the pin.
-- **djs** (`earendil-works/djs` `21eda41a`, MIT or Apache-2.0, `src/intl/LICENSE-djs`) owns the engine's design: NaN-boxed values, a relocatable heap of 32-bit offsets, fuel, snapshots, and the builtins' structure. Its recorded output settles behavior where the recorded replies depart from ECMA-262.
+- **djs** (`earendil-works/djs` `21eda41a`, MIT or Apache-2.0, `src/LICENSE-djs`) owns the engine's design: NaN-boxed values, a relocatable heap of 32-bit offsets, fuel, snapshots, and the builtins' structure. Its recorded output settles behavior where the recorded replies depart from ECMA-262.
 - **Recorded replies.** quickjs-ng at `a71d444b` was the live oracle of `tests/js` until jxom removed it. Its replies stay frozen in `tests/js/*.out` and in each graph's `expect`. A new or edited case needs replies written by hand from ECMA-262 or djs, never from the engine.
 - **bash 5.3.9 and CPython 3.15** own the goldens of `tests/shell` and `tests/python`. RustPython's list of passing tests sets the floor of regrtest.
 - **Release v0.46.1** is the frozen reference of the port. See [Reference engine](#reference-engine).
