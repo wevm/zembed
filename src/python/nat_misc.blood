@@ -1554,7 +1554,7 @@ priv fn sum_items(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         let total = start.as_small()
         while i < items.n {
             let .Some(n) = sum_int(vm.heap.at(items, i)) else { break }
-            total = total.checked_add(n) catch { _ => return python.NONE }
+            total = total.checked_add(n) catch { std.Overflow { .. } => return python.NONE }
             i += 1
         }
         if i == items.n { return python.num.from_i64(mut vm, total)? }

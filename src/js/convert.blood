@@ -91,10 +91,13 @@ pub fn Vm.host_call_error(mut vm: Vm) { vm.set_type_error("a synchronous host ca
 pub fn Vm.conversion_error(mut vm: Vm) { vm.set_type_error("cannot convert an object to a primitive here") }
 
 fn Vm.set_type_error(mut vm: Vm, message: [u8]) {
-    let e = vm.new_error(vm.realm.type_error, message) catch {
-        _ => Value.object(vm.realm.oom),
+    let error = vm.new_error(vm.realm.type_error, message) catch {
+        e => {
+            assert e == .NeedGc
+            Value.object(vm.realm.oom)
+        },
     }
-    vm.exception = e
+    vm.exception = error
 }
 
 /// The primitive a pending instruction converted object `v` to, or `NeedJs` with `v` and `hint`

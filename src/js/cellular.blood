@@ -271,7 +271,6 @@ fn seeded_bytes(mut vm: js.Vm, input: js.Value) -> Option<js.Value> {
     if count > 65_536 || !vm.compiles { return .Some(js.UNDEFINED) }
     let out: Vec<u8> = []
     out.push('[')
-    let before = vm.random_state
     let word: u64 = 0
     for i in 0..count {
         if i % 8 == 0 { word = js.natives.next_random(mut vm) }

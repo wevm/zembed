@@ -460,7 +460,8 @@ pub fn Cell.set_sources(mut c: Cell, sources: Option<Sources>) needs { Host } {
 /// origin the realm shows.
 fn Cell.restart_web(mut c: Cell) needs { Host } {
     if c.isolated { return }
-    c.start_web() catch { _ => {} }
+    let started = try c.start_web()
+    if started is .Err(e) { assert e == .OutOfMemory }
 }
 
 /// Makes the run repeatable before it starts: `Date` reads `started_at` until `advance` or a

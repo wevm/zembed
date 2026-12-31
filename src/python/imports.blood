@@ -815,7 +815,11 @@ pub fn imported(source: [u8]) -> Vec<Vec<u8>> {
     let a = python.Arena.new()
     let src = a.text(source)
     let p = python.parser.Parser.init(mut a, src)
-    p.begin() catch { _ => return [] }
+    let begun = try p.begin()
+    if begun is .Err(e) {
+        assert e == .SyntaxError || e == .IndentationError
+        return []
+    }
     let tree = match try p.module() {
         .Ok(v) => v,
         .Err(_) => return [],

@@ -68,7 +68,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
             let m = shell.awk.machine(p.clone())?
             let ran = try execute(mut m, mut sh, o)
             // A fatal error ends the run with its message in the machine.
-            if ran is .Err(e) { if !(e is .Discard) || m.message.is_empty() { fail e.clone() } } else if ran is .Ok(status) { return status }
+            if ran is .Err(e) { if !(e is .Discard) || m.message.is_empty() { fail e } } else if ran is .Ok(status) { return status }
             sh.print(2, [m.message])?
             2
         }

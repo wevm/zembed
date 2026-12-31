@@ -164,7 +164,14 @@ priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) need
 /// Writes at the read position of a file that `<>` opened.
 priv fn Shell.write_at(mut sh: Shell, o: u32, i: u32, bytes: [u8]) needs { Host } fails { Error } {
     let path = sh.k.outs[o].path.clone()
-    let old = try { sh.read_path(path)? } catch { _ => sh.k.ins[i].data.clone() }
+    // A file that is gone or cannot be read is what the descriptor read when it opened.
+    let old = match try sh.read_path(path) {
+        .Ok(data) => data
+        .Err(e) => {
+            assert e is .File(_) | .OutOfMemory | .Limit
+            sh.k.ins[i].data.clone()
+        }
+    }
     let at = std.num.min(sh.k.ins[i].pos, old.len())
     let text = old[..at].to_vec()
     text.push_bytes(bytes)

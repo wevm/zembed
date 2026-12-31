@@ -136,8 +136,9 @@ fn push_message(mut vm: js.Vm, value: js.Value, mut message: Vec<u8>) fails { Er
         let name = vm.key("message") catch {
             _ => { fail .OutOfMemory },
         }
+        // A `message` behind a getter or a proxy, or one the heap has no room for, reports nothing.
         text = vm.get_prop(value, name) catch {
-            _ => js.UNDEFINED,
+            js.Error.Throw | js.Error.NeedGc | js.Error.NeedJs | js.Error.NeedHost => js.UNDEFINED,
         }
     }
     if text.is_string() { vm.heap.push_utf8(text.payload(), mut message) }

@@ -85,6 +85,10 @@ fn run_name(id: Option<Vec<u8>>) -> Vec<u8> needs { Host } fails { Error } {
         if !valid_run(text) { fail .Unsupported }
         return text.clone()
     }
+    random_name()
+}
+
+fn random_name() -> Vec<u8> needs { Host } {
     let out: Vec<u8> = []
     for b in Host.entropy(8) { out.push_hex(b.to_u64(), 2, .Lower) }
     out
