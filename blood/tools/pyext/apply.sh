@@ -1,8 +1,8 @@
 #!/bin/sh
 # blood/tools/pyext/apply.sh TREE DIR [ZIG_OPTION...] - link the C extension directories in DIR into a copy
-# of `blood`, as `-Dpy-ext=DIR` links them into the Zig core (src/build/capi.zig).
+# of `blood`.
 #
-# The build of the Zig core compiles the objects, with the C half of the bridge in blood/pyext/c as one
+# build.zig beside this file compiles the objects, with the C half of the bridge in blood/pyext/c as one
 # more directory, into an archive that the package `pyext` links. The tree then names the extensions
 # (python/features.blood), and its C library serves them. Set ZEMBED_CAPI_CHECK=1 for the red zones of a
 # test build.
@@ -34,7 +34,8 @@ ln -s "$root/src/python/capi" "$work/ext/zembed-bridge/capi"
 # Zig's compiler writes no dependency file for a source with `#embed`, so the bytes are a C text.
 od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$work/ext/zembed-bridge/helpers.inc"
 echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$work/ext/zembed-bridge/defines"
-(cd "$root" && zig build blood-pyext -Dpy-ext="$work/ext" --prefix "$work/out" "$@")
+zig build --build-file "$here/build.zig" --cache-dir "$root/.zig-cache" -Droot="$root" -Dpy-ext="$work/ext" \
+  --prefix "$work/out" "$@"
 mkdir -p "$tree/pyext/lib"
 # On wasm the C runtime is an archive of its own.
 {
