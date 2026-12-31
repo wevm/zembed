@@ -302,12 +302,18 @@ pub fn Heap.link(h: Heap, at: u32) -> u32 { h.u32_at(at + 20) }
 @inline(always)
 pub fn Heap.set_link(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 20, x) }
 
-/// Writes a new cell's header.
+/// Writes a new cell's header behind one bounds check.
 @inline(always)
 priv fn Heap.put_header(mut h: Heap, at: u32, kind: Kind, cls: u32, size: u32) {
-    h.put_u64(at, kind.tag() | (size.to_u64() << 32))
-    h.put_u64(at + 8, cls.to_u64())
-    h.put_u64(at + 16, 0)
+    let from = at.to_u64()
+    store_header(mut h.bytes[from..from + 24], kind.tag() | (size.to_u64() << 32), cls.to_u64())
+}
+
+@inline(always)
+priv fn store_header(mut out: [u8], first: u64, cls: u64) {
+    std.bytes.store_u64_le_slice(mut out, 0, first)
+    std.bytes.store_u64_le_slice(mut out, 8, cls)
+    std.bytes.store_u64_le_slice(mut out, 16, 0)
 }
 
 /// The cell's identity, assigned on first use.
@@ -358,8 +364,7 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, cls: u32, size: u32) -> u32 fails { E
     let end = h.top
     if kind == .Str {
         h.put_u64(end - 8, 0)
-        h.put_u64(at + 24, 0)
-        h.put_u64(at + 32, 0)
+        h.put_str_fields(at, 0)
         return at
     }
     h.zero(at + HEADER_SIZE, end)
@@ -432,6 +437,91 @@ pub fn Heap.take_frame(mut h: Heap, size: u32, cls: u32) -> Option<u32> {
     h.frames[slot] = 0
     h.put_header(at, .Frame, cls, size)
     .Some(at)
+}
+
+/// The offset of a kept frame of `size` bytes, or of new room for one, or 0 when the heap is full.
+/// The caller writes the header.
+@inline(always)
+pub fn Heap.room_for_frame(mut h: Heap, size: u32) -> u32 {
+    assert size % 8 == 0
+    let slot = (size >> 3) % FRAME_SLOTS
+    let kept = h.frames[slot]
+    if kept != 0 {
+        assert h.kind(kept) == .Frame
+        if h.size(kept) == size {
+            h.frames[slot] = 0
+            return kept
+        }
+    }
+    if h.top > h.limit || size > h.limit - h.top { return 0 }
+    let at = h.top
+    h.top += size
+    at
+}
+
+/// What a new frame holds below its stack: `locals` and `stack` are the indexes of its first local
+/// and of its first operand.
+@derive(Copy)
+pub struct FrameHead {
+    size: u32
+    class: u32
+    code: u32
+    globals: Value
+    back: u32
+    locals: u32
+    stack: u32
+}
+
+/// Writes the frame at `at` up to its stack, as `call.new_frame` does with the mode `Call`, with every
+/// local empty.
+@inline(always)
+pub fn Heap.write_frame(mut h: Heap, at: u32, head: FrameHead) {
+    let from = at.to_u64()
+    put_frame(mut h.bytes[from..from + head.size.to_u64()], head)
+}
+
+/// `write_frame` on the frame's bytes, whose length the first assertion ties to the constant offsets.
+@inline(always)
+priv fn put_frame(mut out: [u8], head: FrameHead) {
+    assert out.len() >= 128
+    std.bytes.store_u64_le_slice(mut out, 0, Kind.Frame.tag() | (head.size.to_u64() << 32))
+    std.bytes.store_u64_le_slice(mut out, 8, head.class.to_u64())
+    std.bytes.store_u64_le_slice(mut out, 16, 0)
+    // The fields from `F_CODE` to `F_TPC`, in order.
+    std.bytes.store_u64_le_slice(mut out, 24, Vm.make_ref(head.code).bits)
+    std.bytes.store_u64_le_slice(mut out, 32, head.globals.bits)
+    std.bytes.store_u64_le_slice(mut out, 40, NONE.bits)
+    std.bytes.store_u64_le_slice(mut out, 48, Vm.make_ref(head.back).bits)
+    std.bytes.store_u64_le_slice(mut out, 56, int(0).bits)
+    std.bytes.store_u64_le_slice(mut out, 64, int(head.stack.to_i64()).bits)
+    std.bytes.store_u64_le_slice(mut out, 72, int(0).bits)
+    std.bytes.store_u64_le_slice(mut out, 80, PLAIN_CALL.bits)
+    std.bytes.store_u64_le_slice(mut out, 88, int(0).bits)
+    std.bytes.store_u64_le_slice(mut out, 96, NONE.bits)
+    std.bytes.store_u64_le_slice(mut out, 104, NONE.bits)
+    std.bytes.store_u64_le_slice(mut out, 112, int(AT_RESUME.to_i64()).bits)
+    std.bytes.store_u64_le_slice(mut out, 120, int(0).bits)
+    assert F_HEAD <= head.locals
+    assert head.locals <= head.stack
+    let end = (HEADER_SIZE + head.stack * 8).to_u64()
+    let i = (HEADER_SIZE + F_HEAD * 8).to_u64()
+    while i < end {
+        std.bytes.store_u64_le_slice(mut out, i, EMPTY.bits)
+        i += 8
+    }
+}
+
+/// Copies `n` words from the byte offset `from` to `to`, a few that do not overlap.
+@inline(always)
+pub fn Heap.copy_words(mut h: Heap, to: u32, from: u32, n: u32) {
+    move_words(mut h.bytes[..], to.to_u64(), from.to_u64(), n.to_u64())
+}
+
+@inline(always)
+priv fn move_words(mut arena: [u8], to: u64, from: u64, n: u64) {
+    for i in 0..n {
+        std.bytes.store_u64_le_slice(mut arena, to + i * 8, std.bytes.load_u64_le(arena, from + i * 8))
+    }
 }
 
 /// Shrinks the last cell allocated, a raw one at `at`, to `size` bytes with its header, and gives
@@ -651,10 +741,24 @@ pub fn Heap.new_str(mut h: Heap, cls: u32, bytes: [u8], chars: u32) -> u32 fails
 /// A string cell for `len` bytes that the caller writes before the next allocation.
 pub fn Heap.str_cell(mut h: Heap, cls: u32, len: u64, chars: u32) -> u32 fails { Error } {
     assert len <= 0xFFFF_FFFF - 64
-    let at = h.alloc(.Str, cls, STR_SIZE + len.to_u32())?
-    h.set_str_len(at, len.to_u32())
-    h.set_chars(at, chars)
+    let at = h.bump(.Str, cls, STR_SIZE + len.to_u32())?
+    h.put_u64(h.top - 8, 0)
+    h.put_str_fields(at, len | chars.to_u64() << 32)
     at
+}
+
+/// Writes the fields of a string cell between its header and its text: `counts`, the bytes and the
+/// characters of the text in one word, and no hash yet.
+@inline(always)
+priv fn Heap.put_str_fields(mut h: Heap, at: u32, counts: u64) {
+    let from = at.to_u64() + 24
+    store_pair(mut h.bytes[from..from + 16], counts, 0)
+}
+
+@inline(always)
+priv fn store_pair(mut out: [u8], a: u64, b: u64) {
+    std.bytes.store_u64_le_slice(mut out, 0, a)
+    std.bytes.store_u64_le_slice(mut out, 8, b)
 }
 
 // Bytes and raw cells.

@@ -52,11 +52,7 @@ mkdir "$work/objects"
 
 # `order/clang` orders the functions of a Linux link the same way. A macOS symbol starts with `_`.
 "${ZEMBED_NM:-llvm-nm-22}" --defined-only --just-symbol-name "$work"/objects/* 2>/dev/null |
-  awk 'NR == FNR {
-      if ($0 !~ /^_(__)?blood/) next
-      stem = substr($0, 2); sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
-      names[stem] = names[stem] $0 "\n"; next }
-    { printf "%s", ($1 in names) ? names[$1] : "_" $1 "\n" }' - "$tools/order/functions.txt" >"$work/order"
+  awk -v prefix=_ -f "$tools/order/names.awk" - "$tools/order/functions.txt" >"$work/order"
 sed -E "s/, *arm64e.x1-[a-z]+//g; s/arm64e.x1-[a-z]+,? *//g; s/arm64e-macos/arm64-macos/g" \
   "$lib/darwin/libSystem.tbd" >"$work/libSystem.tbd"
 "${ZEMBED_LD64:-ld64.lld-22}" -arch $apple -platform_version macos $version $version -dead_strip -S -x \

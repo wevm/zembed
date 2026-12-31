@@ -616,33 +616,31 @@ priv fn takes_upper(mode: Case, c: u32, first: bool, in_word: bool) -> bool {
     }
 }
 
-/// The case mapping of `bytes` and its count of code points. U+00DF becomes `SS` or `Ss` in
-/// upper case.
-priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
+/// The case mapping of `bytes`, which hold `count` code points, and its own count of them. U+00DF
+/// becomes `SS` or `Ss` in upper case.
+priv fn case_map(mode: Case, bytes: [u8], count: u64) -> (Vec<u8>, u64) {
+    let chars = count
     let out: Vec<u8> = []
-    out.reserve(bytes.len() + 16)
+    out.reserve(bytes.len())
     let simple = mode == .Upper || mode == .Lower
     let i: u64 = 0
-    let chars: u64 = 0
     let first = true
     let in_word = false
     while i < bytes.len() {
         if simple && bytes[i] < 0x80 {
-            // ASCII maps by one bit and leaves the code point count alone.
+            // ASCII maps by one bit.
             let end = std.bytes.find_non_ascii(bytes, i, bytes.len())
             let at = out.len()
             out.push_bytes(bytes[i..end])
             ascii_case(mut out[..], at, at, end - i, mode == .Upper)
-            chars += end - i
             i = end
             continue
         }
         if simple {
-            chars = mixed_case(mode == .Upper, bytes, mut out, i, chars)
+            chars += if mode == .Upper { mixed_case(true, bytes, mut out, i) } else { mixed_case(false, bytes, mut out, i) }
             break
         }
         let c = python.text.next_cp(bytes, mut i)
-        chars += 1
         let upper = takes_upper(mode, c, first, in_word)
         if c == 0xDF && (upper || mode == .Swap) {
             out.push_bytes(if mode == .Title || mode == .Capitalize { b"Ss" } else { b"SS" })
@@ -658,61 +656,62 @@ priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
     (out, chars)
 }
 
-/// Finishes `case_map` for upper and lower case from byte `from` of `bytes`, whose earlier
-/// bytes and code points are `out` and `before`, and returns the count of code points. No mapping takes more bytes than its source.
-priv fn mixed_case(upper: bool, bytes: [u8], mut out: Vec<u8>, from: u64, before: u64) -> u64 {
+/// Finishes `case_map` for upper and lower case from byte `from` of `bytes`, whose earlier bytes are
+/// `out`, and returns how many code points the mapping adds. No mapping takes more bytes than its
+/// source.
+@inline(always)
+priv fn mixed_case(upper: bool, bytes: [u8], mut out: Vec<u8>, from: u64) -> u64 {
     let i = from
     let at = out.len()
-    let chars = before
-    // Room for what follows, which the loop writes over, and for the last sixteen lanes.
+    let added: u64 = 0
+    // Room for what follows, which the loop writes over.
     out.push_bytes(bytes[from..])
-    out.push_bytes(b"0123456789abcdef")
     while i < bytes.len() {
-        if i + 16 <= bytes.len() {
-            let (done, count) = latin_chunk(upper, bytes, i, mut out[..], at)
-            if done > 0 {
-                i += done
-                at += done
-                chars += count
-                continue
-            }
-        }
-        let c = python.text.next_cp(bytes, mut i)
-        chars += 1
-        if upper && c == 0xDF {
-            out[at] = 'S'
-            out[at + 1] = 'S'
-            at += 2
-            chars += 1
+        if bytes.len() - i >= 16 && latin_chunk(upper, bytes, i, mut out[..], at) {
+            i += 16
+            at += 16
             continue
         }
-        let to = if upper { python.text.upper_cp(c) } else { python.text.lower_cp(c) }
-        at += python.text.encode_cp(to, mut out[at..]).to_u64()
+        // The chunk before may have ended inside a code point, whose first byte it copied.
+        while bytes[i] & 0xC0 == 0x80 {
+            i -= 1
+            at -= 1
+        }
+        let end = std.num.min(i + 16, bytes.len())
+        while i < end {
+            let c = python.text.next_cp(bytes, mut i)
+            if upper && c == 0xDF {
+                out[at] = 'S'
+                out[at + 1] = 'S'
+                at += 2
+                added += 1
+                continue
+            }
+            let to = if upper { python.text.upper_cp(c) } else { python.text.lower_cp(c) }
+            at += python.text.encode_cp(to, mut out[at..]).to_u64()
+        }
     }
     out.truncate(at)
-    chars
+    added
 }
 
-/// Maps the sixteen bytes at `i`, which starts a code point, into `out` at `at`. Returns the
-/// bytes before a sequence that ends past them and their code points, or 0 when a code point
-/// other than ASCII and Latin-1 can map, or changes its first byte.
-///
-/// A Latin-1 letter changes its second byte by 0x20. The lanes stored past the returned count
-/// hold bytes that the next pass writes again.
-@inline
-priv fn latin_chunk(upper: bool, bytes: [u8], i: u64, mut out: [u8], at: u64) -> (u64, u64) {
+/// Maps the sixteen bytes at `i` into `out` at `at`, or returns false when a code point other than
+/// ASCII and Latin-1 can map, or changes its first byte. The bytes may start and end inside a code
+/// point: a Latin-1 letter changes its second byte alone, by 0x20.
+@inline(always)
+priv fn latin_chunk(upper: bool, bytes: [u8], i: u64, mut out: [u8], at: u64) -> bool {
     let x = std.simd.u8x16.load_slice(bytes, i)
     let zero = std.simd.u8x16.splat(0)
     let prev = if i > 0 { std.simd.u8x16.load_slice(bytes, i - 1) } else { std.simd.u8x16.alignr(zero, x, 15) }
     let after_c3 = std.simd.u8x16.in_range(prev, 0xC3, 0xC3)
     let other = std.simd.u8x16.in_range(x, 0xC4, 0xDF) | std.simd.u8x16.in_range(x, 0xEF, 0xEF)
-    if other.any() { return (0, 0) }
     if upper {
         // The letters U+00DF, U+00FF and U+00B5 leave Latin-1.
         let leaves = after_c3 & (std.simd.u8x16.in_range(x, 0x9F, 0x9F) | std.simd.u8x16.in_range(x, 0xBF, 0xBF))
         let micro = std.simd.u8x16.in_range(prev, 0xC2, 0xC2) & std.simd.u8x16.in_range(x, 0xB5, 0xB5)
-        if (leaves | micro).any() { return (0, 0) }
+        other = other | leaves | micro
     }
+    if other.any() { return false }
     let first: u8 = if upper { 'a' } else { 'A' }
     // Upper case moves U+00E0 to U+00FE, and lower case U+00C0 to U+00DE, but not U+00F7 and
     // U+00D7. Both ways flip the bit 0x20 of the second byte.
@@ -722,17 +721,7 @@ priv fn latin_chunk(upper: bool, bytes: [u8], i: u64, mut out: [u8], at: u64) ->
     let flips = std.simd.u8x16.in_range(x, first, first + 25) | latin
     let bits = std.simd.u8x16.select(flips, std.simd.u8x16.splat(0x20), zero)
     std.simd.u8x16.store_slice(x ^ std.simd.u8x16.select(sign, zero, bits), mut out, at)
-    let n: u64 = if bytes[i + 15] >= 0xC0 {
-        15
-    } else if bytes[i + 14] >= 0xE0 {
-        14
-    } else if bytes[i + 13] >= 0xF0 {
-        13
-    } else {
-        16
-    }
-    let rest = std.simd.boolx16.bitmask(std.simd.u8x16.in_range(x, 0x80, 0xBF)) & ((1 << n) - 1).to_u32()
-    (n, n - rest.popcount().to_u64())
+    true
 }
 
 /// Copies `n` ASCII bytes of `mem` in upper or lower case, sixteen at a time.
@@ -769,7 +758,7 @@ priv fn map_case(
         vm.heap.set_chars(cell, s.n)
         return python.ref(cell)
     }
-    let (mapped, chars) = case_map(mode, vm.heap.view(s))
+    let (mapped, chars) = case_map(mode, vm.heap.view(s), python.text.len(vm, v).to_u64())
     let size = mapped.len().to_u32()
     if size <= s.n {
         vm.heap.put_bytes(python.Span { at: vm.heap.text(cell).at, n: size }, mapped)
@@ -1738,7 +1727,7 @@ priv fn check_cases(source: [u8]) needs { std.test.Asserts } {
             let to = if upper { python.text.upper_cp(c) } else { python.text.lower_cp(c) }
             want.push_bytes(tmp[..python.text.encode_cp(to, mut tmp)])
         }
-        let (text, chars) = case_map(if upper { .Upper } else { .Lower }, source)
+        let (text, chars) = case_map(if upper { .Upper } else { .Lower }, source, python.text.count_chars(source).to_u64())
         assert(text == want)
         assert(chars == count)
     }

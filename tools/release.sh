@@ -28,6 +28,7 @@ clang=${ZEMBED_CLANG:-clang-22}
 nm=${ZEMBED_NM:-llvm-nm-22}
 ar=${ZEMBED_AR:-llvm-ar-22}
 objcopy=${ZEMBED_OBJCOPY:-llvm-objcopy-22}
+ld=${ZEMBED_LD:-ld.lld-22}
 
 # `target` is Blood's name, `format` the object format, and `triple` Clang's for `abi.c`.
 sqlite=0
@@ -160,14 +161,10 @@ if [ $format = elf ]; then
   # together. A process reads its text in windows of 64 KiB, each for one page fault. Each function
   # keeps a section of its own, which a linker can drop. A name that the list lacks, or that no longer
   # exists, changes only its place.
-  "$nm" --defined-only --just-symbol-name "$work/objects/prelink.o" |
-    awk 'NR == FNR {
-        if ($0 !~ /^(__)?blood/) next
-        stem = $0; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
-        names[stem] = names[stem] $0 "\n"; next }
-      { printf "%s", ($1 in names) ? names[$1] : $1 "\n" }' - "$tools/order/library.txt" |
-    awk 'BEGIN { print "SECTIONS {" } { printf "\".text.%s\" : { *(\".text.%s\") }\n", $0, $0 } END { print "}" }' >"$work/order"
-  "${ZEMBED_LLD:-ld.lld-22}" -r -T "$work/order" -o "$work/ordered.o" "$work/objects/prelink.o"
+  "$nm" --defined-only --just-symbol-name "$work/objects/prelink.o" >"$work/symbols"
+  awk -f "$tools/order/names.awk" "$work/symbols" "$tools/order/library.txt" |
+    awk 'BEGIN { print "SECTIONS {" } !seen[$0]++ { printf "\".text.%s\" : { *(\".text.%s\") }\n", $0, $0 } END { print "}" }' >"$work/order.ld"
+  "$ld" -r -T "$work/order.ld" -o "$work/ordered.o" "$work/objects/prelink.o"
   mv "$work/ordered.o" "$work/objects/prelink.o"
 fi
 

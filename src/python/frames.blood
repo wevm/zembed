@@ -17,12 +17,13 @@ const CELL_SIZE: u32 = HEADER_SIZE + 8
 const QUICK_VALUES: u32 = 192
 /// The most cell variables a quick call creates.
 const QUICK_CELLS: u32 = 8
-const PLAIN_CALL: Value = int(Mode.Call.tag().to_i64())
+pub const PLAIN_CALL: Value = int(Mode.Call.tag().to_i64())
 
-/// Enters `func` with the arguments `args` from the window `w`, whose stack drops to `base` and
-/// which resumes at `next`.
-@inline(always)
-pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64, next: u64) -> Option<Window> {
+/// Enters `func` with the `argc` arguments at the byte offset `args`, and returns the function's code
+/// object in `code_sites`. The caller of a success saves where the frame it leaves goes on. The arguments
+/// come as two integers, since a struct would travel through memory.
+@inline(never)
+pub fn Vm.enter_function(mut vm: Vm, func: u32, args: u32, argc: u32) -> Option<u32> {
     let parts = vm.cell_values(func)
     // A `__code__` assignment stores any value, so the kind of the code is checked.
     let code = vm.heap.at(parts, FN_CODE)
@@ -30,11 +31,11 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
     let owner = Vm.ref_of(code)
     let site = vm.code_site(owner)
     let layout = vm.code_sites[site].layout
-    if layout.flags & PACKS != 0 || layout.kwonly != 0 || args.n > layout.argcount { return .None }
+    if layout.flags & PACKS != 0 || layout.kwonly != 0 || argc > layout.argcount { return .None }
     if layout.frame_size > QUICK_VALUES { return .None }
     let defaults = NO_VALS
-    if args.n < layout.argcount {
-        let .Some(last) = vm.last_defaults(vm.heap.at(parts, FN_DEFAULTS), layout.argcount - args.n) else { return .None }
+    if argc < layout.argcount {
+        let .Some(last) = vm.last_defaults(vm.heap.at(parts, FN_DEFAULTS), layout.argcount - argc) else { return .None }
         defaults = last
     }
     // The cells come first, so a frame that does not fit drops them with it.
@@ -44,11 +45,24 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
         let .Some(first) = vm.new_cells(layout.ncells) else { return .None }
         cells = first
     }
-    let .Some(frame) = vm.push_frame(owner, layout, vm.heap.at(parts, FN_GLOBALS), args, defaults) else {
+    let size = HEADER_SIZE + layout.frame_size * 8
+    let frame = vm.heap.room_for_frame(size)
+    if frame == 0 {
         vm.heap.top = top
         return .None
     }
-    let vals = vm.cell_values(frame)
+    assert vm.throw_into == NONE
+    let head = FrameHead {
+        size, class: vm.class(.Frame), code: owner, globals: vm.heap.at(parts, FN_GLOBALS), back: vm.roots.frame,
+        locals: layout.locals_base, stack: layout.stack_base,
+    }
+    vm.heap.write_frame(frame, head)
+    // The parameters take the arguments and then the defaults.
+    assert layout.locals_base + layout.argcount <= layout.stack_base
+    let locals = frame + HEADER_SIZE + layout.locals_base * 8
+    vm.heap.copy_words(locals, args, argc)
+    if defaults.n != 0 { vm.heap.copy_words(locals + argc * 8, defaults.at, defaults.n) }
+    let vals = Vals { at: frame + HEADER_SIZE, n: layout.frame_size }
     if cells != 0 { vm.bind_cells(owner, vals, layout, cells) }
     let closure = vm.heap.at(parts, FN_CLOSURE)
     if closure != NONE {
@@ -56,18 +70,17 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
         let at = layout.cells_base + layout.ncells
         vm.copy_values(vals.sub(at, at + free.n), free)
     }
-    w.save(mut vm, next, base)
-    assert vm.throw_into == NONE
-    vm.heap.put(vals, F_BACK, Vm.make_ref(vm.roots.frame))
     vm.roots.frame = frame
     vm.depth += 1
-    .Some(vm.window_of(site, vals))
+    .Some(site)
 }
 
-/// `enter_function` for the callers whose own work costs more than the call.
-@inline(never)
+/// `enter_function` from the window `w`, whose stack drops to `base` and which resumes at `next`.
+@inline
 priv fn Vm.enter_method(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64, next: u64) -> bool {
-    vm.enter_function(w, func, args, base, next).is_some()
+    if vm.enter_function(func, args.at, args.n).is_none() { return false }
+    w.save(mut vm, next, base)
+    true
 }
 
 /// The last `missing` defaults of a function. A `__defaults__` assignment stores any value.
@@ -108,34 +121,6 @@ priv fn Vm.bind_cells(mut vm: Vm, code: u32, vals: Vals, layout: python.code.Lay
         }
         vm.heap.put(vals, layout.cells_base + i, Vm.make_ref(cell))
     }
-}
-
-/// A frame of the code object `code` with its parameters bound to `args` and then `defaults`, as
-/// `call.newFrame` and `call.bind` build it with the mode `Call`.
-@inline(always)
-priv fn Vm.push_frame(
-    mut vm: Vm, code: u32, layout: python.code.Layout, globals: Value, args: Vals, defaults: Vals,
-) -> Option<u32> {
-    let size = HEADER_SIZE + layout.frame_size * 8
-    let class = vm.class(.Frame)
-    let frame = vm.heap.take_frame(size, class) ?? vm.heap.try_bump(.Frame, class, size)?
-    let vals = Vals { at: frame + HEADER_SIZE, n: layout.frame_size }
-    // The fields from `F_CODE` to `F_TPC`, in order.
-    vm.heap.put_head(vals, [
-        Vm.make_ref(code), globals, NONE, NONE, int(0), int(layout.stack_base.to_i64()), int(0), PLAIN_CALL,
-        int(0), NONE, NONE, int(AT_RESUME.to_i64()), int(0),
-    ])
-    // The parameters take the arguments and then the defaults, and every other value below the
-    // stack starts empty.
-    let locals = layout.locals_base
-    let bound = locals + args.n + defaults.n
-    assert F_HEAD <= locals
-    assert bound <= layout.stack_base
-    for i in F_HEAD..locals { vm.heap.put(vals, i, EMPTY) }
-    for i in 0..args.n { vm.heap.put(vals, locals + i, vm.heap.at(args, i)) }
-    for i in 0..defaults.n { vm.heap.put(vals, locals + args.n + i, vm.heap.at(defaults, i)) }
-    for i in bound..layout.stack_base { vm.heap.put(vals, i, EMPTY) }
-    .Some(frame)
 }
 
 /// Copies a few values between runs of one length that do not overlap.

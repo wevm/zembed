@@ -494,6 +494,7 @@ const RADIX_LEAST: u64 = 256
 
 /// `sort_values` for number keys, whose prefixes decide every comparison.
 priv fn sort_numbers(mut vm: python.Vm, items: python.Vals, ks: python.Vals, reverse: bool) {
+    if ks == items && ks.n.to_u64() >= RADIX_LEAST && sort_ints(mut vm, items, reverse) { return }
     // An inverted prefix sorts in descending order and keeps equal keys in place.
     let flip = if reverse { std.u64.MAX } else { 0 }
     let entries: Vec<NumberEntry> = Vec.with_capacity<NumberEntry>(ks.n.to_u64())
@@ -501,25 +502,43 @@ priv fn sort_numbers(mut vm: python.Vm, items: python.Vals, ks: python.Vals, rev
     if entries.len() < RADIX_LEAST {
         std.slice.sort_by(mut entries) { x, y => x.pre.cmp(y.pre) }
     } else {
-        radix_sort(mut entries)
+        radix_sort(mut entries) { e => e.pre }
     }
     for i in 0..ks.n { vm.heap.put(items, i, entries[i].item) }
+}
+
+/// `sort_numbers` for small ints that are their own keys. Equal ones are the same value, so each sorts
+/// as one word: its bits with those of the number turned around to order as unsigned ones. Returns
+/// false when some item is a float.
+priv fn sort_ints(mut vm: python.Vm, items: python.Vals, reverse: bool) -> bool {
+    let flip: u64 = if reverse { (1u64 << 43) - 1 } else { 1u64 << 43 }
+    let words: Vec<u64> = Vec.with_capacity<u64>(items.n.to_u64())
+    for i in 0..items.n {
+        let v = vm.heap.at(items, i)
+        if !v.is_small() { return false }
+        words.push(v.bits ^ flip)
+    }
+    radix_sort(mut words) { w => w }
+    for i in 0..items.n { vm.heap.put(items, i, python.Value { bits: words[i] ^ flip }) }
+    true
 }
 
 /// A number's prefix beside the item it places.
 @derive(Copy)
 struct NumberEntry { pre: u64, item: python.Value }
 
-/// Sorts by prefix, a byte at a time from the lowest, and skips each byte that all prefixes share.
-priv fn radix_sort(mut entries: Vec<NumberEntry>) {
+/// Sorts by the word of each entry, a byte at a time from the lowest, and skips each byte that all
+/// words share.
+priv fn radix_sort<T: std.Copy + std.Storable>(mut entries: Vec<T>, word: |T| -> u64) {
     let differ: u64 = 0
-    for e in entries { differ |= e.pre ^ entries[0].pre }
+    let first = word(entries[0])
+    for e in entries { differ |= word(e) ^ first }
     let from = move entries
     let to = from.clone()
     for shift: u64 in [0u64, 8, 16, 24, 32, 40, 48, 56] {
         if differ >> shift & 0xFF == 0 { continue }
         let ends: [u64; 256] = [0; 256]
-        for e in from { ends[e.pre >> shift & 0xFF] += 1 }
+        for e in from { ends[word(e) >> shift & 0xFF] += 1 }
         let start: u64 = 0
         for i: u64 in 0..256 {
             let count = ends[i]
@@ -527,7 +546,7 @@ priv fn radix_sort(mut entries: Vec<NumberEntry>) {
             start += count
         }
         for e in from {
-            let digit = e.pre >> shift & 0xFF
+            let digit = word(e) >> shift & 0xFF
             let at = ends[digit]
             to[at] = e
             ends[digit] = at + 1
