@@ -20,6 +20,24 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 build() { (cd "$root/blood" && blood build "apps/$1" --release -o "$work/$1"); }
 
+# Blood loads every package of the workspace, so a fresh checkout starts with an empty realm image and
+# with the Python sources. jsimage and pyimage link neither.
+[ -f "$root/blood/pylib/lib.blood" ] || python3 "$root/blood/tools/pylib/pylib.py"
+[ -f "$root/blood/realm/image.blood" ] || cat >"$root/blood/realm/image.blood" <<'END'
+// Written by blood/tools/images.sh for a checkout without an image. No cell starts from it.
+namespace realm
+
+pub const ENGINE: u64 = 0
+pub const PRELUDE: u32 = 0
+pub const PACKED_PRELUDE: u32 = 0
+pub const LIB: u32 = 0
+pub const INTL: bool = false
+pub const HAS_SCRIPTS: bool = false
+pub const SCRIPTS: [u8; 1] = b"\0"
+const LOCALES: [Place; 3] = [Place { from: 0, to: 0 }, Place { from: 0, to: 0 }, Place { from: 0, to: 0 }]
+pub const LOCALE_SUMS: [u8; 0] = b""
+END
+
 case $1 in
 realm)
   [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = english ]; } || usage
