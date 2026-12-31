@@ -32,6 +32,8 @@ static const Case CASES[] = {
     {START, "nested", "js", "await tools.fs.writeFile('/work/a', 'hi'); const a = await tools.sh.exec('cat /work/a; python3 -c \"print(1)\"'); const b = await tools.py.exec('print(2)'); return a.stdout + b.stdout", "hi1\\n2\\n"},
     {START, "python.child", "py", "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'print(6 * 7)'], capture_output=True, text=True).stdout)", "42"},
     {START, "js.recursion", "js", "let d = 0; const f = () => { d++; f() }; try { f() } catch (e) { return d + e.message }", "4095Maximum call stack size exceeded"},
+    {START, "js.nesting", "js", "return @{20000|1**}@1", "\"value\":1"},
+    {START, "js.new", "js", "try { @{20000|new }@Object } catch (e) { return e.message }", "not a constructor"},
     {START, "sh.nesting", "sh", "echo $((@{5000|(}@1@{5000|)}@)); echo a | grep -E '@{5000|(}@a@{5000|)}@'", "1\\n"},
     {START, "py.recursion", "py", "d = 0\ndef f():\n  global d\n  d += 1\n  f()\ntry: f()\nexcept RecursionError as e: print(d, e)", "maximum recursion depth exceeded"},
     {SAVE, "js.checkpoint", "js", "const a = await tools.ext.run('x'); await tools.fs.writeFile('/work/x', a); return a + 1", "ok1"},
