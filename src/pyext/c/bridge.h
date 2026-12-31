@@ -333,6 +333,9 @@ typedef struct Bridge {
     /* Handles of the modules each extension's init returned, or 0. */
     u32 modules[MAX_EXTENSIONS];
     bool started;
+    /* The mirror of the machine's MemoryError, made at the start as CPython makes one. C that takes the
+     * exception it saw set never reads NULL, so this one stands in when the C heap has no room for it. */
+    Object *last_error;
     /* C frames on the native stack (law X5). */
     u32 depth;
     /* The fuel ran out inside C, so the instruction that called C ends the run. */

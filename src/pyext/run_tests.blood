@@ -130,3 +130,35 @@ test "C runs once when a thread switch is due inside it" {
         assert finish(mut m, source, 5_000, { _ => python.unreachable() }).stdout == b"501\n"
     }
 }
+
+// `catch_call` reads the type of the exception that it takes, as C does that saw one set. The runs refuse
+// the C heap's allocations from each one near the call's on.
+test "C that takes an exception reads one however full the C heap is" {
+    provide { Bridge } {
+        let import = "import _capi_test as t\n"
+        let source = "${import}print(t.catch_call(lambda: 1 // 0))\n"
+        let made: Vec<u64> = []
+        for text in [import, source.clone()] {
+            let m = roomy()
+            assert finish(mut m, text, 1_000_000, { _ => python.unreachable() }).result.status == 0
+            made.push(object_count(m).1)
+        }
+        let (caught, refused) = (0u64, 0u64)
+        for n in made[0] - 10..made[1] + 10 {
+            let m = roomy()
+            attach(mut m)
+            fail_after(m, n)
+            let ran = finish(mut m, source, 1_000_000, { _ => python.unreachable() })
+            assert verify(mut m) == 0
+            if ran.result.status == 0 {
+                caught += 1
+                assert ran.stdout == b"('caught', 'ZeroDivisionError', 'division by zero')\n"
+            } else {
+                refused += 1
+                assert std.bytes.find(ran.stderr, 0, ran.stderr.len(), b"\nMemoryError") != ran.stderr.len()
+            }
+        }
+        assert caught > 0
+        assert refused > 0
+    }
+}

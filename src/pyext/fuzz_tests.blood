@@ -33,7 +33,7 @@ priv fn whole(input: [u8]) -> bool needs { Bridge } {
 
 test "any program of API calls leaves no object behind" (seed: u64, mut t: std.Tape) {
     let program: Vec<u8> = []
-    for _ in 0..t.pick(PROGRAM) { program.push(t.pick(256).to_u8()) }
+    for _ in 0..t.pick(PROGRAM + 1) { program.push(t.pick(256).to_u8()) }
     assert provide { Bridge } { whole(program) }
 }
 
