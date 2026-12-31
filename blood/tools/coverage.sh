@@ -2,12 +2,14 @@
 # Line coverage of the Blood sources under kcov 43.
 #
 # coverage.sh build APP OUT                `blood/apps/APP` with line tables, at a fixed address
+# coverage.sh sdk IMAGE OUT                the suite of bindings/zig on a library with line tables, whose image
+#                                          is `esnext` or `node-intl`, as `images.sh realm` leaves it
 # coverage.sh workers DIR PROGRAM ARGS...  a run of `corpus` or `conform suite`, each worker under kcov
 # coverage.sh trace DIR PROGRAM ARGS...    one program without workers, such as `js_sim sim 0 400`
 # coverage.sh merge OUT DIR...             the reports of those runs as one, for `corpus coverage OUT ...`
 #
-# The programs of blood/apps do not count, as the Zig engine's tools did not. The lines of blood/sdk are
-# reached through the suite of bindings/zig, on a library from release.sh with ZEMBED_SYMBOLS=1.
+# The programs of blood/apps do not count, as the Zig engine's tools did not. The suite of bindings/zig
+# reaches the lines of blood/sdk, and runs from that directory. It links the system's SQLite.
 #
 # A run adds its reports to DIR as one directory for each process, so several runs may share a DIR. The exit
 # code is the program's. kcov follows no exec, so a runner starts its workers through this script:
@@ -38,6 +40,18 @@ build)
   chmod +x "$work/clang"
   cd "$root/blood"
   BLOOD_CC="$work/clang" blood build "apps/$dir" --release --symbols -o "$out"
+  ;;
+sdk)
+  case $1 in /*) out=$1 ;; *) out=$PWD/$1 ;; esac
+  work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-coverage.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  "$root/blood/tools/images.sh" realm "$dir"
+  ZEMBED_SQLITE=1 ZEMBED_SYMBOLS=1 "$root/blood/tools/release.sh" "$(uname -m)-unknown-linux-gnu" "$work/library.a"
+  cd "$root/bindings/zig"
+  intl=false
+  case $dir in *-intl) intl=true ;; esac
+  zig build install-test -Dlibrary="$work/library.a" -Dsqlite "-Dlib=${dir%-intl}" -Dintl=$intl --prefix "$work"
+  mv "$work/bin/sdk" "$out"
   ;;
 workers)
   mkdir -p "$dir"

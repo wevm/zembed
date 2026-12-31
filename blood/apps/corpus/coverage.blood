@@ -42,6 +42,14 @@ pub fn group(report: [u8], prefix: str) -> Group fails { corpus.Fault } {
 /// Whether the group covers `floor` percent of its lines. A group without lines covers nothing.
 pub fn Group.meets(g: Group, floor: f64) -> bool { g.total > 0 && 100.0 * g.covered.to_f64() >= floor * g.total.to_f64() }
 
+/// What the group covers, in percent to the nearest hundredth.
+pub fn Group.share(g: Group) -> str {
+    if g.total == 0 { return "no lines" }
+    let hundredths = (10_000 * g.covered + g.total / 2) / g.total
+    let percent = "${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10}"
+    "$percent% of lines (${g.covered} of ${g.total}) in ${g.rows.len()} files"
+}
+
 /// Checks each group of `groups` in the report of the directory `dir`.
 pub fn run(args: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
     if args.len() < 2 { fail .Usage }
@@ -54,9 +62,7 @@ pub fn run(args: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { corp
         if !(floor >= 0.0 && floor <= 100.0) { fail .Usage }
         let g = group(report, parts[0])?
         for r in g.rows[..std.num.min(g.rows.len(), LEAST)] { std.sys.Stdio.eprintln("  ${r.name}: ${r.covered} of ${r.total} lines") }
-        let hundredths = if g.total == 0 { 0u64 } else { 10_000 * g.covered / g.total }
-        let percent = "${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10}"
-        std.sys.Stdio.eprintln("${parts[0]}: $percent% of lines (${g.covered} of ${g.total}) in ${g.rows.len()} files, floor ${parts[1]}%")
+        std.sys.Stdio.eprintln("${parts[0]}: ${g.share()}, floor ${parts[1]}%")
         if !g.meets(floor) { held = false }
     }
     held

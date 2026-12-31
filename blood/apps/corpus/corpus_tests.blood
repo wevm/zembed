@@ -85,5 +85,10 @@ test "a coverage group counts the files below its prefix, and holds a floor to t
     assert !sdk.meets(50.1)
     let all = corpus.coverage.group(std.bytes.of_str(REPORT), "blood/")?
     assert (all.covered, all.total) == (14, 24)
-    assert !corpus.coverage.group(std.bytes.of_str(REPORT), "src/")?.meets(0.0)
+    let none = corpus.coverage.group(std.bytes.of_str(REPORT), "src/")?
+    assert !none.meets(0.0)
+    std.test.assert_eq_str("a group without lines", none.share(), "no lines")
+    // 6,128 of 6,800 is 90.1176, which rounds up.
+    let near = corpus.coverage.Group { covered: 6_128, total: 6_800 }
+    std.test.assert_eq_str("the nearest hundredth", near.share(), "90.12% of lines (6128 of 6800) in 0 files")
 }
