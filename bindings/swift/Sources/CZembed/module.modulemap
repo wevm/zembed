@@ -1,0 +1,6 @@
+module CZembed {
+  header "zembed.h"
+  link "zembedcore"
+  link "sqlite3"
+  export *
+}

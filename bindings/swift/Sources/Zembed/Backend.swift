@@ -1,5 +1,8 @@
 import CZembed
 import Foundation
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
 
 /// A backend's refusal. The guest reads each case as its Node code, such as `ENOENT`. Any other
 /// thrown error reports `storage`.
