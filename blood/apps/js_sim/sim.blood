@@ -1,6 +1,6 @@
 // Ports tests/sim/zembed.zig at e9cc2e9a: a deterministic simulation of Code Mode cells, one seed
 // per run. `gen.blood` draws the cell of each even seed. Each odd seed takes a case of `tests/js`,
-// the corpus of `conform --jsdiff`, read from the working directory or the one above it.
+// the corpus of `conform jsdiff`, read from the working directory or the one above it.
 //
 // The simulation runs the cell once without slices or a budget. Half the seeds then draw a budget
 // at, beside or below the fuel that run spent, and run it again. That run is the reference, which
@@ -402,7 +402,7 @@ fn text_of(item: std.json.Value, key: str) -> str {
     v.as_str() ?? ""
 }
 
-/// The cases of each `.js` file in `tests/js`, as `conform --jsdiff` splits them: each `//@ NAME`
+/// The cases of each `.js` file in `tests/js`, as `conform jsdiff` splits them: each `//@ NAME`
 /// line starts a case, and the file's first lines join each case's first line.
 fn read_corpus() -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = if std.sys.Fs.exists("tests/js")? { "tests/js" } else { "../tests/js" }
