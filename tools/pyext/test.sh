@@ -26,6 +26,9 @@ cd "$tree/copy"
 blood check pyext || exit 3
 # Blood keeps a passing verdict without a look at the archive.
 export BLOOD_NO_VERDICT_CACHE=1
-blood test pyext --skip-tag conform --timeout 300 "$@"
+# A search (--fuzz, --seeds) refuses a time limit for every test.
+case " $*" in *" --fuzz"* | *" --seed"*) limit= ;; *) limit='--timeout 300' ;; esac
+# shellcheck disable=SC2086
+blood test pyext --skip-tag conform $limit "$@"
 # The conformance follows 32,691 paths, in 1 minute with `--release` and 4 without it.
 [ $# -gt 0 ] || blood test pyext --tag conform --release --timeout 600
