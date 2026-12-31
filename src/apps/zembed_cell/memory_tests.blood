@@ -254,7 +254,10 @@ priv fn maps_without_index(image: cell.Image) -> u32 needs { pages.Sys } fails {
             let source = "const keys = Array.from({ length: $count }, (_, i) => 'k' + i)\nglobalThis.m = new Map()\nfor (const k of keys) m.set(k, 1)\nreturn m.size"
             assert made.start(image, cell.EMPTY_CONTEXT, source) == .Done
             let global = js.Value.object(made.vm.realm.global)
-            let map = made.vm.get_named(global, "m") catch { _ => js.UNDEFINED }
+            let .Ok(map) = try made.vm.get_named(global, "m") else {
+                assert false
+                return missing
+            }
             assert made.vm.is_class(map, .Map) && made.vm.obj(map).c.to_u64() == count
             if made.vm.obj(map).d == 0 { missing += 1 }
         }

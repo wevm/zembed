@@ -339,7 +339,9 @@ test "toUint32 is the value modulo 2^32" {
     }
 }
 
-test "the parsers take any units" (seed: u64, mut t: std.Tape) {
+/// Whether `parseFloat` reads a text that is a number as `Number` does. None for a text that is none
+/// or that the two read apart, as one with a radix prefix.
+fn parsers_agree(mut t: std.Tape) -> Option<bool> {
     let set = b"0123456789+-.eExXbBoOInfinityN_ \t\xA0az"
     let text: Vec<u8> = []
     let any = t.bool()
@@ -351,6 +353,19 @@ test "the parsers take any units" (seed: u64, mut t: std.Tape) {
     // A text that is a number and has no radix prefix is a number to parseFloat too.
     let prefixed = u.len() > 1 && (u.at(1) | 0x20 == 'x' || u.at(1) | 0x20 == 'o' || u.at(1) | 0x20 == 'b')
     if whole == whole && whole != 0.0 && !prefixed && !wide && text.len() > 0 && text[0] > ' ' && text[0] < 0x80 {
-        assert parse_float(u) == whole
+        return .Some(parse_float(u) == whole)
     }
+    .None
+}
+
+test "the parsers take any units" (seed: u64, mut t: std.Tape) { assert parsers_agree(mut t) != .Some(false) }
+
+test "drawn units hold numbers that both parsers read" {
+    let read: u64 = 0
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let agree = parsers_agree(mut t)
+        if agree.is_some() { read += 1 }
+        agree != .Some(false)
+    }
+    assert read > 0
 }

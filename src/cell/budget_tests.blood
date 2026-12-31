@@ -338,7 +338,7 @@ priv fn heap_walk(mut t: std.Tape, leak: bool) -> bool {
         let want = t.pick(1200)
         match t.pick(4) {
             0 => {
-                let opened = trees.open(id, want, 1 + t.pick(1000)) catch { _ => continue }
+                let opened = trees.open(id, want, 1 + t.pick(1000)) catch { cell.budget.Error.NoFuel => continue }
                 ids.push(opened.0)
                 ceilings.push(want)
                 holds.push(Hold { at: opened.0, size: opened.1, loan: .None })
@@ -352,7 +352,7 @@ priv fn heap_walk(mut t: std.Tape, leak: bool) -> bool {
                 }
             },
             2 => {
-                let loan = trees.lend(id, want, 1 + t.pick(1000)) catch { _ => continue }
+                let loan = trees.lend(id, want, 1 + t.pick(1000)) catch { cell.budget.Error.NoFuel => continue }
                 holds.push(Hold { at: id, size: loan.memory, loan: .Some(loan) })
             },
             _ => {
@@ -363,7 +363,7 @@ priv fn heap_walk(mut t: std.Tape, leak: bool) -> bool {
                 spent += used
                 let back = if leak { cell.budget.Loan { fuel: loan.fuel, memory: 0 } } else { loan }
                 trees.repay(at, back, used)
-                let _ = holds.swap_remove(k) catch { _ => return false }
+                let _ = holds.swap_remove(k) catch { std.NotFound { .. } => return false }
             },
         }
         let total = spent

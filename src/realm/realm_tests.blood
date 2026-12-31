@@ -34,16 +34,13 @@ test "the linked image holds the header and the whole prelude" {
 
 test "each place holds one whole locale file" {
     provide { Linked } {
+        let holds = false
         Linked.locales { all =>
-            if !INTL {
-                assert all.len() == 1
-            } else {
-                assert places_hold(all, 0)
-                // A table that is one byte off names no file.
-                assert !places_hold(all, 1)
-                assert LOCALES.len() > SHARED + 1
-            }
+            // A table that is one byte off names no file.
+            holds = if INTL { places_hold(all, 0) && !places_hold(all, 1) } else { all.len() == 1 }
         }
+        assert holds
+        assert !INTL || LOCALES.len() > SHARED + 1
     }
 }
 

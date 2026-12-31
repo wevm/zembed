@@ -139,7 +139,8 @@ test "decoding resumes at the block a cut fell in" {
     }
 }
 
-test "any bytes decode, ask for more or are corrupt" (seed: u64, mut t: std.Tape) {
+/// Whether bytes that decode end within their bits. None for bytes that ask for more or are corrupt.
+fn ends_within(mut t: std.Tape) -> Option<bool> {
     let bytes = if t.bool() { t.bytes(300) } else {
         let whole = packed(sample(mut t, 400))
         for _ in 0..t.uint_span(1, 3) { whole[t.pick(whole.len())] = t.pick(256).to_u8() }
@@ -147,5 +148,17 @@ test "any bytes decode, ask for more or are corrupt" (seed: u64, mut t: std.Tape
     }
     let out: Vec<u8> = []
     let got = try decode(bytes, t.uint_span(0, 40), 1, 0, mut out)
-    if got is .Ok(end) { assert end.pos <= bytes.len() * 8 + 40 }
+    if got is .Ok(end) { .Some(end.pos <= bytes.len() * 8 + 40) } else { .None }
+}
+
+test "any bytes decode, ask for more or are corrupt" (seed: u64, mut t: std.Tape) { assert ends_within(mut t) != .Some(false) }
+
+test "some damaged streams still decode within their bits" {
+    let decoded: u64 = 0
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let within = ends_within(mut t)
+        if within.is_some() { decoded += 1 }
+        within != .Some(false)
+    }
+    assert decoded > 0
 }

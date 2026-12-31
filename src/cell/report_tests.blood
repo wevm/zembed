@@ -78,14 +78,18 @@ priv fn units(mut t: std.Tape, wide: bool) -> Vec<u16> {
 
 priv fn heap() -> js.Heap { js.Heap.new(1 << 18, 0) }
 
-/// A string cell of `text`. The heap has room, so no allocation fails, and offset 0 holds no string.
-priv fn cell_of(mut h: js.Heap, text: [u16]) -> u32 {
-    h.utf16(text) catch { _ => 0 }
+/// The string cell that the heap made. The heap has room, so no allocation fails.
+priv fn made(cell: Result<u32, js.Error>) -> u32 {
+    let .Ok(at) = cell else {
+        assert false
+        return 0
+    }
+    at
 }
 
-priv fn ascii_of(mut h: js.Heap, text: [u8]) -> js.Value {
-    js.Value.string(h.latin1(text) catch { _ => 0 })
-}
+priv fn cell_of(mut h: js.Heap, text: [u16]) -> u32 { made(try h.utf16(text)) }
+
+priv fn ascii_of(mut h: js.Heap, text: [u8]) -> js.Value { js.Value.string(made(try h.latin1(text))) }
 
 /// `quoted` with a defect a port could have.
 priv enum Slip { None, Pair, Delete }
@@ -161,7 +165,7 @@ priv fn simple_reads_back(mut t: std.Tape, order: bool) -> bool fails { std.json
     let id = 1 + t.pick(1 << 32)
     let texts = [t.utf8(12), t.utf8(12), t.utf8(12), t.utf8(12)]
     let cells: Vec<js.Value> = []
-    for text in texts { cells.push(js.Value.string(h.utf8(text) catch { _ => return false })) }
+    for text in texts { cells.push(js.Value.string(made(try h.utf8(text)))) }
     let none = js.UNDEFINED
     let e = effects(
         if call { js.Value.number(id.to_f64()) } else { none },
@@ -189,9 +193,9 @@ priv fn simple_reads_back(mut t: std.Tape, order: bool) -> bool fails { std.json
 }
 
 test "a report of one call and one store reads back" {
-    verify.property(seed: 22, trials: 1500) { mut t => simple_reads_back(mut t, false) catch { _ => false } }
+    verify.property(seed: 22, trials: 1500) { mut t => simple_reads_back(mut t, false) catch { std.json.Bad { .. } => false } }
     let swapped = verify.check(seed: 22, trials: 1500) { mut t =>
-        simple_reads_back(mut t, true) catch { _ => false }
+        simple_reads_back(mut t, true) catch { std.json.Bad { .. } => false }
     }
     verify.breaks("swapped", swapped, .{}).assert_caught()
 }
@@ -247,12 +251,12 @@ priv fn batch_reads_back(mut t: std.Tape, shift: bool) -> bool fails { std.json.
     let count = 2 + t.pick(5)
     let first = 1 + t.pick(1000)
     let texts: Vec<str> = []
-    let pairs = vm.new_array((count * 2).to_u32()) catch { _ => return false }
+    let .Ok(pairs) = try vm.new_array((count * 2).to_u32()) else { return false }
     let plain = true
     for i in 0..count {
         let text = t.utf8(8)
         plain = plain && std.bytes.is_ascii(text)
-        let at = vm.heap.utf8(text) catch { _ => return false }
+        let at = made(try vm.heap.utf8(text))
         vm.put_element(pairs, (i * 2).to_u32(), js.Value.string(at))
         texts.push(text)
     }
@@ -272,9 +276,9 @@ priv fn batch_reads_back(mut t: std.Tape, shift: bool) -> bool fails { std.json.
 }
 
 test "a packed batch reads back in order" {
-    verify.property(seed: 23, trials: 600) { mut t => batch_reads_back(mut t, false) catch { _ => false } }
+    verify.property(seed: 23, trials: 600) { mut t => batch_reads_back(mut t, false) catch { std.json.Bad { .. } => false } }
     let shifted = verify.check(seed: 23, trials: 600) { mut t =>
-        batch_reads_back(mut t, true) catch { _ => false }
+        batch_reads_back(mut t, true) catch { std.json.Bad { .. } => false }
     }
     verify.breaks("shifted", shifted, .{}).assert_caught()
 }
