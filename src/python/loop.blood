@@ -89,6 +89,13 @@ priv fn Vm.window(mut vm: Vm) -> Window {
     vm.window_of(code, vals)
 }
 
+/// The window of the frame that `enter_function` just made for the code object of `code_sites[site]`.
+/// The frame holds as many values as the code object's layout names.
+@inline(always)
+priv fn Vm.entered(vm: Vm, site: u32) -> Window {
+    vm.window_of(site, Vals { at: vm.roots.frame + HEADER_SIZE, n: vm.code_sites[site].layout.frame_size })
+}
+
 /// The window of a frame with the values `vals` that runs the code object of `code_sites[site]`.
 @inline(always)
 pub fn Vm.window_of(vm: Vm, site: u32, vals: Vals) -> Window {
@@ -447,8 +454,10 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     let target = Vm.ref_of(callee)
                     let kind = vm.heap.kind(target)
                     if kind == .Function {
-                        let .Some(next) = vm.enter_function(w, target, w.range(first, sp), base, pc + 8) else { break }
-                        w = next
+                        let args = w.range(first, sp)
+                        let .Some(site) = vm.enter_function(target, args.at, args.n) else { break }
+                        w.save(mut vm, pc + 8, base)
+                        w = vm.entered(site)
                         sp = w.stack.to_u64()
                         pc = 0
                         left = left.wrapping_sub(1)
