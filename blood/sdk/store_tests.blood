@@ -3,6 +3,8 @@
 namespace sdk
 
 const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"sh"},{"type":"py"},{"type":"fs","mounts":["/repo"],"readOnly":[0]},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
+/// Without a mount to load from, `exec` runs a script in place instead of from its journal.
+const PLAIN_TOOLS: str = r#"{"lite":true,"tools":[{"type":"sh"},{"type":"py"},{"type":"fs"}]"#
 
 /// Which store call a test loses, how many calls remain before it, and how many heads the store still
 /// takes. `synced` is what a store that acknowledged too early had kept by then.
@@ -65,15 +67,15 @@ layer Storing(kept: view Shared<Mutex<Fault>>): Host {
 /// Opens the runtime `id`, or claims it, and returns the error's name when it refuses.
 fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
     let remotes = Shared.new_mutex(Remotes {})
-    let made = try stored_among(remotes, claim, extra)
+    let made = try stored_among(remotes, STORE_TOOLS, claim, extra)
     remotes.release_mutex()
     move made?
 }
 
 /// The same runtime, whose mounts answer through `remotes`.
-priv fn stored_among(remotes: Shared<Mutex<Remotes>>, claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
+priv fn stored_among(remotes: Shared<Mutex<Remotes>>, tools: str, claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
     let text: Vec<u8> = []
-    text.push_bytes(STORE_TOOLS)
+    text.push_bytes(tools)
     if claim { text.push_bytes(",\"restore\":true") }
     text.push_bytes(extra)
     text.push('}')
@@ -292,17 +294,20 @@ test "a saved reply answers a rerun and a lost one stays uncertain" {
 // open: `stored`, `sh_wait` and `py_wait`, each killed during its commit or after it. The other shell and
 // Python schedules run in blood/tools/pyprobe/sims.py.
 
-/// What leaves the owner once its commit returns: the status of an applied reply, or a script's wait.
+/// What leaves the owner once its commit returns: the status of an applied reply, a script's wait, or the end
+/// of a script that runs in place.
 @derive(Copy, Eq)
-enum Leaving { Apply, ShWait, PyWait }
+enum Leaving { Apply, ShWait, PyWait, ShEnds, PyEnds }
 
-const LEAVINGS: [Leaving; 3] = [.Apply, .ShWait, .PyWait]
+const LEAVINGS: [Leaving; 5] = [.Apply, .ShWait, .PyWait, .ShEnds, .PyEnds]
+
+priv fn Leaving.tools(l: Leaving) -> str { if l == .ShEnds || l == .PyEnds { PLAIN_TOOLS } else { STORE_TOOLS } }
 
 /// The two files of one commit.
 fn Leaving.files(l: Leaving) -> (str, str) {
     match l {
         .Apply => ("/repo/r1", "/repo/d/n"),
-        .ShWait | .PyWait => ("/work/a", "/work/b"),
+        .ShWait | .PyWait | .ShEnds | .PyEnds => ("/work/a", "/work/b"),
     }
 }
 
@@ -367,21 +372,24 @@ priv fn left(image: cell.Image, rt: Runtime, leaving: Leaving, reply: str) -> bo
             .Err(e) => { fail e },
         }
     }
-    let language: Interpreter = if leaving == .ShWait { .Sh } else { .Py }
+    let language: Interpreter = if leaving == .ShWait || leaving == .ShEnds { .Sh } else { .Py }
     let source: str = if language == .Sh {
-        "printf A > /work/a; printf B > /work/b; hand build"
+        "printf A > /work/a; printf B > /work/b"
     } else {
-        "open('/work/a', 'w').write('A')\nopen('/work/b', 'w').write('B')\ntools.hand('build')"
+        "open('/work/a', 'w').write('A')\nopen('/work/b', 'w').write('B')"
     }
+    let ends = leaving == .ShEnds || leaving == .PyEnds
+    let call = if ends { "" } else if language == .Sh { "; hand build" } else { "\ntools.hand('build')" }
+    let request = ScriptRequest { source: std.bytes.of_str("$source$call"), exec: if ends { .Some(true) } else { .None } }
     // The first pass runs at the spawn, so its commit can refuse there or at the first step.
-    match move try rt.spawn_script(rt.root(), language, ScriptRequest { source: std.bytes.of_str(source) }, Spawn { id: .Some(b"turn-1".to_vec()) }, image) {
+    match move try rt.spawn_script(rt.root(), language, request, Spawn { id: .Some(b"turn-1".to_vec()) }, image) {
         .Ok(made) => {
             let m = manual_machine(move made)
             let stepped = try settle_all(image, mut m)
             let waits = !m.pending_calls().is_empty()
             m.release()
             match stepped {
-                .Ok(_) => waits,
+                .Ok(progress) => if ends { progress == .Done } else { waits },
                 .Err(.Storage) => false,
                 .Err(e) => { fail e },
             }
@@ -403,13 +411,13 @@ priv fn holds_file(rt: Runtime, path: str) -> bool needs { Host, files.Host } fa
 /// owner finds broken, or nothing.
 priv fn killed(image: cell.Image, remotes: Shared<Mutex<Remotes>>, kept: Shared<Mutex<Fault>>, leaving: Leaving, room: u32) -> str needs { Host, files.Host, Backends } fails { Error } {
     let reply = hand_changes()?
-    let rt = move stored_among(remotes, false, "")?
+    let rt = move stored_among(remotes, leaving.tools(), false, "")?
     kept.with_mutex { mut f => { f.heads = room } }
     let told = try left(image, rt, leaving, reply)
     rt.release()
     kept.with_mutex { mut f => { f.restart() } }
     let exposed = told?
-    let next = move stored_among(remotes, true, "")?
+    let next = move stored_among(remotes, leaving.tools(), true, "")?
     let first = try holds_file(next, leaving.files().0)
     let second = try holds_file(next, leaving.files().1)
     next.release()
