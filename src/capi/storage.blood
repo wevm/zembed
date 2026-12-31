@@ -16,6 +16,7 @@ pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: 
 }
 
 /// A binary call. `out` addresses the record the host lends, and `reserve` its allocation or 0.
+@derive(Copy)
 enum FileCall {
     Read { path: [u8], offset: u64, length: u32, reserve: u64, out: u64 }
     Names { path: [u8], reserve: u64, out: u64 }
