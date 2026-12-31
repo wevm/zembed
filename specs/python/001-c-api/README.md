@@ -126,13 +126,13 @@ A cell runs on one thread. The GIL functions do nothing, and `PyGILState_Check` 
 
 The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the heaps, X3 after each full collection, X4 and X5 are transition rules of calls, and X6 and X7 are bounds.
 
-- **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`, `code:unrooted`. Test `sim:capi`.
-- **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`, `code:stale_roots`. Test `sim:capi`.
-- **X3. No mirror outlives its last reference from outside a garbage cycle.** Inv `NoIdleMirror`. Mutation `spec:leak`, `spec:cycle`, `code:leak`, `code:cycle`. Test `sim:capi`.
-- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `spec:switch`, `code:recall`, `code:switch_rerun`. Test `sim:capi`.
-- **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`, `code:nested_runs_on`. Test `sim:capi`.
-- **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`, `code:snapshot_loaded`. Test `sim:capi`.
-- **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`, `code:overrun`. Test `sim:capi`.
+- **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`, `code:unrooted`. Test `sim:capi`, `blood:pyext/pyext_tests#an object that C holds keeps its identity over collections that move it`, `blood:pyext/run_tests#a collection that C does not drive keeps the guest object of an instance that C holds`.
+- **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`, `code:stale_roots`. Test `sim:capi`, `blood:pyext/pyext_tests#an object that C holds keeps its identity over collections that move it`.
+- **X3. No mirror outlives its last reference from outside a garbage cycle.** Inv `NoIdleMirror`. Mutation `spec:leak`, `spec:cycle`, `code:leak`, `code:cycle`. Test `sim:capi`, `blood:pyext/laws_tests#X1 to X7 hold for drawn scripts under drawn schedules`.
+- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `spec:switch`, `code:recall`, `code:switch_rerun`. Test `sim:capi`, `blood:pyext/run_tests#C runs once when its result needs a collection`, `blood:pyext/run_tests#C runs once when a thread switch is due inside it`.
+- **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`, `code:nested_runs_on`. Test `sim:capi`, `blood:pyext/run_tests#the fuel ends a run inside Python that C calls, past any except`.
+- **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`, `code:snapshot_loaded`. Test `sim:capi`, `blood:pyext/run_tests#a machine that loaded an extension writes no image`.
+- **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`, `code:overrun`. Test `sim:capi`, `blood:pyext/run_tests#a full C heap refuses the next block and keeps the blocks before it`.
 
 ## Alternatives
 

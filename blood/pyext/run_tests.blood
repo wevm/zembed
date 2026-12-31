@@ -81,6 +81,17 @@ test "a refused C allocation raises in Python and leaves the bridge whole" {
     }
 }
 
+// Each node takes a block of the C heap, so the list grows until no block fits (law X7).
+test "a full C heap refuses the next block and keeps the blocks before it" {
+    provide { Bridge } {
+        let m = machine(python.Options { fuel: 100_000_000, c_heap: 262_144 })
+        let source = "import _capi_test as t\nkept = []\ntry:\n    while len(kept) < 100000:\n        kept.append(t.Node(len(kept)))\nexcept MemoryError: print('full')\nprint(len(kept) > 100, [n.value for n in kept] == list(range(len(kept))))\n"
+        let ran = finish(mut m, source, 10_000, { _ => python.unreachable() })
+        std.test.assert_eq_str("output", std.text.from_utf8_lossy(python.cat([ran.stdout, ran.stderr])), "full\nTrue True\n")
+        assert verify(mut m) == 0
+    }
+}
+
 // C holds the instance alone once the first collection forgets the result of the call that made it.
 test "a collection that C does not drive keeps the guest object of an instance that C holds" {
     provide { Bridge } {
