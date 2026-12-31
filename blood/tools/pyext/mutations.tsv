@@ -6,7 +6,7 @@ leak	X3	pyext/c/convert.c	s/if (o->ob_refcnt == 0) dealloc(o);//
 cycle	X3	pyext/c/bridge.c	s/bool cycles = !minor && cycles_begin(b);/bool cycles = false;/
 recall	X4	pyext/c/bridge.c	s/    if (slot != NULL) return commit_result(b, slot, out);//
 switch_rerun	X4	python/vm.blood	s/if vm.switch_pending && !rerun {/if vm.switch_pending {/
-nested_runs_on	X5	python/ext.blood	s/        if vm.ext.stopping {/        if vm.ext.stopping \&\& vm.fuel == 0 {/
-snapshot_loaded	X6	python/root.blood	s/if EXTENSIONS && m.vm.ext.loaded { .None }/if m.vm.fuel == 0 { .None }/
+nested_runs_on	X5	python/ext.blood	s/        if vm.ext\[0\].stopping {/        if vm.ext[0].stopping \&\& vm.fuel == 0 {/
+snapshot_loaded	X6	python/root.blood	s/if EXTENSIONS && m.vm.ext\[0\].loaded { .None }/if m.vm.fuel == 0 { .None }/
 overrun	X7	pyext/c/heap.c	s/if (size > h->len - h->top) return NULL;//
-twins_dropped	X1	python/gc.blood	s/if python.EXTENSIONS && vm.ext.loaded { keep_twins(mut vm, mut m) }//
+twins_dropped	X1	python/gc.blood	s/if python.EXTENSIONS && vm.ext\[0\].loaded { keep_twins(mut vm, mut m) }//

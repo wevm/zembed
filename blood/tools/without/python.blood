@@ -6,6 +6,8 @@ namespace python
 @derive(Copy, Eq, Show)
 pub enum Clock { Realtime, Monotonic, Process, Thread }
 
+pub const EXTENSIONS: bool = false
+
 /// What a host of C extensions serves.
 pub struct Machine {}
 pub struct Ask {}

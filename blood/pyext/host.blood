@@ -44,7 +44,7 @@ pub fn ask(vm: u64, mut cx: Cx, op: u32, path: [u8], a: u64, b: u64) -> bool {
             q.op = .Clock
             q.a = a.to_i64()
         }
-        m.ext.request = .Some(q)
+        m.ext[0].request = .Some(q)
         true
     })
 }
@@ -62,15 +62,15 @@ const WHOLE_MAX: u64 = 0xFFFF_FFFF
 pub fn ask_write(vm: u64, mut cx: Cx, path: [u8], from: u64, data: [u8]) -> bool {
     lend(vm, mut cx, { mut m =>
         if m.host.serves.write_at {
-            m.ext.request = .Some(python.Ask { op: .WriteAt, path: path.to_vec(), data: data.to_vec(), a: from.to_i64() })
+            m.ext[0].request = .Some(python.Ask { op: .WriteAt, path: path.to_vec(), data: data.to_vec(), a: from.to_i64() })
             return true
         }
         if from > WHOLE_MAX - data.len() { return false }
-        let old = std.mem.replace(mut m.ext.reply.bytes, [])
+        let old = std.mem.replace(mut m.ext[0].reply.bytes, [])
         let whole = std.Vec.zeroed_u8(std.num.max(old.len(), from + data.len()))
         python.copy_into(mut whole, 0, old)
         python.copy_into(mut whole, from, data)
-        m.ext.request = .Some(python.Ask { op: .Write, path: path.to_vec(), data: whole })
+        m.ext[0].request = .Some(python.Ask { op: .Write, path: path.to_vec(), data: whole })
         true
     })
 }
@@ -79,7 +79,7 @@ pub fn ask_write(vm: u64, mut cx: Cx, path: [u8], from: u64, data: [u8]) -> bool
 @export("px_reply")
 pub fn reply(vm: u64, mut cx: Cx) -> i32 {
     lend(vm, mut cx, { mut m =>
-        match m.ext.reply.error {
+        match m.ext[0].reply.error {
             .Some(e) => errno(e),
             .None => 0,
         }
@@ -90,7 +90,7 @@ pub fn reply(vm: u64, mut cx: Cx) -> i32 {
 @export("px_reply_value")
 pub fn reply_value(vm: u64, mut cx: Cx, mut directory: u32) -> i64 {
     let (value, is_directory) = lend(vm, mut cx, { mut m =>
-        let r = m.ext.reply
+        let r = m.ext[0].reply
         (if r.stat.size != 0 { r.stat.size.to_i64() } else { r.value }, r.stat.directory)
     })
     directory = if is_directory { 1 } else { 0 }
@@ -101,7 +101,7 @@ pub fn reply_value(vm: u64, mut cx: Cx, mut directory: u32) -> i64 {
 @export("px_reply_bytes")
 pub fn reply_bytes(vm: u64, mut cx: Cx, from: u64, mut out: [u8]) -> u32 {
     lend(vm, mut cx, { mut m =>
-        let bytes: [u8] = m.ext.reply.bytes
+        let bytes: [u8] = m.ext[0].reply.bytes
         let start = if m.host.serves.read_range { 0 } else { std.num.min(from, bytes.len()) }
         copy(mut out, bytes[start..])
         std.num.min(out.len(), bytes.len() - start).to_u32()

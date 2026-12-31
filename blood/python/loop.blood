@@ -553,7 +553,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         vm.charge_growth(written)
         if vm.host.log.len() != 0 {
             vm.end_exchange()
-            if EXTENSIONS && vm.ext.press {
+            if EXTENSIONS && vm.ext[0].press {
                 vm.retry_after_gc = false
                 return
             }

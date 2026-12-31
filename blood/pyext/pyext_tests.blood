@@ -30,8 +30,8 @@ priv fn finish(mut m: python.Machine, source: str, slice: u64, host: (python.Ask
             },
         }
     }
-    assert m.vm.ext.nests.is_empty()
-    assert m.vm.ext.serving.is_empty()
+    assert m.vm.ext[0].nests.is_empty()
+    assert m.vm.ext[0].serving.is_empty()
     Ran { stdout: m.vm.stdout.clone(), stderr: m.vm.stderr.clone(), result }
 }
 

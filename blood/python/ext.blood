@@ -131,7 +131,7 @@ pub fn is_c(index: u32) -> bool { EXTENSIONS && index >= python.natives.COUNT }
 
 /// Whether a C frame is on the run's stack, where a tool call refuses (law X5).
 @inline
-pub fn Vm.in_c(vm: Vm) -> bool { EXTENSIONS && !vm.ext.nests.is_empty() }
+pub fn Vm.in_c(vm: Vm) -> bool { EXTENSIONS && !vm.ext[0].nests.is_empty() }
 
 /// Whether the open question asks for C.
 @inline
@@ -157,14 +157,14 @@ pub fn Vm.ext_call(mut vm: Vm, index: u32, a: python.call.Args) -> Value fails {
     let at = vm.host.next
     if at < vm.host.log.len() {
         vm.host.next += 1
-        return vm.ext_commit(vm.ext.answers[vm.host.log[at].value.to_u64()])?
+        return vm.ext_commit(vm.ext[0].answers[vm.host.log[at].value.to_u64()])?
     }
-    let base = vm.ext.temps.len().to_u32()
-    for i in 0..a.count() { vm.ext.temps.push(a.at(vm, i)) }
-    for i in 0..a.names.n { vm.ext.temps.push(vm.heap.at(a.names, i)) }
-    for i in 0..a.kw.n { vm.ext.temps.push(vm.heap.at(a.kw, i)) }
-    vm.ext.args = ExtArgs { base, count: a.count().to_u32(), names: a.names.n }
-    vm.ext.at = vm.fuel
+    let base = vm.ext[0].temps.len().to_u32()
+    for i in 0..a.count() { vm.ext[0].temps.push(a.at(vm, i)) }
+    for i in 0..a.names.n { vm.ext[0].temps.push(vm.heap.at(a.names, i)) }
+    for i in 0..a.kw.n { vm.ext[0].temps.push(vm.heap.at(a.kw, i)) }
+    vm.ext[0].args = ExtArgs { base, count: a.count().to_u32(), names: a.names.n }
+    vm.ext[0].at = vm.fuel
     vm.host.ask = .Some(Ask { op: .Ext, a: index.to_i64() })
     fail .NeedHost
 }
@@ -174,7 +174,7 @@ priv fn Vm.ext_commit(mut vm: Vm, answer: ExtAnswer) -> Value fails { Error } {
     vm.fuel = std.num.min(vm.fuel, answer.fuel)
     if answer.epoch == vm.move_epoch {
         vm.heap.reused += answer.growth
-        vm.ext.credited += answer.growth
+        vm.ext[0].credited += answer.growth
     }
     if answer.limit { fail .Limit }
     if answer.raised { fail vm.throw(answer.value) }
@@ -184,10 +184,10 @@ priv fn Vm.ext_commit(mut vm: Vm, answer: ExtAnswer) -> Value fails { Error } {
 /// Imports the extension `name`, or returns nothing when the program links none of that name.
 pub fn Vm.ext_import(mut vm: Vm, name: [u8]) -> Option<Value> fails { Error } {
     let .Some(i) = vm.find_extension(name) else { return .None }
-    if vm.ext.size < MIN_C_HEAP {
+    if vm.ext[0].size < MIN_C_HEAP {
         fail vm.raise_fmt(.ImportError, cat([b"the machine has no C heap for the extension ", name]))
     }
-    vm.ext.loaded = true
+    vm.ext[0].loaded = true
     let m = vm.ext_call(EXT_INIT + i, python.call.Args {})?
     let modules = vm.roots.modules
     let key = python.text.new_str(mut vm, name)?
@@ -205,22 +205,22 @@ pub fn Vm.find_extension(vm: Vm, name: [u8]) -> Option<u32> {
 /// Forgets the answers of the instruction that ended. An instruction that called C outside this nested
 /// run keeps its own.
 pub fn Vm.ext_forget(mut vm: Vm) {
-    let kept = if vm.ext.nests.is_empty() { 0 } else { vm.ext.nests[vm.ext.nests.len() - 1].answers }
-    vm.ext.answers.truncate(kept)
+    let kept = if vm.ext[0].nests.is_empty() { 0 } else { vm.ext[0].nests[vm.ext[0].nests.len() - 1].answers }
+    vm.ext[0].answers.truncate(kept)
     vm.ext_uncredit()
 }
 
 /// Takes back the growth that answers added, once the instruction paid for it or runs again.
 pub fn Vm.ext_uncredit(mut vm: Vm) {
-    vm.heap.reused -= vm.ext.credited
-    vm.ext.credited = 0
+    vm.heap.reused -= vm.ext[0].credited
+    vm.ext[0].credited = 0
 }
 
 /// Notes what an attempt that asks C wrote since the heap's count was `written`.
 @cold
 pub fn Vm.ext_waste(mut vm: Vm, e: Error, written: u64) {
     if !EXTENSIONS || e != .NeedHost || !vm.asks_c() { return }
-    vm.ext.wasted += vm.heap.written().saturating_sub(written).saturating_sub(vm.ext.credited)
+    vm.ext[0].wasted += vm.heap.written().saturating_sub(written).saturating_sub(vm.ext[0].credited)
 }
 
 // Questions that C serves.
@@ -233,22 +233,22 @@ pub fn Vm.ext_asked(mut vm: Vm) -> u32 {
         .None => unreachable(),
     }
     if index == EXT_HOST { return index }
-    vm.ext.awaits = false
+    vm.ext[0].awaits = false
     if index >= EXT_COLLECT {
-        vm.ext.args = ExtArgs { base: vm.ext.temps.len().to_u32() }
-        vm.ext.at = vm.fuel
+        vm.ext[0].args = ExtArgs { base: vm.ext[0].temps.len().to_u32() }
+        vm.ext[0].at = vm.fuel
     }
-    vm.ext.serving.push(Serving {
-        fuel: vm.fuel, base: vm.ext.args.base, nest: vm.ext.nests.len().to_u32(), written: vm.heap.written()
-        wasted: vm.ext.wasted, epoch: vm.move_epoch
+    vm.ext[0].serving.push(Serving {
+        fuel: vm.fuel, base: vm.ext[0].args.base, nest: vm.ext[0].nests.len().to_u32(), written: vm.heap.written()
+        wasted: vm.ext[0].wasted, epoch: vm.move_epoch
     })
     index
 }
 
 priv fn Vm.ext_served(mut vm: Vm) -> Serving {
-    let s = popped(mut vm.ext.serving)
+    let s = popped(mut vm.ext[0].serving)
     vm.fuel = s.fuel
-    vm.ext.temps.truncate(s.base.to_u64())
+    vm.ext[0].temps.truncate(s.base.to_u64())
     s
 }
 
@@ -256,9 +256,9 @@ priv fn Vm.ext_served(mut vm: Vm) -> Serving {
 pub fn Vm.ext_answer(mut vm: Vm, value: Value, raised: bool, limit: bool, fuel: u64) {
     let now = vm.heap.written()
     let s = vm.ext_served()
-    let growth = if s.epoch == vm.move_epoch { now.saturating_sub(s.written).saturating_sub(vm.ext.wasted - s.wasted) } else { 0 }
-    vm.answer(Reply { value: vm.ext.answers.len().to_i64() })
-    vm.ext.answers.push(ExtAnswer { value, raised, limit, fuel, growth, epoch: vm.move_epoch })
+    let growth = if s.epoch == vm.move_epoch { now.saturating_sub(s.written).saturating_sub(vm.ext[0].wasted - s.wasted) } else { 0 }
+    vm.answer(Reply { value: vm.ext[0].answers.len().to_i64() })
+    vm.ext[0].answers.push(ExtAnswer { value, raised, limit, fuel, growth, epoch: vm.move_epoch })
     // The answer outlives a collection, since C runs once.
     vm.host.keep = true
 }
@@ -268,24 +268,24 @@ pub fn Vm.ext_answer(mut vm: Vm, value: Value, raised: bool, limit: bool, fuel: 
 pub fn Vm.ext_drop_ask(mut vm: Vm, awaits: bool) {
     let _ = vm.ext_served()
     vm.host.ask = .None
-    vm.ext.awaits = awaits
+    vm.ext[0].awaits = awaits
 }
 
 /// Counts the growth of the C call that C serves from here when its cells moved, as Zig counts it for
 /// the rerun that then commits the call.
 pub fn Vm.ext_ran(mut vm: Vm) {
-    let last = vm.ext.serving.len() - 1
-    if vm.ext.serving[last].epoch == vm.move_epoch { return }
-    vm.ext.serving[last].written = vm.heap.written()
-    vm.ext.serving[last].wasted = vm.ext.wasted
-    vm.ext.serving[last].epoch = vm.move_epoch
+    let last = vm.ext[0].serving.len() - 1
+    if vm.ext[0].serving[last].epoch == vm.move_epoch { return }
+    vm.ext[0].serving[last].written = vm.heap.written()
+    vm.ext[0].serving[last].wasted = vm.ext[0].wasted
+    vm.ext[0].serving[last].epoch = vm.move_epoch
 }
 
 /// Whether the machine's last C call asks for a full collection between two instructions.
 @inline
 pub fn Vm.takes_press(mut vm: Vm) -> bool {
-    if !EXTENSIONS || !vm.ext.press { return false }
-    vm.ext.press = false
+    if !EXTENSIONS || !vm.ext[0].press { return false }
+    vm.ext[0].press = false
     vm.host.ask = .Some(Ask { op: .Ext, a: EXT_PRESS.to_i64() })
     true
 }
@@ -293,7 +293,7 @@ pub fn Vm.takes_press(mut vm: Vm) -> bool {
 /// Makes room after a refused allocation. With a bridge C drives the collection, so the result is true
 /// and the open question asks for it. `ext_after_collect` then ends the work.
 pub fn Vm.asks_collect(mut vm: Vm) -> bool {
-    if !EXTENSIONS || vm.ext.bridge == 0 { return false }
+    if !EXTENSIONS || vm.ext[0].bridge == 0 { return false }
     vm.ext_uncredit()
     vm.host.ask = .Some(Ask { op: .Ext, a: EXT_COLLECT.to_i64() })
     true
@@ -303,14 +303,14 @@ pub fn Vm.asks_collect(mut vm: Vm) -> bool {
 /// MemoryError unwinds when it made no room.
 @inline
 pub fn Vm.ext_after_collect(mut vm: Vm) -> bool {
-    if !EXTENSIONS || !vm.ext.collected { return true }
-    vm.ext.collected = false
-    vm.ext.room || vm.no_room()
+    if !EXTENSIONS || !vm.ext[0].collected { return true }
+    vm.ext[0].collected = false
+    vm.ext[0].room || vm.no_room()
 }
 
 /// The question that C passes to the program's host, and whether the C runtime asks it itself.
 pub fn Vm.ext_request(mut vm: Vm) -> (Ask, bool) {
-    if std.mem.replace(mut vm.ext.request, .None) is .Some(q) { return (q, true) }
+    if std.mem.replace(mut vm.ext[0].request, .None) is .Some(q) { return (q, true) }
     match vm.host.ask {
         .Some(q) => (Ask { op: q.op, path: q.path.clone(), data: q.data.clone(), a: q.a, b: q.b }, false),
         .None => unreachable(),
@@ -319,7 +319,7 @@ pub fn Vm.ext_request(mut vm: Vm) -> (Ask, bool) {
 
 /// Takes the host's answer to the question of `ext_request`.
 pub fn Vm.ext_reply(mut vm: Vm, move reply: Reply, own: bool) {
-    if own { vm.ext.reply = reply } else { vm.answer(reply) }
+    if own { vm.ext[0].reply = reply } else { vm.answer(reply) }
 }
 
 // Python that C calls.
@@ -327,26 +327,26 @@ pub fn Vm.ext_reply(mut vm: Vm, move reply: Reply, own: bool) {
 /// Opens the exchange of a call that C makes, so no call answers from the instruction that called C.
 priv fn Vm.ext_open(mut vm: Vm) {
     let host = std.mem.replace(mut vm.host, Exchange { serves: vm.host.serves })
-    vm.ext.nests.push(Nest { host, depth: vm.depth, answers: vm.ext.answers.len() })
+    vm.ext[0].nests.push(Nest { host, depth: vm.depth, answers: vm.ext[0].answers.len() })
 }
 
 /// Closes the innermost exchange, with the frames that its run left (`dropFramesTo` in Zig).
 priv fn Vm.ext_close(mut vm: Vm) {
-    let nest = popped(mut vm.ext.nests)
+    let nest = popped(mut vm.ext[0].nests)
     while vm.depth > nest.depth && vm.roots.frame != 0 { vm.ext_leave(vm.roots.frame) }
-    vm.ext.answers.truncate(nest.answers)
+    vm.ext[0].answers.truncate(nest.answers)
     vm.ext_uncredit()
-    vm.ext.stopping = false
+    vm.ext[0].stopping = false
     vm.host = nest.host
 }
 
 /// Ends the nested runs above the first `count`, which an abort of C left, and the questions they
 /// asked.
 pub fn Vm.ext_unnest(mut vm: Vm, count: u32) {
-    while vm.ext.serving.len() > 0 && vm.ext.serving[vm.ext.serving.len() - 1].nest > count {
-        let _ = try vm.ext.serving.pop()
+    while vm.ext[0].serving.len() > 0 && vm.ext[0].serving[vm.ext[0].serving.len() - 1].nest > count {
+        let _ = try vm.ext[0].serving.pop()
     }
-    while vm.ext.nests.len() > count.to_u64() {
+    while vm.ext[0].nests.len() > count.to_u64() {
         vm.ext_close()
         vm.unwinding = false
         vm.roots.exc = NONE
@@ -404,7 +404,7 @@ pub fn Vm.ext_prepare(mut vm: Vm, f: Value, args: Vals, kwargs: Value, direct: b
 pub fn Vm.ext_enter(mut vm: Vm, frame: u32) -> ExtEnd {
     vm.ext_open()
     vm.enter(frame, .Capi, 0)
-    vm.ext.stopping = false
+    vm.ext[0].stopping = false
     vm.ext_run()
 }
 
@@ -420,9 +420,9 @@ pub fn Vm.ext_run(mut vm: Vm) -> ExtEnd {
 priv fn Vm.ext_loop(mut vm: Vm) -> ExtEnd {
     loop {
         if !vm.ext_after_collect() { return .Memory }
-        if vm.ext.stopping {
+        if vm.ext[0].stopping {
             if vm.roots.exc == NONE { return .Returned }
-            vm.ext.result = vm.roots.exc
+            vm.ext[0].result = vm.roots.exc
             vm.roots.exc = NONE
             return .Raised
         }
@@ -471,8 +471,8 @@ priv fn Vm.ext_leave(mut vm: Vm, frame: u32) {
 pub fn Vm.ext_deliver(mut vm: Vm, frame: u32, value: Value) {
     vm.ext_leave(frame)
     vm.reclaim(frame)
-    vm.ext.result = value
-    vm.ext.stopping = true
+    vm.ext[0].result = value
+    vm.ext[0].stopping = true
     vm.retry_after_gc = false
 }
 
@@ -481,20 +481,20 @@ pub fn Vm.ext_deliver(mut vm: Vm, frame: u32, value: Value) {
 pub fn Vm.ext_unwind(mut vm: Vm, frame: u32) {
     vm.ext_leave(frame)
     vm.unwinding = false
-    vm.ext.stopping = true
+    vm.ext[0].stopping = true
 }
 
 // What a native function's attributes ask of a cell that names a C function.
 
 /// The name of the C function behind `index`.
-pub fn Vm.c_name(vm: Vm, index: u32) -> [u8] from { vm } { vm.ext.callables[index - python.natives.COUNT].name }
+pub fn Vm.c_name(vm: Vm, index: u32) -> [u8] from { vm } { vm.ext[0].callables[index - python.natives.COUNT].name }
 
 /// The class of the C type that defines the function behind `index`, or none for a module function.
 pub fn Vm.c_owner(vm: Vm, index: u32) -> Option<Value> {
-    let ty = vm.ext.callables[index - python.natives.COUNT].ty
+    let ty = vm.ext[0].callables[index - python.natives.COUNT].ty
     if ty == 0 { return .None }
-    for i in 0..vm.ext.classes.len() {
-        if vm.ext.classes[i].ty == ty { return .Some(vm.extra_roots[vm.ext.classes[i].handle]) }
+    for i in 0..vm.ext[0].classes.len() {
+        if vm.ext[0].classes[i].ty == ty { return .Some(vm.extra_roots[vm.ext[0].classes[i].handle]) }
     }
     .None
 }
@@ -504,6 +504,7 @@ pub enum Query { Owner, Repr, DescrRepr, Qualname, Objclass, Name }
 
 /// The answer to `q` for the native cell `f` when it names a C function (`native` in capi.zig).
 pub fn Vm.c_native(mut vm: Vm, f: Value, q: Query) -> Option<Value> fails { Error } {
+    if !EXTENSIONS { return .None }
     let index = vm.heap.get(f.as_ref(), 0).as_small().to_u32()
     if !is_c(index) { return .None }
     let own = vm.c_owner(index)

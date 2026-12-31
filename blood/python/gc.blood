@@ -212,9 +212,9 @@ priv fn mark_roots(vm: python.Vm, mut m: Marker, mut mem: [u8]) {
     for v in vm.extra_roots { m.mark_value(mut mem, v) }
     for i in 0..vm.final_len { m.mark(mut mem, vm.final_queue[i]) }
     if python.EXTENSIONS {
-        m.mark_value(mut mem, vm.ext.result)
-        for v in vm.ext.temps { m.mark_value(mut mem, v) }
-        for i in 0..vm.ext.answers.len() { m.mark_value(mut mem, vm.ext.answers[i].value) }
+        m.mark_value(mut mem, vm.ext[0].result)
+        for v in vm.ext[0].temps { m.mark_value(mut mem, v) }
+        for i in 0..vm.ext[0].answers.len() { m.mark_value(mut mem, vm.ext[0].answers[i].value) }
     }
 }
 
@@ -248,9 +248,9 @@ priv fn fix_roots(mut vm: python.Vm, p: Plan) {
     for i in 0..vm.extra_roots.len() { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) }
     for i in 0..vm.final_len { vm.final_queue[i] = p.root(vm.heap, vm.final_queue[i]) }
     if python.EXTENSIONS {
-        vm.ext.result = p.value(vm.heap, vm.ext.result)
-        for i in 0..vm.ext.temps.len() { vm.ext.temps[i] = p.value(vm.heap, vm.ext.temps[i]) }
-        for i in 0..vm.ext.answers.len() { vm.ext.answers[i].value = p.value(vm.heap, vm.ext.answers[i].value) }
+        vm.ext[0].result = p.value(vm.heap, vm.ext[0].result)
+        for i in 0..vm.ext[0].temps.len() { vm.ext[0].temps[i] = p.value(vm.heap, vm.ext[0].temps[i]) }
+        for i in 0..vm.ext[0].answers.len() { vm.ext[0].answers[i].value = p.value(vm.heap, vm.ext[0].answers[i].value) }
     }
 }
 
@@ -371,7 +371,7 @@ priv fn settle_full(mut vm: python.Vm) {
 
 priv fn collect_cells(mut vm: python.Vm, minor: bool) {
     let m = mark_cells(mut vm, minor)
-    if python.EXTENSIONS && vm.ext.loaded { keep_twins(mut vm, mut m) }
+    if python.EXTENSIONS && vm.ext[0].loaded { keep_twins(mut vm, mut m) }
     move_cells(mut vm, m, minor)
 }
 
@@ -781,24 +781,24 @@ priv fn in_heap(h: python.Heap, offset: u32) -> bool {
 
 /// Starts a collection at an allocation failure of the run loop, and returns whether it is a full one.
 pub fn ext_start(mut vm: python.Vm) -> bool {
-    vm.ext.before = vm.before_collect()
+    vm.ext[0].before = vm.before_collect()
     wants_full(vm, vm.retry_after_gc || vm.gc_requested)
 }
 
 /// Ends the collection that `ext_start` started. The run loop reads whether it made room.
 pub fn ext_end(mut vm: python.Vm) {
-    vm.ext.room = vm.after_collect(vm.ext.before)
-    vm.ext.collected = true
+    vm.ext[0].room = vm.after_collect(vm.ext[0].before)
+    vm.ext[0].collected = true
 }
 
 pub fn ext_mark_roots(mut vm: python.Vm, minor: bool) {
-    assert vm.ext.marker.is_empty()
+    assert vm.ext[0].marker.is_empty()
     let m = mark_cells(mut vm, minor)
-    vm.ext.marker.push(m)
+    vm.ext[0].marker.push(m)
 }
 
 pub fn ext_move_cells(mut vm: python.Vm, minor: bool) {
-    let .Ok(m) = try vm.ext.marker.pop() else { return python.unreachable() }
+    let .Ok(m) = try vm.ext[0].marker.pop() else { return python.unreachable() }
     move_cells(mut vm, m, minor)
 }
 
@@ -810,9 +810,9 @@ pub fn ext_settle(mut vm: python.Vm, minor: bool) -> bool {
 }
 
 /// Marks the cell at `off`. `ext_drain` then marks what it reaches.
-pub fn ext_mark(mut vm: python.Vm, off: u32) { vm.ext.marker[0].mark(mut vm.heap.bytes[..], off) }
+pub fn ext_mark(mut vm: python.Vm, off: u32) { vm.ext[0].marker[0].mark(mut vm.heap.bytes[..], off) }
 
-pub fn ext_drain(mut vm: python.Vm) { vm.ext.marker[0].mark_all(mut vm.heap.bytes[..], vm.heap.top) }
+pub fn ext_drain(mut vm: python.Vm) { vm.ext[0].marker[0].mark_all(mut vm.heap.bytes[..], vm.heap.top) }
 
 /// Queues the finalizer of the unmarked twin at `off`, as the sweep would. Returns whether a full queue
 /// leaves it for a later collection.

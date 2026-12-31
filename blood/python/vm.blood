@@ -141,7 +141,8 @@ pub struct Vm {
     tail_frame: u32 = 0
     /// Values the embedder keeps alive across collections, which update them in place.
     extra_roots: Vec<Value> = []
-    ext: Ext = Ext {}
+    /// The state of the C extensions, which a build without them does not hold. apply.sh gives it its item.
+    ext: [Ext; 0] = []
     /// Scratch for building file paths.
     path_buf: [u8; 1024] = [0; 1024]
     /// An exception a generator's `throw` raises in the frame it enters next.
@@ -968,7 +969,7 @@ pub fn Vm.run(mut vm: Vm, slice: u64) -> Stop {
         if !vm.ext_after_collect() { return vm.limit(.Memory) }
         // An answered question reruns its instruction first, or the code that ran between would take
         // the answer.
-        let rerun = vm.host.log.len() != 0 || (EXTENSIONS && vm.ext.awaits)
+        let rerun = vm.host.log.len() != 0 || (EXTENSIONS && vm.ext[0].awaits)
         if vm.switch_pending && !rerun { vm.switch_threads() }
         if vm.done is .Some(result) { return .Done(result) }
         if vm.fuel == 0 { return vm.limit(.Fuel) }

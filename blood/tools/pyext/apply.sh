@@ -52,6 +52,7 @@ edit() {
 # Only this tree has the packages that need the archive.
 edit workspace.blood 's#"python", #"pyext", &#; s#"apps/py_probe", #"apps/py_ext", &#'
 edit python/features.blood "s/EXTENSION_NAMES: \[str; 0\] = \[\]/EXTENSION_NAMES: [str; $count] = [${names%, }]/"
+edit python/vm.blood 's/^    ext: \[Ext; 0\] = \[\]$/    ext: [Ext; 1] = [Ext {}]/'
 # The library's exports provide the bridge wherever they provide the pages, and its host runs the calls.
 edit capi/package.blood 's/^\( *\)Dep { name: "realm"/\1Dep { name: "pyext", allow_ffi: true },\n&/; s/^    deps: \[$/&\n        Dep { name: "python" },/'
 for file in "$tree"/capi/*.blood; do

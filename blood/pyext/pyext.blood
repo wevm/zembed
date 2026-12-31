@@ -45,9 +45,9 @@ const TEMP: u64 = 0x8000_0000
 /// Lends the machine of the box `raw` to `body`, without the temporaries that C popped.
 priv fn lend<T: std.Storable>(raw: u64, mut cx: Cx, body: (mut python.Vm) -> T from {}) -> T {
     let (temps, out) = opened(raw) { mut m =>
-        m.ext.temps.truncate(cx.temps.to_u64())
+        m.ext[0].temps.truncate(cx.temps.to_u64())
         let out = body(mut m)
-        (m.ext.temps.len().to_u32(), out)
+        (m.ext[0].temps.len().to_u32(), out)
     }
     cx.temps = temps
     out
@@ -114,8 +114,8 @@ priv fn act(raw: u64, mut cx: Cx, body: (mut python.Vm) -> std.Result<(), python
 /// The bits of `v` for C. A reference takes a temporary.
 priv fn share(mut m: python.Vm, v: python.Value) -> u64 {
     if !v.is_ref() { return v.bits }
-    let i = m.ext.temps.len()
-    m.ext.temps.push(v)
+    let i = m.ext[0].temps.len()
+    m.ext[0].temps.push(v)
     REF | TEMP | i
 }
 
@@ -123,7 +123,7 @@ priv fn share(mut m: python.Vm, v: python.Value) -> u64 {
 priv fn held(m: python.Vm, x: u64) -> python.Value {
     if x >> 44 != REF >> 44 { return python.Value { bits: x } }
     let at = x & (TEMP - 1)
-    if x & TEMP != 0 { m.ext.temps[at] } else { m.extra_roots[at] }
+    if x & TEMP != 0 { m.ext[0].temps[at] } else { m.extra_roots[at] }
 }
 
 /// The offset of the cell that `x` names.
@@ -147,7 +147,7 @@ pub fn panic(message: [u8]) {
 pub fn dup(vm: u64, mut cx: Cx, v: u64) -> u64 { lend(vm, mut cx, { mut m => let x = held(m, v); share(mut m, x) }) }
 
 @export("px_temp")
-pub fn temp(vm: u64, mut cx: Cx, i: u32) -> u64 { lend(vm, mut cx, { mut m => let x = m.ext.temps[i]; share(mut m, x) }) }
+pub fn temp(vm: u64, mut cx: Cx, i: u32) -> u64 { lend(vm, mut cx, { mut m => let x = m.ext[0].temps[i]; share(mut m, x) }) }
 
 /// The kind of a value with no cell.
 const IMMEDIATE: u32 = 255
@@ -475,7 +475,7 @@ pub fn own_class(vm: u64, mut cx: Cx, cls: u64, bits: u32, ty: u64, handle: u32)
             let p = entry.value.as_ref()
             if m.heap.cls(p) == m.class(.GetsetDescriptor) && m.heap.get(p, 3) == python.NONE { m.heap.set(p, 3, python.ref(c)) }
         }
-        m.ext.classes.push(python.OwnClass { ty, handle })
+        m.ext[0].classes.push(python.OwnClass { ty, handle })
     })
 }
 
@@ -657,7 +657,7 @@ priv fn property_of(mut m: python.Vm, getter: u64, setter: u64, name: [u8]) -> p
 /// Records the next callable: its name and the address of the type that defines it, or 0.
 @export("px_callable")
 pub fn callable(vm: u64, mut cx: Cx, name: [u8], ty: u64) {
-    lend(vm, mut cx, { mut m => m.ext.callables.push(python.Callable { name: name.to_vec(), ty }) })
+    lend(vm, mut cx, { mut m => m.ext[0].callables.push(python.Callable { name: name.to_vec(), ty }) })
 }
 
 /// A module over a new dict, as `PyModule_New` makes it.
@@ -877,7 +877,7 @@ pub fn finalizers(vm: u64, mut cx: Cx, mut deferred: bool) -> u32 {
 }
 
 @export("px_press")
-pub fn press(vm: u64, mut cx: Cx) { lend(vm, mut cx, { mut m => m.ext.press = true }) }
+pub fn press(vm: u64, mut cx: Cx) { lend(vm, mut cx, { mut m => m.ext[0].press = true }) }
 
 // The run.
 
@@ -968,8 +968,8 @@ priv fn nested(raw: u64, mut cx: Cx, mut out: u64, body: (mut python.Vm) -> pyth
     let (end, bits, left) = lend(raw, mut cx, { mut m =>
         m.fuel = fuel
         let end = body(mut m)
-        let result = m.ext.result
-        m.ext.result = python.NONE
+        let result = m.ext[0].result
+        m.ext[0].result = python.NONE
         // `px_take_raised` moves the exception to C.
         if end == .Raised { m.roots.exc = result }
         (end, if end == .Returned { share(mut m, result) } else { python.NONE.bits }, m.fuel)
@@ -980,7 +980,7 @@ priv fn nested(raw: u64, mut cx: Cx, mut out: u64, body: (mut python.Vm) -> pyth
 }
 
 @export("px_nests")
-pub fn nests(vm: u64, mut cx: Cx) -> u32 { lend(vm, mut cx, { mut m => m.ext.nests.len().to_u32() }) }
+pub fn nests(vm: u64, mut cx: Cx) -> u32 { lend(vm, mut cx, { mut m => m.ext[0].nests.len().to_u32() }) }
 
 @export("px_unnest")
 pub fn unnest(vm: u64, mut cx: Cx, count: u32) { lend(vm, mut cx, { mut m => m.ext_unnest(count) }) }
@@ -991,7 +991,7 @@ pub fn unnest(vm: u64, mut cx: Cx, count: u32) { lend(vm, mut cx, { mut m => m.e
 pub fn asked(vm: u64, mut cx: Cx, mut index: u32, mut args: python.ExtArgs) {
     let (i, a, fuel, temps) = opened(vm) { mut m =>
         let i = m.ext_asked()
-        (i, m.ext.args, if i == python.EXT_HOST { m.fuel } else { m.ext.at }, m.ext.temps.len().to_u32())
+        (i, m.ext[0].args, if i == python.EXT_HOST { m.fuel } else { m.ext[0].at }, m.ext[0].temps.len().to_u32())
     }
     index = if i < python.EXT_INIT { i - python.natives.COUNT } else { i }
     args = a

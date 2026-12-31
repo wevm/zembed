@@ -83,7 +83,7 @@ priv fn holds(out: [u8], word: [u8]) -> bool { std.bytes.find(out, 0, out.len(),
 /// The law that the machine breaks between two slices, or nothing. The heap verifies after a collection,
 /// since the frames that a run keeps for reuse hold stale values until one.
 priv fn unsound(mut m: python.Machine, collected: bool) -> str needs { Bridge } {
-    if m.vm.ext.nests.len() + m.vm.ext.serving.len() != 0 { return "X5: a C frame at a pause" }
+    if m.vm.ext[0].nests.len() + m.vm.ext[0].serving.len() != 0 { return "X5: a C frame at a pause" }
     let broken = verify(mut m)
     if broken != 0 { return "X1, X2, X3, X5 or X7: rule $broken of zembed_verify" }
     if collected && !m.verify() { return "the guest heap does not verify" }
@@ -92,8 +92,8 @@ priv fn unsound(mut m: python.Machine, collected: bool) -> str needs { Bridge } 
 
 /// A full collection between two slices, with C's cycle pass.
 priv fn collect(mut m: python.Machine) needs { Bridge } {
-    if m.vm.ext.bridge == 0 { return m.collect() }
-    m.vm.ext.press = true
+    if m.vm.ext[0].bridge == 0 { return m.collect() }
+    m.vm.ext[0].press = true
     assert m.vm.takes_press()
     serve(mut m, { _ => python.unreachable() })
 }
@@ -130,7 +130,7 @@ priv fn run_under(source: [u8], s: Schedule, mut t: std.Tape) -> Outcome needs {
         collect(mut m)
         law = unsound(mut m, true)
     }
-    if law == "" && m.vm.ext.loaded && m.write_image() is .Some(_) { law = "X6: an image after an extension loaded" }
+    if law == "" && m.vm.ext[0].loaded && m.write_image() is .Some(_) { law = "X6: an image after an extension loaded" }
     if law == "" && holds(m.vm.stdout, b"recalled") { law = "X4: a C function ran twice for one instruction" }
     if law == "" && s.is_clean() && holds(m.vm.stdout, b"leaked") { law = "X3: a garbage cycle outlived its collections" }
     Outcome { stdout: m.vm.stdout, stderr: m.vm.stderr, result, law }

@@ -38,7 +38,7 @@ test "a machine that never imports an extension makes no bridge and writes its i
         let m = roomy()
         let ran = finish(mut m, "print(1)\n", 1_000_000, { _ => python.unreachable() })
         assert ran.stdout == b"1\n"
-        assert m.vm.ext.bridge == 0
+        assert m.vm.ext[0].bridge == 0
         assert verify(mut m) == 0
         assert object_count(m) == (0, 0)
         assert m.write_image().is_some()
@@ -88,9 +88,9 @@ test "a collection that C does not drive keeps the guest object of an instance t
         let source = "import _capi_test as t, gc\nclass Named(t.Node): pass\nn = Named()\nn.tag = ['kept']\nt.hold(n)\nat = id(n)\ndel n\ngc.collect()\nfor i in range(20): pass\nprint(t.held().tag, id(t.held()) == at)\n"
         assert m.start(std.bytes.of_str(source), b"main.py")
         while m.vm.done.is_none() {
-            match m.run(if m.vm.ext.loaded { 40 } else { 100_000 }) {
+            match m.run(if m.vm.ext[0].loaded { 40 } else { 100_000 }) {
                 .Asking => serve(mut m, { _ => python.unreachable() }),
-                _ => if m.vm.ext.loaded {
+                _ => if m.vm.ext[0].loaded {
                     m.collect()
                     assert verify(mut m) == 0
                 },

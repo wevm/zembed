@@ -27,7 +27,7 @@ fn run() needs { pyext.Bridge, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { 
         { mut m, answer => pyext.serve(mut m, answer) },
         { mut m =>
             let (objects, allocations) = pyext.object_count(m)
-            python.cat([b"objects ", python.dec(objects.to_u64()), b" allocations ", python.dec(allocations), b" written ", python.dec(m.vm.heap.written() - m.vm.ext.wasted), b" broken ", python.dec(pyext.verify(mut m).to_u64()), b"\n"])
+            python.cat([b"objects ", python.dec(objects.to_u64()), b" allocations ", python.dec(allocations), b" written ", python.dec(m.vm.heap.written() - m.vm.ext[0].wasted), b" broken ", python.dec(pyext.verify(mut m).to_u64()), b"\n"])
         },
     )?
 }

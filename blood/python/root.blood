@@ -10,8 +10,9 @@ pub struct Machine { vm: Vm }
 
 /// A machine that starts from the linked image, so the prelude spends none of the fuel.
 pub fn Machine.new(move options: Options) -> Machine fails { python.image.StartError } {
-    let fuel = options.fuel
+    let Options { fuel, c_heap, .. } = options
     let m = Machine { vm: Vm.new(options) }
+    if EXTENSIONS { m.vm.ext[0].size = c_heap }
     python.image.start(mut m.vm)?
     m.vm.fuel = fuel
     assert m.vm.roots.frame == 0
@@ -20,8 +21,9 @@ pub fn Machine.new(move options: Options) -> Machine fails { python.image.StartE
 
 /// A machine that ran the prelude, without the image or the host's bindings.
 pub fn Machine.boot(move options: Options) -> Machine fails { python.image.StartError } {
-    let fuel = options.fuel
+    let Options { fuel, c_heap, .. } = options
     let m = Machine { vm: Vm.new(options) }
+    if EXTENSIONS { m.vm.ext[0].size = c_heap }
     python.image.boot(mut m.vm)?
     m.vm.fuel = fuel
     m
@@ -29,8 +31,9 @@ pub fn Machine.boot(move options: Options) -> Machine fails { python.image.Start
 
 /// A machine from an image that `write_image` wrote, without the host's bindings.
 pub fn Machine.restore(move options: Options, image: [u8]) -> Machine fails { python.image.StartError } {
-    let fuel = options.fuel
+    let Options { fuel, c_heap, .. } = options
     let m = Machine { vm: Vm.new(options) }
+    if EXTENSIONS { m.vm.ext[0].size = c_heap }
     python.image.restore(mut m.vm, image)?
     m.vm.fuel = fuel
     m
@@ -40,7 +43,7 @@ pub fn Machine.restore(move options: Options, image: [u8]) -> Machine fails { py
 /// X6). The machine must not have started a source.
 @inline
 pub fn Machine.write_image(m: Machine) -> Option<Vec<u8>> {
-    if EXTENSIONS && m.vm.ext.loaded { .None } else { .Some(python.image.write(m.vm)) }
+    if EXTENSIONS && m.vm.ext[0].loaded { .None } else { .Some(python.image.write(m.vm)) }
 }
 
 /// A machine whose heap holds nothing.
@@ -55,7 +58,6 @@ pub fn Vm.new(move o: Options) -> Vm {
         cwd: o.cwd,
         argv: o.argv,
         env: o.env,
-        ext: Ext { size: if EXTENSIONS { o.c_heap } else { 0 } },
     }
 }
 

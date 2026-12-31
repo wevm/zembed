@@ -21,17 +21,17 @@ const HANDLES: u32 = 256
 /// Makes the machine's bridge, which `serve` does before the first import.
 pub fn attach(mut m: python.Machine) needs { Bridge } {
     for i in 0..python.EXTENSION_NAMES.len() { assert Bridge.extension(i.to_u32(), std.bytes.of_str(python.EXTENSION_NAMES[i])) }
-    m.vm.ext.heap = std.Vec.zeroed_u8(m.vm.ext.size)
+    m.vm.ext[0].heap = std.Vec.zeroed_u8(m.vm.ext[0].size)
     for _ in 0..HANDLES { m.vm.extra_roots.push(python.NONE) }
-    m.vm.ext.bridge = Bridge.attach(mut m.vm.ext.heap)
-    assert m.vm.ext.bridge != 0
+    m.vm.ext[0].bridge = Bridge.attach(mut m.vm.ext[0].heap)
+    assert m.vm.ext[0].bridge != 0
 }
 
 /// Serves the question for C that `m` waits on (`Vm.asks_c`). `host` answers what C, and the Python that
 /// it calls, ask the program's host for.
 pub fn serve(mut m: python.Machine, host: (python.Ask) -> python.Reply) needs { Bridge } {
-    if m.vm.ext.bridge == 0 { attach(mut m) }
-    let bridge = m.vm.ext.bridge
+    if m.vm.ext[0].bridge == 0 { attach(mut m) }
+    let bridge = m.vm.ext[0].bridge
     let raw = boxed(move m)
     Bridge.serve(bridge, raw) {
         let (request, own) = opened(raw) { mut m => m.ext_request() }
@@ -42,19 +42,19 @@ pub fn serve(mut m: python.Machine, host: (python.Ask) -> python.Reply) needs { 
 }
 
 /// Refuses every C allocation after `n`, for a simulation. The machine has a bridge.
-pub fn fail_after(m: python.Machine, n: u64) needs { Bridge } { Bridge.fail_after(m.vm.ext.bridge, n) }
+pub fn fail_after(m: python.Machine, n: u64) needs { Bridge } { Bridge.fail_after(m.vm.ext[0].bridge, n) }
 
 /// The objects in the C heap, for the check that a program leaves none behind (law X3), and the
 /// allocations so far.
 pub fn object_count(m: python.Machine) -> (u32, u64) needs { Bridge } {
     let allocations: u64 = 0
-    let objects = if m.vm.ext.bridge == 0 { 0 } else { Bridge.object_count(m.vm.ext.bridge, mut allocations) }
+    let objects = if m.vm.ext[0].bridge == 0 { 0 } else { Bridge.object_count(m.vm.ext[0].bridge, mut allocations) }
     (objects, allocations)
 }
 
 /// What `zembed_verify` finds broken between two C calls, or 0.
 pub fn verify(mut m: python.Machine) -> u32 needs { Bridge } {
-    let bridge = m.vm.ext.bridge
+    let bridge = m.vm.ext[0].bridge
     if bridge == 0 { return 0 }
     let raw = boxed(move m)
     let broken = Bridge.verify(bridge, raw)
