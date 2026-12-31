@@ -1,0 +1,297 @@
+// Runs one shell case in a fresh volume, with its files below `/work/case`, as psh's runner gives each
+// case a fresh directory.
+namespace corpus.shell
+
+const FUEL: u64 = 200_000_000
+const MEMORY: u64 = 256 << 20
+
+/// 2026-01-01T00:00:00Z. A fixed clock keeps runs alike. It sits after the dates the cases set with
+/// touch, as the recording host's clock did, so a file the case writes is the newest.
+const CLOCK_NS: i64 = 1_767_225_600_000_000_000
+
+/// The most file entries a golden lists, and the longest file that one holds whole.
+const MAX_ENTRIES: u64 = 200
+const MAX_FILE: u64 = 65_536
+
+const CASE: [u8] = b"/work/case"
+const HOME: [u8] = b"/work/home"
+/// The directory that stands for `/tmp`, which the case writes as bash did on its host.
+const TMP: [u8] = b"/work/tmp"
+const REPO: str = "/work/repo"
+const ACCESS: files.Access = files.Access { cwd: CASE, read: b"/work", write: b"/work" }
+
+/// The Python helpers of Oils' `spec/bin` with Python 2's output, as psh's runner builds them in. The
+/// shell reaches them as unknown commands.
+layer Helpers: shell.Commands {
+    fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply { helper(call) }
+}
+
+/// Python 2's `repr` of a byte string.
+fn put_repr(mut out: Vec<u8>, s: [u8]) {
+    let q: u8 = if corpus.text.has(s, '\'') && !corpus.text.has(s, '"') { '"' } else { '\'' }
+    out.push(q)
+    for b in s {
+        if b == '\\' || b == q {
+            out.push('\\')
+            out.push(b)
+        } else if b == '\t' { out.push_bytes("\\t") } else if b == '\n' { out.push_bytes("\\n") } else if b == '\r' { out.push_bytes("\\r") } else if b >= 0x20 && b < 0x7f { out.push(b) } else {
+            out.push_bytes("\\x")
+            out.push_hex(b.to_u64(), 2, .Lower)
+        }
+    }
+    out.push(q)
+}
+
+fn helper(call: shell.HostCall) -> shell.HostReply {
+    let out: Vec<u8> = []
+    let slash = std.bytes.rfind_byte(call.argv[0], '/')
+    let name = call.argv[0][if slash is .Some(at) { at + 1 } else { 0 }..]
+    let n = call.argv.len() - 1
+    if name == b"argv.py" {
+        out.push('[')
+        for i in 0..n {
+            if i > 0 { out.push_bytes(", ") }
+            put_repr(mut out, call.argv[i + 1])
+        }
+        out.push_bytes("]\n")
+        return shell.HostReply { status: .Some(0), stdout: out }
+    }
+    if name == b"printenv.py" {
+        for i in 0..n {
+            let at = call.env.view_of().find_index { e => e.name == call.argv[i + 1] }
+            match at {
+                .Some(k) => out.push_bytes(call.env[k].value),
+                .None => out.push_bytes("None"),
+            }
+            out.push('\n')
+        }
+        return shell.HostReply { status: .Some(0), stdout: out }
+    }
+    if name == b"stdout_stderr.py" {
+        let err: Vec<u8> = []
+        out.push_bytes(if n > 0 { call.argv[1][..] } else { b"STDOUT"[..] })
+        err.push_bytes(if n > 1 { call.argv[2][..] } else { b"STDERR"[..] })
+        out.push('\n')
+        err.push('\n')
+        let status = if n < 3 { 0u64 } else { corpus.text.number(corpus.text.trim(call.argv[3], " \t\n")) ?? 1 }
+        return shell.HostReply { status: .Some(if status > 255 { 1 } else { status.to_u8() }), stdout: out, stderr: err }
+    }
+    shell.HostReply { status: .None }
+}
+
+/// The Oils helpers, the test data and the spec files that `$REPO_ROOT` cases read.
+fn load_repo(root: str) -> Vec<Seed> needs { std.sys.Fs } fails { corpus.Fault } {
+    let out: Vec<Seed> = []
+    let spec = "$root/oils/spec"
+    for name in corpus.text.walk(spec)? {
+        if name.contains("/") && !name.starts_with("testdata/") && !name.starts_with("bin/") { continue }
+        if !name.contains("/") && !name.ends_with(".test.sh") { continue }
+        let stat = std.sys.Fs.stat("$spec/$name") catch { e => { fail .Io(e) } }
+        let executable = name.contains("/") && stat.mode & 0o100 != 0
+        out.push(Seed { path: std.bytes.of_str("$REPO/spec/$name"), contents: corpus.text.read("$spec/$name")?, executable })
+    }
+    out
+}
+
+fn set(mut env: Vec<shell.Entry>, name: [u8], value: [u8]) {
+    env.retain { e => e.name != name }
+    env.push(shell.Entry { name: name.to_vec(), value: value.to_vec() })
+}
+
+/// The environment of a case, as psh's runner builds it for each suite.
+fn environment(c: Case, home: [u8]) -> Vec<shell.Entry> {
+    let env: Vec<shell.Entry> = []
+    set(mut env, "PATH", "/work/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+    set(mut env, "HOME", home)
+    set(mut env, "USER", "spec")
+    set(mut env, "LOGNAME", "spec")
+    set(mut env, "TZ", "UTC")
+    set(mut env, "LC_ALL", if c.suite == .Brush { b"C"[..] } else { b"C.UTF-8"[..] })
+    if c.suite == .Brush { set(mut env, "PS1", "test$$ ") }
+    if c.suite == .Oils {
+        set(mut env, "TMP", CASE)
+        set(mut env, "SH", "/work/bin/bash")
+        set(mut env, "REPO_ROOT", b"/work/repo")
+    }
+    for e in c.env { set(mut env, e.name, e.value) }
+    env
+}
+
+fn place(mut v: files.Volume, path: [u8], contents: [u8], executable: bool) needs { shell.Host } fails { files.Error } {
+    let _ = v.apply(ACCESS, files.Request { op: .Seed, path, a: contents })?
+    if executable { let _ = v.apply(ACCESS, files.Request { op: .Chmod, path, start: 0o755 })? }
+}
+
+fn below(dir: [u8], name: [u8]) -> Vec<u8> {
+    let out = dir.to_vec()
+    out.push('/')
+    out.push_bytes(name)
+    out
+}
+
+/// The volume that a case starts with.
+fn prepare(c: Case, repo: Vec<Seed>) -> files.Volume needs { shell.Host } fails { files.Error } {
+    let v = files.Volume.new()
+    v.now = CLOCK_NS
+    let dirs: [[u8]; 4] = [CASE, HOME, b"/work/bin", TMP]
+    for path in dirs { let _ = v.apply(ACCESS, files.Request { op: .Mkdir, path, whole: true })? }
+    // Oils' read_from_fd.py prints each descriptor it names, which a shell script can read, and its
+    // spec/bin/foo=bar is a command whose name holds an equals sign.
+    place(mut v, "/work/bin/read_from_fd.py", "for fd in \"$$@\"; do printf '%s: ' \"$$fd\"; cat <&\"$$fd\"; done\n", true)?
+    place(mut v, "/work/bin/foo=bar", "#!/bin/sh\necho HI\n", true)?
+    if c.tmp { let _ = v.apply(ACCESS, files.Request { op: .Mkdir, path: b"/work/case/_tmp" })? }
+    for f in c.files { place(mut v, below(CASE, f.path), f.contents, f.executable)? }
+    if corpus.text.contains(c.script, "REPO_ROOT") { for f in repo { place(mut v, f.path, f.contents, f.executable)? } }
+    v
+}
+
+/// The home directory of a case as a volume path.
+fn home_of(c: Case) -> Vec<u8> {
+    let .Some(rel) = c.home else { return HOME.to_vec() }
+    if rel == b"." { return CASE.to_vec() }
+    if rel[..].starts_with(b"/") { return python.cat([b"/work", rel]) }
+    below(CASE, corpus.text.trim_end(rel, "/"))
+}
+
+/// Replaces each path of the run with the placeholder its golden records, and the shell's host name.
+fn normalize(data: [u8], home: [u8]) -> Vec<u8> {
+    let rules: [([u8], [u8]); 7] = [
+        (b"/work/bin/bash", b"<sh>"), (CASE, b"<case>"), (home, b"<home>"), (b"/work/repo", b"<repo>"), (b"/work/bin", b"<bin>"),
+        (TMP, b"/tmp"), (b"zembed", b"<host>"),
+    ]
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < data.len() {
+        let rule: Option<u64> = if data[i] == '/' || data[i] == 'z' { rules.find_index { r => data[i..].starts_with(r.0) } } else { .None }
+        match rule {
+            .Some(k) => {
+                out.push_bytes(rules[k].1)
+                i += rules[k].0.len()
+            },
+            .None => {
+                out.push(data[i])
+                i += 1
+            },
+        }
+    }
+    out
+}
+
+fn run_case(c: Case, repo: Vec<Seed>) -> Outcome needs { shell.Host } fails { files.Error } {
+    let home = home_of(c)
+    let p = shell.Process.new(shell.Config {
+        argv: c.args.clone(), name: b"bash".to_vec(), stdin: c.stdin.clone(), env: environment(c, home), volume: .Some(prepare(c, repo)?),
+        cwd: CASE.to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: TMP.to_vec(),
+        // The recording host had no `hexdump`, so the goldens hold bash's "command not found".
+        hidden: [b"hexdump".to_vec()], fuel: FUEL, memory: MEMORY, host: true,
+    })
+    while !p.advance(.None) {
+        let reply = match p.asks() {
+            .Some(call) => helper(call),
+            .None => break,
+        }
+        p.answer(reply)
+    }
+    let r = p.result()
+    let status = if r.elapsed_ns > c.timeout_s.to_i64() * 1_000_000_000 { "timeout" } else if r.signal != 0 { "signal ${r.signal}" } else { "${r.status}" }
+    let blocks: Vec<u8> = []
+    if std.mem.take(mut r.volume) is .Some(v) { put_files(mut blocks, mut v, c, home)? }
+    Outcome { status: std.bytes.of_str(status), stdout: normalize(r.stdout, home), stderr: normalize(r.stderr, home), files: blocks }
+}
+
+/// An unreadable or a special file is `Other`, as the recorder could not read it.
+@derive(Copy, Eq)
+enum Kind { File, Link, Directory, Other }
+
+/// An entry below the case's directory. A link holds its target.
+struct Found { path: Vec<u8>, kind: Kind, data: Vec<u8> = [] }
+
+/// Finds what is below the case's directory, in the order of the paths.
+fn entries(mut v: files.Volume) -> Vec<Found> needs { shell.Host } fails { files.Error } {
+    let found: Vec<Found> = []
+    let pending: Vec<Vec<u8>> = [CASE.to_vec()]
+    while pending.try_pop() is .Some(dir) {
+        let .Ok(listed) = try v.apply(ACCESS, files.Request { op: .List, path: dir }) else { continue }
+        if listed.count == 0 { continue }
+        let names = v.data(listed).to_vec()
+        let at: u64 = 0
+        while at <= names.len() {
+            let end = std.bytes.find_byte(names, at, names.len(), 0)
+            let full = below(dir, names[at..end])
+            at = end + 1
+            let path = full[CASE.len() + 1..].to_vec()
+            let mode = v.apply(ACCESS, files.Request { op: .Lstat, path: full })?.meta.mode
+            let readable = mode & 0o400 != 0
+            match mode & files.MODE_TYPE {
+                files.MODE_LINK => {
+                    let target = v.apply(ACCESS, files.Request { op: .Readlink, path: full })?
+                    found.push(Found { path, kind: .Link, data: v.data(target).to_vec() })
+                },
+                files.MODE_DIRECTORY => if !full[..].ends_with(b".git") {
+                    found.push(Found { path, kind: .Directory })
+                    pending.push(full)
+                },
+                files.MODE_FILE if readable => {
+                    let read = v.apply(ACCESS, files.Request { op: .Read, path: full, end: std.u32.MAX })?
+                    let data: Vec<u8> = []
+                    v.append_data(read, mut data)
+                    found.push(Found { path, kind: .File, data })
+                },
+                _ => found.push(Found { path, kind: .Other }),
+            }
+        }
+    }
+    found.sort_by { (a: Found, b: Found) -> Ordering => std.bytes.cmp(a.path, b.path) }
+    found
+}
+
+/// Whether the case itself put `f` there, as it is.
+fn is_seed(c: Case, f: Found) -> bool {
+    if c.tmp && f.kind == .Directory && f.path == b"_tmp" { return true }
+    for s in c.files {
+        if f.kind == .Directory { if s.path[..].starts_with(below(f.path, "")) { return true } } else if s.path == f.path { return s.contents == f.data }
+    }
+    false
+}
+
+@overflow(wrap)
+fn fnv(data: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in data { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// Writes what the case created or changed as golden file blocks. The case's own unchanged files, and the
+/// directories that hold them, stay out.
+fn put_files(mut out: Vec<u8>, mut v: files.Volume, c: Case, home: [u8]) needs { shell.Host } fails { files.Error } {
+    let listed: u64 = 0
+    for f in entries(mut v)? {
+        if is_seed(c, f) { continue }
+        // The recorder lists 200 entries at most, in this order: no golden holds more.
+        if listed == MAX_ENTRIES { break }
+        listed += 1
+        out.push_bytes("--- ")
+        out.push_bytes(match f.kind {
+            .Other => b"other "[..],
+            .Link => b"link "[..],
+            .Directory => b"dir "[..],
+            .File if f.data.len() > MAX_FILE => b"bigfile "[..],
+            .File => b"file "[..],
+        })
+        out.push_bytes(f.path)
+        if f.kind == .Link {
+            out.push_bytes(" -> ")
+            out.push_bytes(normalize(f.data, home))
+        }
+        if f.data.len() > MAX_FILE {
+            out.push(' ')
+            out.push_u64(f.data.len())
+            out.push(' ')
+            out.push_hex(fnv(f.data), 16, .Lower)
+            out.push('\n')
+            continue
+        }
+        out.push('\n')
+        if f.kind == .File { corpus.text.put_block(mut out, normalize(f.data, home)) }
+    }
+}

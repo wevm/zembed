@@ -1,0 +1,194 @@
+// Runs this program's workers in child processes, so a crash or a hang costs one case and the run goes
+// on. A worker writes one line for each case to its standard output.
+namespace corpus.pool
+
+const TICK_NS: u64 = 20_000_000
+
+/// A worker to start: the arguments of this program.
+pub struct Task { name: str, args: Vec<str> }
+
+/// How long a worker may run: since its last byte of output, or since its start.
+@derive(Copy)
+pub enum Limit { Quiet(u64), Whole(u64) }
+
+@derive(Copy, Eq)
+pub enum Why { Exited, TimedOut, NotStarted }
+
+pub struct Ended { task: Task, out: Vec<u8>, why: Why, ms: u64 }
+
+linear struct Live { child: std.sys.IoChild, task: Task, out: Vec<u8>, started: u64, heard: u64 }
+
+fn start(program: str, move task: Task) -> Result<Live, Task> needs { std.sys.Clock, std.sys.Process } {
+    let command = std.sys.command(program)
+    for a in task.args { std.sys.arg(mut command, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let now = std.sys.Clock.now()
+    match try std.sys.spawn_io(command, options) {
+        .Ok(child) => .Ok(Live { child, task, out: [], started: now, heard: now }),
+        .Err(_) => .Err(task),
+    }
+}
+
+/// Reads what the worker wrote. Returns why it ended, or nothing while it runs.
+fn Live.poll(mut l: Live, limit: Limit) -> Option<Why> needs { std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        match try l.child.read_stdout_within(mut got, 0) {
+            .Ok(0) => {
+                l.out.push_bytes(got.view_of())
+                return .Some(.Exited)
+            },
+            .Ok(_) => {},
+            .Err(_) => break,
+        }
+    }
+    let now = std.sys.Clock.now()
+    if !got.is_empty() {
+        l.out.push_bytes(got.view_of())
+        l.heard = now
+    }
+    let late = match limit {
+        .Quiet(ns) => now - l.heard > ns,
+        .Whole(ns) => now - l.started > ns,
+    }
+    if late { .Some(.TimedOut) } else { .None }
+}
+
+fn Live.end(move l: Live, why: Why) -> Ended needs { std.sys.Clock, std.sys.Process } {
+    let Live { child, task, out, started, heard: _ } = move l
+    if why == .TimedOut { child.abort() } else { let _ = try child.close_exit() }
+    Ended { task, out, why, ms: (std.sys.Clock.now() - started) / 1_000_000 }
+}
+
+/// Runs `tasks`, `jobs` at a time. `next` takes each worker that ended and may return another task,
+/// which runs before those that wait.
+pub fn run(move tasks: Vec<Task>, jobs: u64, limit: Limit, next: (move Ended) -> Option<Task>) needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
+    let program = std.sys.Process.self_path() catch { e => { fail .Io(e) } }
+    tasks.reverse()
+    let live: Vec<Live> = Vec.new_linear()
+    loop {
+        while live.len_linear() < jobs && !tasks.is_empty() {
+            let .Some(task) = tasks.try_pop() else { break }
+            match start(program, task) {
+                .Ok(l) => live.push_linear(l),
+                .Err(task) => if next(Ended { task, out: [], why: .NotStarted, ms: 0 }) is .Some(t) { tasks.push(t) },
+            }
+        }
+        if live.is_empty_linear() { break }
+        let i: u64 = 0
+        let ended = false
+        while i < live.len_linear() {
+            let .Some(why) = live[i].poll(limit) else {
+                i += 1
+                continue
+            }
+            ended = true
+            live.swap(i, live.len_linear() - 1)
+            let .Ok(l) = try live.pop_linear() else { break }
+            if next(l.end(why)) is .Some(t) { tasks.push(t) }
+        }
+        if !ended { std.sys.Clock.sleep(std.time.nanos(TICK_NS)) }
+    }
+    live.drain_with { move l => { let _ = l.end(.TimedOut) } }
+}
+
+/// What a worker said of one case. An empty `detail` belongs to a pass. `errors` is whether the error
+/// output matched too, which has a score of its own.
+pub struct Verdict { pass: bool = false, errors: bool = false, detail: Vec<u8> = [] }
+
+/// The line of a verdict.
+pub fn Verdict.line(v: Verdict) -> Vec<u8> {
+    let out: Vec<u8> = [if v.pass { 'P' } else { 'F' }, '\t', if v.errors { '1' } else { '0' }, '\t']
+    out.push_bytes(v.detail)
+    out.push('\n')
+    out
+}
+
+fn read_verdict(line: [u8]) -> Verdict { Verdict { pass: line[0] == 'P', errors: line[2] == '1', detail: line[4..].to_vec() } }
+
+fn worker_task(args: Vec<str>, name: str, ids: [u32]) -> Task {
+    let list = ""
+    for id in ids {
+        if !list.is_empty() { list.push(",") }
+        list.push("$id")
+    }
+    let all = args.clone()
+    all.push("--worker")
+    all.push(list)
+    Task { name: name.clone(), args: all }
+}
+
+/// The cases a worker's argument names.
+pub fn worker_ids(list: str) -> Vec<u64> fails { corpus.Fault } {
+    let out: Vec<u64> = []
+    for id in list.split(",") { out.push(corpus.text.number(id)?) }
+    out
+}
+
+/// Runs the cases `ids` of `total` in `jobs` workers of `args`, and returns a verdict for each case. The
+/// case after a worker's last verdict crashed or hung, and another worker takes the rest.
+pub fn verdicts(args: Vec<str>, ids: [u32], total: u64, jobs: u64, quiet_ns: u64) -> Vec<Verdict> needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
+    let results: Vec<Verdict> = Vec.from_fn(total) { _ => Verdict { detail: b"not run".to_vec() } }
+    let shares: Vec<Vec<u32>> = Vec.from_fn(jobs) { _ => [] }
+    for i in 0..ids.len() { shares[i % jobs].push(ids[i]) }
+    let tasks: Vec<Task> = []
+    for k in 0..jobs { if !shares[k].is_empty() { tasks.push(worker_task(args, "$k", shares[k])) } }
+    run(tasks, jobs, .Quiet(quiet_ns)) { move ended =>
+        let k = corpus.text.number(ended.task.name) ?? 0
+        let done: u64 = 0
+        for line in corpus.text.lines(ended.out) {
+            if line.len() < 4 || done == shares[k].len() { continue }
+            results[shares[k][done]] = read_verdict(line)
+            done += 1
+        }
+        if done < shares[k].len() {
+            let why: [u8] = if ended.why == .TimedOut { b"hung" } else { b"crashed" }
+            results[shares[k][done]] = Verdict { detail: why.to_vec() }
+            done += 1
+        }
+        shares[k].drop_front(done)
+        if shares[k].is_empty() { .None } else { .Some(worker_task(args, ended.task.name, shares[k])) }
+    }?
+    results
+}
+
+/// The cases whose outcome differs from the list of expected failures: those that fail with the reason, and
+/// those that pass.
+pub struct Surprises { broken: Vec<str> = [], fixed: Vec<str> = [] }
+
+pub fn surprises(ids: Vec<str>, results: Vec<Verdict>, listed: Vec<str>) -> Surprises {
+    let known: Set<str> = Set.new()
+    for id in listed { let _ = known.insert(id.clone()) }
+    let out = Surprises {}
+    for i in 0..ids.len() {
+        let was = known.contains(ids[i])
+        if !results[i].pass && !was { out.broken.push("${ids[i]}: ${corpus.text.shown(results[i].detail)}") }
+        if results[i].pass && was { out.fixed.push(ids[i].clone()) }
+    }
+    out
+}
+
+/// Reports each surprise. Returns whether there is none.
+pub fn compare(ids: Vec<str>, results: Vec<Verdict>, listed: Vec<str>) -> bool needs { std.sys.Stdio } {
+    let found = surprises(ids, results, listed)
+    for line in found.broken { std.sys.Stdio.eprintln("new failure: $line") }
+    for id in found.fixed { std.sys.Stdio.eprintln("now passes, remove from expected-failures.txt: $id") }
+    std.sys.Stdio.eprintln("${found.broken.len()} new failures, ${found.fixed.len()} now pass")
+    found.broken.is_empty() && found.fixed.is_empty()
+}
+
+/// How many cases of a group pass, and how many of those match in their errors too.
+pub struct Tally { name: str, pass: u64 = 0, total: u64 = 0, errors: u64 = 0 }
+
+pub fn Tally.add(mut t: Tally, v: Verdict) {
+    t.total += 1
+    if v.pass { t.pass += 1 }
+    if v.pass && v.errors { t.errors += 1 }
+}
+
+/// Counts a verdict in the tally of `name`.
+pub fn add(mut list: Vec<Tally>, name: str, v: Verdict) {
+    let at = list.view_of().find_index { t => t.name == name } ?? list.len()
+    if at == list.len() { list.push(Tally { name: name.clone() }) }
+    list[at].add(v)
+}

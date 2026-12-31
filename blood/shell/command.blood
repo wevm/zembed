@@ -124,14 +124,15 @@ priv fn Shell.locale_warning(mut sh: Shell, x: u64, tree: syntax.Tree) needs { H
         }
         if known { continue }
         let saved = sh.line
-        sh.line = sh.read_line_number()
+        sh.line = sh.read_line_number(tree)
         sh.report(["warning: setlocale: ", name, ": cannot change locale (): No such file or directory"])
         sh.line = saved
     }
 }
 
-/// The line the parser of the innermost source stands on.
-priv fn Shell.read_line_number(sh: Shell) -> u32 {
+/// The line the parser of the innermost source stands on. `tree` is the running command's, which the
+/// shell lends out of its table.
+priv fn Shell.read_line_number(sh: Shell, tree: syntax.Tree) -> u32 {
     let k = sh.frames.len()
     while k > 0 {
         k -= 1
@@ -139,15 +140,16 @@ priv fn Shell.read_line_number(sh: Shell) -> u32 {
         if !(f.kind is .Program) { continue }
         let line = sh.programs[f.at].parser.lex.line
         // The parser stands after the newline of a command that ended.
-        return if line > 1 && sh.after_newline(f) { line - 1 } else { line }
+        return if line > 1 && sh.after_newline(f, tree) { line - 1 } else { line }
     }
     sh.line
 }
 
-priv fn Shell.after_newline(sh: Shell, f: Frame) -> bool {
+priv fn Shell.after_newline(sh: Shell, f: Frame, tree: syntax.Tree) -> bool {
     let i = sh.programs[f.at].parser.lex.i
-    if i == 0 || sh.k.trees[f.tree].is_empty() { return false }
-    let src = sh.k.trees[f.tree][0].view_text(sh.programs[f.at].parser.lex.src)
+    if i == 0 { return false }
+    let at = sh.programs[f.at].parser.lex.src
+    let src = if sh.k.trees[f.tree].is_empty() { tree.view_text(at) } else { sh.k.trees[f.tree][0].view_text(at) }
     i.to_u64() <= src.len() && src[i - 1] == '\n'
 }
 

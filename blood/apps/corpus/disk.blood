@@ -1,0 +1,318 @@
+// The host's files, clocks and entropy for a module of CPython's tests: it reads anywhere and writes only
+// under its scratch directory. The paths are bytes, as Python's are, so this calls the C library itself.
+namespace corpus.disk
+
+/// Names end in a NUL byte.
+extern service Names {
+    fn openat(dir: i32, @ptr name: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat"
+    fn close(fd: i32) -> i32 = "close"
+    fn pread(fd: i32, mut buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread"
+    fn pwrite(fd: i32, buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite"
+    fn statx(dir: i32, @ptr name: [u8], flags: i32, mask: u32, mut st: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx"
+    fn mkdirat(dir: i32, @ptr name: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdirat"
+    fn unlinkat(dir: i32, @ptr name: [u8], flags: i32) -> i32 fails { std.os.Errno } = "unlinkat"
+    fn renameat(dir: i32, @ptr name: [u8], to: i32, @ptr new: [u8]) -> i32 fails { std.os.Errno } = "renameat"
+    fn linkat(dir: i32, @ptr name: [u8], to: i32, @ptr new: [u8], flags: i32) -> i32 fails { std.os.Errno } = "linkat"
+    fn symlinkat(@ptr target: [u8], dir: i32, @ptr name: [u8]) -> i32 fails { std.os.Errno } = "symlinkat"
+    fn readlinkat(dir: i32, @ptr name: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat"
+    fn fchmodat(dir: i32, @ptr name: [u8], mode: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchmodat"
+    /// The access time and the modification time, each as seconds and nanoseconds.
+    fn utimensat(dir: i32, @ptr name: [u8], @ptr times: [i64], flags: i32) -> i32 fails { std.os.Errno } = "utimensat"
+}
+
+const O_PATH: i32 = 0x200000
+/// The type, mode, link count, times, inode and size of `statx`.
+const STATX_BASIC: u32 = 0x7FF
+
+/// A path longer than this reaches the kernel one directory at a time, since it refuses one past PATH_MAX.
+/// Such a walk follows no symbolic link, so the entry stays where its text says.
+const LONG_PATH: u64 = 3072
+
+/// The largest file that a module reads whole.
+const MAX_FILE: u64 = 1 << 28
+
+/// The wall clock's start, 1 January 2026, and the start of the others.
+const WALL_NS: i64 = 1_767_225_600_000_000_000
+const OTHERS_NS: i64 = 1_000_000_000
+
+/// What the machine may ask of a `Disk`.
+pub const SERVES: python.Serves = python.Serves {
+    files: true, utime: true, read_range: true, write_at: true, lstat: true, chmod: true, symlink: true, readlink: true,
+    link: true, clock: true,
+}
+
+/// Each clock starts at a fixed instant and advances 1 µs for each read of any clock, and the entropy comes
+/// from a stream with a fixed seed, so a module's results do not depend on the machine.
+pub struct Disk { scratch: Vec<u8>, random: corpus.random.Random, reads: i64 = 0 }
+
+/// An entry as an open directory and a name in it.
+struct At { dir: i32, name: Vec<u8> }
+
+fn At.close(a: At) needs { Names } { if a.dir != std.os.AT_FDCWD { let _ = Names.close(a.dir) } }
+
+fn c_name(path: [u8]) -> Vec<u8> {
+    let out = path.to_vec()
+    out.push(0)
+    out
+}
+
+/// Refuses a path with a zero byte, which the kernel would read as the part before it.
+fn whole(path: [u8]) fails { python.Error } { if corpus.text.has(path, 0) { fail .Invalid } }
+
+fn error_of(e: std.os.Errno) -> python.Error {
+    match e.name() {
+        "ENOENT" => .NotFound,
+        "EEXIST" => .Exists,
+        "EACCES" => .Denied,
+        "EPERM" => .NotPermitted,
+        "ELOOP" => .Loop,
+        "EXDEV" => .CrossDevice,
+        "EISDIR" => .IsDirectory,
+        "ENOTDIR" => .NotDirectory,
+        "ENOTEMPTY" => .NotEmpty,
+        "ENOSPC" => .NoSpace,
+        "ENOMEM" => .OutOfMemory,
+        "ENAMETOOLONG" => .NameTooLong,
+        _ => .Invalid,
+    }
+}
+
+fn open_at(dir: i32, name: [u8], flags: i32) -> i32 needs { Names } fails { python.Error } {
+    Names.openat(dir, name, flags | std.os.O_CLOEXEC, 0o666) catch { e => { fail error_of(e) } }
+}
+
+/// The entry of an absolute path.
+fn at(path: [u8]) -> At needs { Names } fails { python.Error } {
+    whole(path)?
+    if path.len() <= LONG_PATH { return At { dir: std.os.AT_FDCWD, name: c_name(path) } }
+    let directory = O_PATH | std.os.o_directory()
+    let dir = open_at(std.os.AT_FDCWD, b"/\0", directory)?
+    let from: u64 = 1
+    loop {
+        let end = std.bytes.find_byte(path, from, path.len(), '/')
+        let name = c_name(path[from..end])
+        if end == path.len() { return At { dir, name: if from == end { b".\0".to_vec() } else { name } } }
+        from = end + 1
+        if name.len() == 1 { continue }
+        let next = try open_at(dir, name, directory | std.os.o_nofollow())
+        let _ = Names.close(dir)
+        dir = next?
+    }
+}
+
+/// Runs `call` on the entry of `path`.
+fn with<T>(path: [u8], call: At -> Result<T, std.os.Errno>) -> T needs { Names } fails { python.Error } {
+    let a = at(path)?
+    let done = call(a)
+    a.close()
+    match done {
+        .Ok(v) => v,
+        .Err(e) => fail error_of(e),
+    }
+}
+
+/// Opens the file `path`, whose descriptor the caller closes.
+fn open_file(path: [u8], flags: i32) -> i32 needs { Names } fails { python.Error } {
+    with(path) { a => try Names.openat(a.dir, a.name, flags | std.os.O_CLOEXEC, 0o666) }?
+}
+
+/// The path that a descriptor refers to, without links.
+fn real_path(path: [u8]) -> Vec<u8> needs { Names } fails { python.Error } {
+    whole(path)?
+    let fd = open_at(std.os.AT_FDCWD, c_name(path), O_PATH)?
+    let real = try read_link(std.os.AT_FDCWD, c_name(std.bytes.of_str("/proc/self/fd/$fd")))
+    let _ = Names.close(fd)
+    real?
+}
+
+fn read_link(dir: i32, name: [u8]) -> Vec<u8> needs { Names } fails { python.Error } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = Names.readlinkat(dir, name, mut buf) catch { e => { fail error_of(e) } }
+    buf.truncate(n.to_u64())
+    buf
+}
+
+/// Reads at most `most` bytes from byte `from`.
+fn read_from(fd: i32, from: u64, most: u64) -> Vec<u8> needs { Names } fails { python.Error } {
+    let out: Vec<u8> = []
+    let chunk = std.Vec.zeroed_u8(std.num.min(most, 1 << 16))
+    while out.len() < most {
+        let want = std.num.min(chunk.len(), most - out.len())
+        let n = Names.pread(fd, mut chunk[..want], (from + out.len()).to_i64()) catch { e => { fail error_of(e) } }
+        if n == 0 { break }
+        out.push_bytes(chunk[..n.to_u64()])
+    }
+    out
+}
+
+fn write_from(fd: i32, from: u64, data: [u8]) needs { Names } fails { python.Error } {
+    let done: u64 = 0
+    while done < data.len() {
+        let n = Names.pwrite(fd, data[done..], (from + done).to_i64()) catch { e => { fail error_of(e) } }
+        done += n.to_u64()
+    }
+}
+
+fn stat_of(path: [u8], follow: bool) -> std.os.StatxBuf needs { Names } fails { python.Error } {
+    let st = std.os.zero_statx()
+    let _ = with(path) { a => try Names.statx(a.dir, a.name, if follow { 0 } else { std.os.AT_SYMLINK_NOFOLLOW }, STATX_BASIC, mut st) }?
+    st
+}
+
+const S_IFMT: u16 = 0o170000
+const S_IFDIR: u16 = 0o040000
+const S_IFLNK: u16 = 0o120000
+
+fn ns(sec: i64, nsec: u32) -> i64 { sec * 1_000_000_000 + nsec.to_i64() }
+
+fn Disk.describe(d: Disk, path: [u8], follow: bool) -> python.Stat needs { Names } fails { python.Error } {
+    let st = stat_of(path, follow)?
+    let kind = st.mode & S_IFMT
+    let mtime_ns = ns(st.mtime_sec, st.mtime_nsec)
+    let atime = ns(st.atime_sec, st.atime_nsec)
+    // The kernel stamps an access time from the real clock, which the module's own clock does not follow,
+    // so one past the module's clock reads as the modification time.
+    python.Stat {
+        directory: kind == S_IFDIR, link: kind == S_IFLNK, size: st.size, mtime_ns, mode: (st.mode & 0o7777).to_u32(),
+        atime_ns: if atime > WALL_NS + d.reads * 1000 { .None } else { .Some(atime) }, nlink: st.nlink, ino: st.ino,
+    }
+}
+
+/// Refuses a path outside the scratch directory. A link or a `..` may lead anywhere, so `path` has to
+/// resolve inside it too.
+fn Disk.inside(d: Disk, path: [u8]) needs { Names } fails { python.Error } {
+    let real = real_path(path)?
+    let root = real_path(d.scratch)?
+    if !real[..].starts_with(root) || real.len() > root.len() && real[root.len()] != '/' { fail .Denied }
+}
+
+/// Refuses a change of the entry `path` outside the scratch directory.
+fn Disk.writable(d: Disk, path: [u8]) needs { Names } fails { python.Error } {
+    if !path.starts_with(d.scratch) { fail .Denied }
+    if path.len() > LONG_PATH { return }
+    let slash = std.bytes.rfind_byte(corpus.text.trim_end(path, "/"), '/') ?? 0
+    d.inside(path[..std.num.max(slash, 1)])?
+}
+
+/// Refuses a write that follows the final link of `path` out of the scratch directory.
+fn Disk.target_writable(d: Disk, path: [u8]) needs { Names } fails { python.Error } {
+    d.writable(path)?
+    let checked = if path.len() > LONG_PATH {
+        // The walk follows no link, and neither may the write at its end.
+        try refuse_link(path)
+    } else { try d.inside(path) }
+    match checked {
+        .Ok(_) | .Err(.NotFound) => {},
+        .Err(e) => fail e,
+    }
+}
+
+fn refuse_link(path: [u8]) needs { Names } fails { python.Error } { if stat_of(path, false)?.mode & S_IFMT == S_IFLNK { fail .Denied } }
+
+/// Reads the clock with the tag `which`.
+fn Disk.clock(mut d: Disk, which: i64) -> i64 {
+    d.reads += 1
+    (if which == 0 { WALL_NS } else { OTHERS_NS }) + d.reads * 1000
+}
+
+fn set_times(path: [u8], atime: i64, mtime: i64) needs { Names } fails { python.Error } {
+    let second = 1_000_000_000i64
+    let first = atime.div_floor(second)
+    let last = mtime.div_floor(second)
+    let times: [i64; 4] = [first, atime - first * second, last, mtime - last * second]
+    let _ = with(path) { a => try Names.utimensat(a.dir, a.name, times, 0) }?
+}
+
+/// Writes `data` from byte `start`, or at the end of the file. A write stamps the module's own clock, so
+/// `os.utime(path, None)` never moves a file's time back past its write.
+fn Disk.write(mut d: Disk, path: [u8], flags: i32, start: Option<u64>, data: [u8]) needs { Names } fails { python.Error } {
+    let fd = open_file(path, flags)?
+    let wrote = try { write_from(fd, if start is .Some(at) { at } else { stat_of(path, true)?.size }, data)? }
+    let _ = Names.close(fd)
+    wrote?
+    let now = d.clock(0)
+    set_times(path, now, now)?
+}
+
+fn list(path: [u8]) -> Vec<Vec<u8>> needs { Names, std.sys.Fs } fails { python.Error } {
+    let fd = open_file(path, std.os.o_directory())?
+    let listed = try std.sys.Fs.list_lossless("/proc/self/fd/$fd")
+    let _ = Names.close(fd)
+    let .Ok(found) = listed else { fail .Invalid }
+    let names = found.entries.map { e => std.bytes.of_str(e.name) }
+    names.append_move(found.invalid)
+    names
+}
+
+/// Answers one question of the machine.
+pub fn Disk.answer(mut d: Disk, q: python.Ask) -> python.Reply needs { Names, std.sys.Fs } fails { python.Error } {
+    let path = q.path[..]
+    match q.op {
+        .Read | .ReadRange => {
+            let fd = open_file(path, std.os.O_RDONLY)?
+            let got = if q.op == .Read { try read_from(fd, 0, MAX_FILE + 1) } else { try read_from(fd, q.a.to_u64(), q.b.to_u64()) }
+            let _ = Names.close(fd)
+            let bytes = got?
+            if q.op == .Read && bytes.len() > MAX_FILE { fail .Invalid }
+            return python.Reply { bytes }
+        },
+        .Write => {
+            d.target_writable(path)?
+            let append = q.a == 1
+            d.write(path, std.os.O_WRONLY | std.os.O_CREAT | if append { 0 } else { std.os.O_TRUNC }, if append { .None } else { .Some(0) }, q.data)?
+        },
+        .WriteAt => {
+            d.writable(path)?
+            d.write(path, std.os.O_RDWR, .Some(q.a.to_u64()), q.data)?
+        },
+        .Stat => return python.Reply { stat: d.describe(path, true)? },
+        .Lstat => return python.Reply { stat: d.describe(path, false)? },
+        .List => return python.Reply { names: list(path)? },
+        .Clock => return python.Reply { value: d.clock(q.a) },
+        .Entropy => return python.Reply { bytes: d.random.bytes(q.a.to_u64()) },
+        .Readlink => {
+            let a = at(path)?
+            let bytes = try read_link(a.dir, a.name)
+            a.close()
+            return python.Reply { bytes: bytes? }
+        },
+        .Remove => {
+            if (try d.writable(path)) is .Err(e) {
+                // Linux finds the entry before it checks the permission, so a missing file outside the
+                // scratch directory is a missing file.
+                if (try stat_of(path, false)) is .Err(.NotFound) { fail .NotFound }
+                fail e
+            }
+            let _ = with(path) { a => try Names.unlinkat(a.dir, a.name, if q.a == 1 { std.os.AT_REMOVEDIR } else { 0 }) }?
+        },
+        .Mkdir => {
+            d.writable(path)?
+            let _ = with(path) { a => try Names.mkdirat(a.dir, a.name, 0o777) }?
+        },
+        .Chmod => {
+            d.target_writable(path)?
+            let _ = with(path) { a => try Names.fchmodat(a.dir, a.name, q.a.to_u32(), 0) }?
+        },
+        .Utime => {
+            d.target_writable(path)?
+            set_times(path, q.a, q.b)?
+        },
+        .Symlink => {
+            d.writable(path)?
+            whole(q.data)?
+            let _ = with(path) { a => try Names.symlinkat(c_name(q.data), a.dir, a.name) }?
+        },
+        .Rename | .Link => {
+            // A hard link shares the file, so its source has to be a scratch file as well.
+            if q.op == .Link { d.target_writable(path)? } else { d.writable(path)? }
+            d.writable(q.data)?
+            let to = at(q.data)?
+            let done = try with(path) { a => if q.op == .Link { try Names.linkat(a.dir, a.name, to.dir, to.name, 0) } else { try Names.renameat(a.dir, a.name, to.dir, to.name) } }
+            to.close()
+            let _ = done?
+        },
+        // `SERVES` leaves these out.
+        .Chown | .Ext | .Tool => fail .Invalid,
+    }
+    python.Reply {}
+}

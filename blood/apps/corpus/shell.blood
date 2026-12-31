@@ -1,0 +1,214 @@
+// `corpus shell` runs the shell conformance corpus against its GNU bash 5.3 goldens, as
+// tools/shellspec.zig did.
+//
+// A case passes when its exit status, its output and the files it left match the golden after
+// normalization. Its error output has a score of its own, as in psh. The normalizations are those of
+// psh's runner (`crates/psh-spec/src/normalize.rs`): each path of the run reads as a placeholder. The
+// shell runs as `bash`, so its messages carry the golden's name.
+//
+// `groups.txt` names the skipped cases, whose bash result does not repeat or which need a terminal, and
+// labels the rest with categories. `expected-failures.txt` lists every failing case. The run fails when a
+// case outside the list fails or a listed case passes. `--update` rewrites the list and `score.md`.
+namespace corpus.shell
+
+const QUIET_NS: u64 = 20_000_000_000
+
+/// A skipped case leaves the denominator. A category only labels a counted case.
+enum Group { Skip(str), Category(str) }
+
+struct Rule { group: Group, pattern: Vec<u8> }
+
+fn parse_groups(text: [u8]) -> Vec<Rule> fails { corpus.Fault } {
+    let out: Vec<Rule> = []
+    let group: Option<Group> = .None
+    for raw in corpus.text.lines(text) {
+        let line = corpus.text.trim_end(raw, "\r")
+        if line.is_empty() || line[0] == '#' { continue }
+        if line[0] == '[' {
+            let close = corpus.text.upto(line, ']')
+            if close == line.len() { fail .Bad("groups.txt: a header without an end") }
+            let head = corpus.text.shown(line[1..close])
+            group = if head == "skip" { .Some(.Skip(corpus.text.shown(corpus.text.trim(line[close + 1..], " ")))) } else if head.starts_with("category ") { .Some(.Category(head[9..].clone())) } else { fail .Bad("groups.txt: [$head]") }
+            continue
+        }
+        let .Some(g) = group else { fail .Bad("groups.txt: a rule before the first header") }
+        out.push(Rule { group: g.clone(), pattern: line.to_vec() })
+    }
+    out
+}
+
+/// Matches a case id against a glob: `*` within one part, `**` across parts.
+fn glob(pattern: [u8], id: [u8]) -> bool {
+    let p: u64 = 0
+    let s: u64 = 0
+    // Where the last star resumes: after it in the pattern, and the first byte it does not hold.
+    let star: Option<(u64, u64)> = .None
+    let deep = false
+    loop {
+        if p < pattern.len() && pattern[p] == '*' {
+            deep = p + 1 < pattern.len() && pattern[p + 1] == '*'
+            p += if deep { 2 } else { 1 }
+            star = .Some((p, s))
+            continue
+        }
+        if s == id.len() && p == pattern.len() { return true }
+        if s < id.len() && p < pattern.len() && pattern[p] == id[s] {
+            p += 1
+            s += 1
+            continue
+        }
+        let .Some((from, held)) = star else { return false }
+        if held >= id.len() || !deep && id[held] == '/' { return false }
+        star = .Some((from, held + 1))
+        p = from
+        s = held + 1
+    }
+}
+
+/// The group of the first section with a rule for the case.
+fn group_of(rules: Vec<Rule>, c: Case) -> Group {
+    for r in rules {
+        let rest = r.pattern[1..]
+        let hit = match r.pattern[0] {
+            '@' => c.tags.view_of().any { t => std.bytes.of_str(t) == rest },
+            '~' => corpus.text.contains(c.script, rest) || c.files.view_of().any { f => corpus.text.contains(f.contents, rest) },
+            _ => glob(r.pattern, std.bytes.of_str(c.id)),
+        }
+        if hit { return r.group.clone() }
+    }
+    .Category("language")
+}
+
+fn judge(c: Case, want: Outcome, got: Outcome) -> corpus.pool.Verdict {
+    let parts: Vec<str> = []
+    if want.status != got.status { parts.push("status") }
+    if !c.ignore_stdout && want.stdout != got.stdout { parts.push("stdout") }
+    if want.files != got.files { parts.push("files") }
+    corpus.pool.Verdict { pass: parts.is_empty(), errors: want.stderr == got.stderr, detail: std.bytes.of_str(std.text.join(parts, ",")) }
+}
+
+fn verdict_of(all: Corpus, i: u64, repo: Vec<Seed>) -> corpus.pool.Verdict {
+    let ran = provide { files.Host.None, shell.Commands = Helpers } { try run_case(all.cases[i], repo) }
+    match ran {
+        .Ok(got) => judge(all.cases[i], all.goldens[i], got),
+        .Err(e) => corpus.pool.Verdict { detail: std.bytes.of_str("files: $e") },
+    }
+}
+
+/// Prints one case's script, and its expected and observed output.
+fn show(root: str, id: str) needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    let all = load(root)?
+    let .Some(i) = all.cases.view_of().find_index { c => c.id == id } else { fail .Bad("no case $id") }
+    let c = all.cases[i].clone()
+    let want = all.goldens[i].clone()
+    let repo = load_repo(root)?
+    let ran = provide { files.Host.None, shell.Commands = Helpers } { try run_case(c, repo) }
+    let got = match ran { .Ok(got) => got, .Err(e) => fail .Bad("files: $e") }
+    let out: Vec<u8> = []
+    out.push_str("=== $id: ${corpus.text.shown(c.name)}\n--- script\n")
+    out.push_bytes(c.script)
+    out.push_str("\n")
+    for a in c.args { out.push_str("arg: ${corpus.text.shown(a)}\n") }
+    for k in 0..PARTS.len() {
+        out.push_str("--- ${PARTS[k]} want\n")
+        out.push_bytes(want.part(k))
+        out.push_str("\n--- ${PARTS[k]} got\n")
+        out.push_bytes(got.part(k))
+        out.push('\n')
+    }
+    let v = judge(c, want, got)
+    out.push_str("=== ${if v.pass { "PASS" } else { corpus.text.shown(v.detail) }}, stderr ${if v.errors { "matches" } else { "differs" }}\n")
+    corpus.text.say(out)?
+}
+
+const PARTS: [str; 4] = ["status", "stdout", "stderr", "files"]
+
+fn Outcome.part(o: Outcome, k: u64) -> [u8] from { o } {
+    match k {
+        0 => o.status,
+        1 => o.stdout,
+        2 => o.stderr,
+        _ => o.files,
+    }
+}
+
+fn percent(t: corpus.pool.Tally) -> str {
+    let p = if t.total == 0 { 0 } else { t.pass * 1000 / t.total }
+    "${p / 10}.${p % 10}%"
+}
+
+fn put_table(mut out: str, title: str, head: str, rows: Vec<corpus.pool.Tally>) {
+    out.push("\n## $title\n\n| $head | Pass | Cases | Score | Stderr too |\n| --- | ---: | ---: | ---: | ---: |\n")
+    for t in rows { out.push("| ${t.name} | ${t.pass} | ${t.total} | ${percent(t)} | ${t.errors} |\n") }
+}
+
+fn more_failures(a: corpus.pool.Tally, b: corpus.pool.Tally) -> Ordering {
+    let order = (b.total - b.pass).cmp(a.total - a.pass)
+    if order == .Equal { a.name.cmp(b.name) } else { order }
+}
+
+/// The score: the headline, then suites, categories, the source files by failures, and the skipped cases
+/// with their reasons.
+fn score(all: Corpus, groups: Vec<Group>, results: Vec<corpus.pool.Verdict>) -> str {
+    let whole = corpus.pool.Tally { name: "all" }
+    let suites: Vec<corpus.pool.Tally> = []
+    let categories: Vec<corpus.pool.Tally> = []
+    let sources: Vec<corpus.pool.Tally> = []
+    let skipped = ""
+    for i in 0..all.cases.len() {
+        let c = all.cases[i]
+        match groups[i] {
+            .Skip(reason) => skipped.push("- `${c.id}`: $reason\n"),
+            .Category(name) => {
+                corpus.pool.add(mut categories, name, results[i])
+                corpus.pool.add(mut suites, c.suite.name(), results[i])
+                corpus.pool.add(mut sources, "${c.suite.name()}/${c.file}", results[i])
+                whole.add(results[i])
+            },
+        }
+    }
+    categories.sort_by { (a: corpus.pool.Tally, b: corpus.pool.Tally) -> Ordering => more_failures(a, b) }
+    sources.sort_by { (a: corpus.pool.Tally, b: corpus.pool.Tally) -> Ordering => more_failures(a, b) }
+    let out = "# Shell conformance score\n\nMatches bash 5.3: ${whole.pass}/${whole.total} (${percent(whole)}). Stderr also matches in ${whole.errors}.\n\n`zig build test:shell:conformance -Dshell-update` writes this file.\n"
+    put_table(mut out, "Suites", "Suite", suites)
+    put_table(mut out, "Categories", "Category", categories)
+    put_table(mut out, "Source files by failures", "File", sources)
+    out.push("\n## Skipped cases\n\n$skipped")
+    out
+}
+
+/// Runs the corpus, or this worker's share of it. Returns whether the outcome is the expected one.
+pub fn run(o: corpus.options.Options) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { corpus.Fault } {
+    let root = o.paths[0].clone()
+    if !o.case.is_empty() {
+        show(root, o.case)?
+        return true
+    }
+    let all = load(root)?
+    if o.worker is .Some(list) {
+        let repo = load_repo(root)?
+        for i in corpus.pool.worker_ids(list)? { corpus.text.say(verdict_of(all, i, repo).line())? }
+        return true
+    }
+    if o.update && !o.whole() { fail .Usage }
+    let rules = parse_groups(corpus.text.read("$root/groups.txt")?)?
+    let groups = all.cases.map { c => group_of(rules, c) }
+    let ids: Vec<u32> = []
+    for i in 0..all.cases.len() {
+        if groups[i] is .Category(_) && o.wants(all.cases[i].id) && i % o.shards == o.shard { ids.push(i.to_u32()) }
+    }
+    let results = corpus.pool.verdicts(["shell", root.clone()], ids, all.cases.len(), o.jobs, QUIET_NS)?
+    let text = score(all, groups, results)
+    let end = std.bytes.find(text, 0, text.len(), "\n## Categories")
+    std.sys.Stdio.eprintln(text[..end].clone())
+    let list = "$root/expected-failures.txt"
+    if o.update {
+        let lines: Vec<u8> = []
+        for i in ids { if !results[i].pass { lines.push_str("${all.cases[i].id} ${corpus.text.shown(results[i].detail)}\n") } }
+        corpus.text.write(list, lines)?
+        corpus.text.write("$root/score.md", std.bytes.of_str(text))?
+        return true
+    }
+    let listed = corpus.text.items(corpus.text.read(list)?).map { line => line.split(" ")[0].clone() }
+    corpus.pool.compare(ids.map { i => all.cases[i].id.clone() }, ids.map { i => results[i].clone() }, listed)
+}

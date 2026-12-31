@@ -1,0 +1,130 @@
+// Reads Oils' spec format with the rules of its `test/sh_spec.py`: comment lines drop even inside code,
+// and blank lines before the next case belong to the code.
+namespace corpus.shell
+
+enum Token { Begin(Vec<u8>), Key { name: Vec<u8>, value: Vec<u8> }, Multiline, End, Plain(Vec<u8>), Eof }
+
+const BLANK: [u8] = b" \t"
+const SPACE: [u8] = b" \t\r\n"
+
+fn is_word(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+/// The length of a leading `[\w-]+` before a `:`.
+fn key_len(s: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    while n < s.len() && (is_word(s[n]) || s[n] == '-') { n += 1 }
+    if n == 0 || n == s.len() || s[n] != ':' { .None } else { .Some(n) }
+}
+
+/// The metadata after `QUALIFIER SHELLS`, such as `BUG-2 dash/mksh`, or all of it.
+fn unqualified(s: [u8]) -> [u8] from { s } {
+    let n: u64 = if s.starts_with(b"OK") { 2 } else if s.starts_with(b"BUG") || s.starts_with(b"N-I") { 3 } else { return s }
+    if !s.starts_with(b"N-I") && s.len() > n + 1 && s[n] == '-' && s[n + 1] >= '0' && s[n + 1] <= '9' { n += 2 }
+    let shells = corpus.text.trim_start(s[n..], BLANK)
+    if shells.len() == s.len() - n { return s }
+    let end: u64 = 0
+    while end < shells.len() && (is_word(shells[end]) || shells[end] == '+' || shells[end] == '/') { end += 1 }
+    let rest = corpus.text.trim_start(shells[end..], BLANK)
+    if end > 0 && rest.len() < shells.len() - end && key_len(rest).is_some() { rest } else { s }
+}
+
+/// The token of `## [QUALIFIER SHELLS ]NAME: VALUE`.
+fn metadata(line: [u8]) -> Option<Token> {
+    if !line.starts_with(b"##") { return .None }
+    let after = corpus.text.trim_start(line[2..], BLANK)
+    if after.starts_with(b"END") && key_len(after).is_none() { return .Some(.End) }
+    if after.len() + 2 == line.len() { return .None }
+    let body = unqualified(after)
+    let .Some(n) = key_len(body) else { return .None }
+    let name = body[..n].to_vec()
+    if name == b"STDOUT" || name == b"STDERR" { return .Some(.Multiline) }
+    .Some(.Key { name, value: corpus.text.trim_start(body[n + 1..], BLANK).to_vec() })
+}
+
+/// The token of a line, or nothing for one that drops. `raw` keeps blank lines.
+fn classify(line: [u8], raw: bool) -> Option<Token> {
+    if !raw && corpus.text.trim(line, SPACE).is_empty() { return .None }
+    if line.starts_with(b"####") { return .Some(.Begin(corpus.text.trim(line[4..], SPACE).to_vec())) }
+    let found = metadata(line)
+    if found.is_some() { return found }
+    if corpus.text.trim_start(line, BLANK).starts_with(b"#") { return .None }
+    .Some(.Plain(line.to_vec()))
+}
+
+struct Tokens { lines: Vec<Vec<u8>>, next: u64 = 0, cur: Token = .Eof }
+
+fn Tokens.advance(mut t: Tokens, raw: bool) {
+    while t.next < t.lines.len() {
+        t.next += 1
+        if classify(t.lines[t.next - 1], raw) is .Some(token) {
+            t.cur = token
+            return
+        }
+    }
+    t.cur = .Eof
+}
+
+/// Consumes contiguous metadata and returns a `## code:` value. An `## expect:` value goes to `expect`.
+fn Tokens.meta(mut t: Tokens, mut expect: Dialect) -> Option<Vec<u8>> {
+    let code: Option<Vec<u8>> = .None
+    loop {
+        match t.cur {
+            .Multiline => {
+                t.advance(true)
+                while t.cur is .Plain(_) { t.advance(true) }
+                if t.cur is .End { t.advance(false) }
+            },
+            .Key { name, value } => {
+                if name == b"code" { code = .Some(value.clone()) }
+                if name == b"expect" && value[..].starts_with(b"gnu") { expect = .Gnu }
+                if name == b"expect" && value[..].starts_with(b"bsd") { expect = .Bsd }
+                t.advance(false)
+            },
+            _ => break,
+        }
+    }
+    code
+}
+
+fn oils_cases(suite: Suite, file: str, text: [u8]) -> Vec<Case> fails { corpus.Fault } {
+    let t = Tokens { lines: corpus.text.lines(text) }
+    // The file's own metadata comes first: `## legacy_tmp_dir: yes` gives each case a `_tmp` directory.
+    let tmp = false
+    t.advance(false)
+    loop {
+        let .Key { name, value } = t.cur else { break }
+        if name == b"legacy_tmp_dir" && value == b"yes" { tmp = true }
+        t.advance(false)
+    }
+    // The agent's and the utilities' cases run as `bash -c`, and Oils' read their script from the input.
+    let as_argument = suite == .Agent || suite == .Utils
+    let out: Vec<Case> = []
+    while !(t.cur is .Eof) {
+        let .Begin(title) = t.cur else { fail .Bad("$file: no case starts at line ${t.next}") }
+        let name = title.clone()
+        let expect: Dialect = if suite == .Utils { .Both } else { .Gnu }
+        t.advance(false)
+        let script = match t.meta(mut expect) {
+            .Some(code) => code,
+            .None => {
+                let code: Vec<u8> = []
+                loop {
+                    let .Plain(line) = t.cur else { break }
+                    code.push_bytes(line)
+                    code.push('\n')
+                    t.advance(true)
+                }
+                if code.is_empty() { fail .Bad("$file: no code at line ${t.next}") }
+                let _ = t.meta(mut expect)
+                code
+            },
+        }
+        let index = out.len()
+        out.push(Case {
+            id: "${suite.name()}/$file/$index", suite, file: file.clone(), index, name, expect, tmp,
+            args: if as_argument { [b"-c".to_vec(), script.clone()] } else { [] },
+            stdin: if as_argument { [] } else { script.clone() }, script,
+        })
+    }
+    out
+}

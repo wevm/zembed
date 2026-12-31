@@ -1,0 +1,76 @@
+// The readers of the corpora on small inputs, each beside an input that breaks it. The corpora themselves
+// are the test of the runners: tests/shell and tests/python must score as recorded.
+namespace corpus.shell
+
+fn verdict_line(pass: bool, detail: str) -> str {
+    corpus.text.shown(corpus.pool.Verdict { pass, detail: std.bytes.of_str(detail) }.line())
+}
+
+test "a golden's block lines give the bytes that bash wrote" {
+    let text = "=== 0: a\nstatus: 0\n--- stdout\n|plain\n\\tab\\x09\\\\\n|end\n~ no newline at end\n--- file f\n|kept as written\n=== 1: b\nstatus: 2\n"
+    let all = parse_goldens(std.bytes.of_str(text))?
+    assert all.len() == 2
+    assert all[0].stdout == b"plain\ntab\t\\\nend"
+    assert all[0].files == b"--- file f\n|kept as written\n"
+    assert all[1].status == b"2"
+    assert (try parse_goldens(b"=== 0: a\n--- stdout\nbare\n")) is .Err(.Bad(_))
+}
+
+test "an oils case takes the expectation of its own block" {
+    let text = "## tags: x\n\n#### first\necho a\n## stdout: a\n\n#### second\ncat <<EOF\nb\nEOF\n## STDOUT:\nb\n## END\n"
+    let cases = oils_cases(.Oils, "f", std.bytes.of_str(text))?
+    assert cases.len() == 2
+    std.test.assert_eq_str("id", cases[1].id, "oils/f/1")
+    assert corpus.text.contains(cases[0].script, b"echo a")
+    assert !corpus.text.contains(cases[0].script, b"stdout")
+    assert corpus.text.contains(cases[1].script, b"cat <<EOF\nb\nEOF\n")
+    assert !corpus.text.contains(cases[1].script, b"## END")
+}
+
+test "a judge names each part that differs, and errors apart" {
+    let c = oils_cases(.Oils, "f", b"#### a\necho a\n")?[0].clone()
+    let want = Outcome { status: b"0".to_vec(), stdout: b"a\n".to_vec() }
+    let same = judge(c, want, want)
+    assert same.pass
+    assert same.errors
+    let loud = judge(c, want, Outcome { stderr: b"x".to_vec(), ..want.clone() })
+    assert loud.pass
+    assert !loud.errors
+    assert !judge(c, want, Outcome { stdout: b"b\n".to_vec(), ..want.clone() }).pass
+    assert !judge(c, want, Outcome { status: b"1".to_vec(), ..want.clone() }).pass
+    assert !judge(c, want, Outcome { files: b"--- file f\n".to_vec(), ..want.clone() }).pass
+}
+
+test "a pattern of groups.txt matches a whole id" {
+    assert glob(b"oils/*/3", b"oils/alias/3")
+    assert !glob(b"oils/*/3", b"oils/alias/31")
+    assert glob(b"*", b"")
+}
+
+test "a list that names a passing case fails the run, as a new failure does" {
+    let results: Vec<corpus.pool.Verdict> = [corpus.pool.Verdict { pass: true }, corpus.pool.Verdict { detail: b"stdout".to_vec() }]
+    let ids: Vec<str> = ["a", "b"]
+    let found = corpus.pool.surprises(ids, results, ["a"])
+    assert found.broken == ["b: stdout"]
+    assert found.fixed == ["a"]
+    let expected = corpus.pool.surprises(ids, results, ["b"])
+    assert expected.broken.is_empty()
+    assert expected.fixed.is_empty()
+    std.test.assert_eq_str("line", verdict_line(false, "stdout"), "F\t0\tstdout\n")
+}
+
+test "the draws are those of Zig's DefaultPrng" {
+    // Two `int(u64)`, then `uintLessThan(u32)` of 1,000 and 7, from `DefaultPrng.init(42)` of Zig 0.17.1.
+    let r = corpus.random.Random.new(42)
+    assert r.next() == 15021278609987233951
+    assert r.next() == 5881210131331364753
+    assert r.below(1000) == 47
+    assert r.below(7) == 0
+}
+
+test "a path with a zero byte names no file, not the file before it" {
+    provide { corpus.disk.Names } {
+        assert (try corpus.disk.stat_of(b"/dev/null", true)) is .Ok(_)
+        assert (try corpus.disk.stat_of(b"/dev/null\0x", true)) is .Err(.Invalid)
+    }
+}

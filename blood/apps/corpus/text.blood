@@ -1,0 +1,115 @@
+// The byte helpers that the corpus's parsers share.
+namespace corpus.text
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { corpus.Fault } {
+    std.sys.Fs.read(path) catch { e => { fail .Io(e) } }
+}
+
+pub fn write(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { corpus.Fault } {
+    std.sys.Fs.write(path, data) catch { e => { fail .Io(e) } }
+}
+
+pub fn has(set: [u8], c: u8) -> bool { std.bytes.find_byte_opt(set, c).is_some() }
+
+pub fn trim_start(s: [u8], set: [u8]) -> [u8] from { s } {
+    let from: u64 = 0
+    while from < s.len() && has(set, s[from]) { from += 1 }
+    s[from..]
+}
+
+pub fn trim_end(s: [u8], set: [u8]) -> [u8] from { s } {
+    let end = s.len()
+    while end > 0 && has(set, s[end - 1]) { end -= 1 }
+    s[..end]
+}
+
+pub fn trim(s: [u8], set: [u8]) -> [u8] from { s } { trim_end(trim_start(s, set), set) }
+
+pub fn contains(s: [u8], needle: [u8]) -> bool { needle.is_empty() || std.bytes.find(s, 0, s.len(), needle) < s.len() }
+
+/// The position of the first `c`, or the length.
+pub fn upto(s: [u8], c: u8) -> u64 { std.bytes.find_byte(s, 0, s.len(), c) }
+
+/// The lines of `s` without their newlines, and without an empty one after the last newline.
+pub fn lines(s: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = std.bytes.find_byte(s, at, s.len(), '\n')
+        out.push(s[at..end].to_vec())
+        at = end + 1
+    }
+    out
+}
+
+/// The items of a list file: each line without the spaces around it, without comments.
+pub fn items(s: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines(s) {
+        let item = trim(line, " \r")
+        if !item.is_empty() && item[0] != '#' { out.push(shown(item)) }
+    }
+    out
+}
+
+pub fn shown(s: [u8]) -> str { std.text.from_utf8_lossy(s) }
+
+pub fn number(s: [u8]) -> u64 fails { corpus.Fault } {
+    std.num.parse_u64(shown(s)) catch { _ => { fail .Bad("not a number: ${shown(s)}") } }
+}
+
+/// Every file below `dir`, by its path from there.
+pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { corpus.Fault } {
+    let out: Vec<str> = []
+    let pending: Vec<str> = [""]
+    while pending.try_pop() is .Some(below) {
+        for entry in std.sys.Fs.list("$dir/$below") catch { e => { fail .Io(e) } } {
+            let path = "$below${entry.name}"
+            match entry.kind {
+                .Dir => pending.push("$path/"),
+                .File => out.push(path),
+                _ => {},
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The directory that holds `path`, or `.`.
+pub fn parent(path: str) -> str { std.path.parent(path) catch { std.NotFound { .. } => "." } }
+
+/// Whether the line is valid UTF-8 without control characters other than a tab, so a golden shows it as
+/// it is.
+fn is_plain(line: [u8]) -> bool {
+    let .Ok(text) = try std.bytes.to_str(line) else { return false }
+    for c in text.chars() {
+        let point: u32 = c
+        if point < 0x20 && point != '\t' || point >= 0x7f && point < 0xa0 { return false }
+    }
+    true
+}
+
+/// Writes bytes as a golden block, as psh's `golden::write_block` does.
+pub fn put_block(mut out: Vec<u8>, data: [u8]) {
+    if data.is_empty() { return }
+    for line in lines(data) {
+        if is_plain(line) {
+            out.push('|')
+            out.push_bytes(line)
+        } else {
+            out.push('\\')
+            for b in line {
+                if b == '\\' { out.push_bytes("\\\\") } else if b == '\t' || b >= 0x20 && b < 0x7f { out.push(b) } else {
+                    out.push_bytes("\\x")
+                    out.push_hex(b.to_u64(), 2, .Lower)
+                }
+            }
+        }
+        out.push('\n')
+    }
+    if data[data.len() - 1] != '\n' { out.push_bytes("~ no newline at end\n") }
+}
+
+/// Writes to the standard output.
+pub fn say(data: [u8]) needs { std.sys.Stdio } fails { corpus.Fault } { std.sys.Stdio.write_out(data) catch { e => { fail .Io(e) } } }

@@ -1,0 +1,263 @@
+// Reads brush's case files: the subset of YAML that they use. That is maps, sequences of scalars or flat
+// maps, flow sequences of scalars, quoted and plain scalars, and literal blocks. `load` checks the case
+// count of every file against its golden, which catches a misread file.
+namespace corpus.shell
+
+/// A line without its indentation and its newline.
+struct Line { indent: u64, text: Vec<u8> }
+
+fn Line.is_blank(l: Line) -> bool { l.text.is_empty() || l.text[0] == '#' }
+
+fn is_dash(text: [u8]) -> bool { text == b"-" || text.starts_with(b"- ") }
+
+struct Pair { key: Vec<u8>, value: Vec<u8> }
+
+/// One item of a sequence: a scalar, or a map.
+struct Item { text: Vec<u8> = [], pairs: Vec<Pair> = [] }
+
+struct Yaml { lines: Vec<Line>, i: u64 = 0 }
+
+fn Yaml.new(text: [u8]) -> Yaml {
+    let lines: Vec<Line> = []
+    for raw in corpus.text.lines(text) {
+        let body = corpus.text.trim_end(raw, "\r")
+        let rest = corpus.text.trim_start(body, " ")
+        lines.push(Line { indent: body.len() - rest.len(), text: rest.to_vec() })
+    }
+    Yaml { lines }
+}
+
+/// Skips blank and comment lines and returns the next line, if any.
+fn Yaml.peek(mut y: Yaml) -> Option<Line> {
+    while y.i < y.lines.len() && y.lines[y.i].is_blank() { y.i += 1 }
+    y.lines.get_cloned(y.i)
+}
+
+/// Reads a scalar that starts with `text` on a line indented by `indent`.
+fn Yaml.scalar(mut y: Yaml, indent: u64, text: [u8]) -> Vec<u8> fails { corpus.Fault } {
+    let v = corpus.text.trim(text, " ")
+    if v.is_empty() { return [] }
+    if v[0] == '|' { return y.block(indent, v[1..]) }
+    if v[0] == '"' || v[0] == '\'' { return quoted(v)? }
+    corpus.text.trim_end(v[..std.bytes.find(v, 0, v.len(), " #")], " ").to_vec()
+}
+
+/// Reads the lines of a literal block below a key at `indent`. `chomp` says which newlines stay.
+fn Yaml.block(mut y: Yaml, indent: u64, chomp: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: Option<u64> = .None
+    while y.i < y.lines.len() {
+        let line = y.lines[y.i].clone()
+        if !line.text.is_empty() {
+            if line.indent <= indent || line.indent < (at ?? 0) { break }
+            if at is .None { at = .Some(line.indent) }
+        }
+        // A line of spaces keeps those past the block's own indentation.
+        let from = at ?? line.indent
+        for _ in from..std.num.max(line.indent, from) { out.push(' ') }
+        out.push_bytes(line.text)
+        out.push('\n')
+        y.i += 1
+    }
+    if chomp.starts_with(b"+") { return out }
+    let end = corpus.text.trim_end(out, "\n").len()
+    out.truncate(if chomp.starts_with(b"-") || end == 0 { end } else { end + 1 })
+    out
+}
+
+/// Reads a sequence, or a map of scalars, below a key at `indent` with no inline value.
+fn Yaml.nested(mut y: Yaml, indent: u64) -> Vec<Item> fails { corpus.Fault } {
+    let items: Vec<Item> = []
+    let .Some(first) = y.peek() else { return items }
+    if first.indent < indent || first.indent == indent && !is_dash(first.text) { return items }
+    if !is_dash(first.text) { return [Item { pairs: y.pairs(first.indent)? }] }
+    let at = first.indent
+    while y.peek() is .Some(line) {
+        if line.indent != at || !is_dash(line.text) { break }
+        y.i += 1
+        let rest = corpus.text.trim_start(line.text[1..], " ")
+        match key_len(rest) {
+            .Some(n) => {
+                let pairs: Vec<Pair> = [Pair { key: rest[..n].to_vec(), value: y.scalar(at + 2, rest[n + 1..])? }]
+                pairs.append_move(y.pairs(at + 2)?)
+                items.push(Item { pairs })
+            },
+            .None => items.push(Item { text: y.scalar(at, rest)? }),
+        }
+    }
+    items
+}
+
+/// Reads `key: scalar` lines at exactly `indent`.
+fn Yaml.pairs(mut y: Yaml, indent: u64) -> Vec<Pair> fails { corpus.Fault } {
+    let out: Vec<Pair> = []
+    while y.peek() is .Some(line) {
+        if line.indent != indent || is_dash(line.text) { break }
+        let .Some(n) = key_len(line.text) else { break }
+        y.i += 1
+        out.push(Pair { key: line.text[..n].to_vec(), value: y.scalar(indent, line.text[n + 1..])? })
+    }
+    out
+}
+
+/// Skips the value of a key at the left margin.
+fn Yaml.skip(mut y: Yaml) {
+    while y.peek() is .Some(line) {
+        if line.indent == 0 && !is_dash(line.text) { return }
+        y.i += 1
+    }
+}
+
+/// The text of a quoted scalar, whose first byte is the quote.
+fn quoted(v: [u8]) -> Vec<u8> fails { corpus.Fault } {
+    let q = v[0]
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < v.len() {
+        let c = v[i]
+        let more = i + 1 < v.len()
+        if c == '\'' && q == '\'' && more && v[i + 1] == '\'' {
+            out.push('\'')
+            i += 1
+        } else if c == q { return out } else if c == '\\' && q == '"' && more {
+            i += 1
+            out.push(match v[i] {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                'e' => 0x1b,
+                '0' => 0,
+                other => other,
+            })
+        } else { out.push(c) }
+        i += 1
+    }
+    fail .Bad("unterminated quote")
+}
+
+/// Splits a flow sequence such as `["-c", "echo"]`.
+fn flow(v: [u8]) -> Vec<Vec<u8>> fails { corpus.Fault } {
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    loop {
+        while i < v.len() && (v[i] == ' ' || v[i] == ',') { i += 1 }
+        if i >= v.len() || v[i] == ']' { return out }
+        let start = i
+        if v[i] == '"' || v[i] == '\'' {
+            i += 1
+            while i < v.len() && v[i] != v[start] { i += if v[i] == '\\' && v[start] == '"' { 2 } else { 1 } }
+            i += 1
+            out.push(quoted(v[start..std.num.min(i, v.len())])?)
+        } else {
+            while i < v.len() && v[i] != ',' && v[i] != ']' { i += 1 }
+            out.push(corpus.text.trim(v[start..i], " ").to_vec())
+        }
+    }
+}
+
+/// The files of `test_files` or `common_test_files`. `dir` holds what `source_path` names.
+fn seeds(items: Vec<Item>, dir: str) -> Vec<Seed> needs { std.sys.Fs } fails { corpus.Fault } {
+    let out: Vec<Seed> = []
+    for item in items {
+        let seed = Seed { path: [], contents: [] }
+        for p in item.pairs {
+            if p.key == b"path" { seed.path = p.value.clone() }
+            if p.key == b"executable" { seed.executable = p.value == b"true" }
+            if p.key == b"contents" { seed.contents = p.value.clone() }
+            if p.key == b"source_path" { seed.contents = corpus.text.read("$dir/${corpus.text.shown(p.value)}")? }
+        }
+        if seed.path.is_empty() { fail .Bad("a file without a path") }
+        out.push(seed)
+    }
+    out
+}
+
+fn brush_cases(file: str, text: [u8], dir: str) -> Vec<Case> needs { std.sys.Fs } fails { corpus.Fault } {
+    let y = Yaml.new(text)
+    let common: Vec<Seed> = []
+    let out: Vec<Case> = []
+    while y.peek() is .Some(line) {
+        let .Some(n) = key_len(line.text) else { fail .Bad("$file: a line without a key") }
+        if line.indent != 0 { fail .Bad("$file: indentation") }
+        y.i += 1
+        if line.text[..n] == b"common_test_files" { common = seeds(y.nested(0)?, dir)? } else if line.text[..n] == b"cases" {
+            let .Some(first) = y.peek() else { break }
+            while y.peek() is .Some(item) {
+                if item.indent != first.indent || !is_dash(item.text) { break }
+                out.push(y.brush_case(file, out.len(), first.indent, dir)?)
+            }
+        } else { y.skip() }
+    }
+    for c in mut out {
+        let files = common.clone()
+        files.append_move(std.mem.take(mut c.files))
+        c.files = files
+    }
+    out
+}
+
+/// The length of a key in `key: value`, where a key is any text before `: `, as psh's reader takes it.
+fn loose_key(text: [u8]) -> Option<u64> {
+    let colon = corpus.text.upto(text, ':')
+    if colon == text.len() || colon + 1 < text.len() && text[colon + 1] != ' ' { .None } else { .Some(colon) }
+}
+
+/// The value of a key that a flow sequence may start on the next line, or nothing.
+fn Yaml.sequence(mut y: Yaml, value: [u8]) -> Option<Vec<Vec<u8>>> fails { corpus.Fault } {
+    if value.starts_with(b"[") { return .Some(flow(value)?) }
+    if !value.is_empty() { return .None }
+    let .Some(first) = y.peek() else { return .None }
+    if !first.text[..].starts_with(b"[") { return .None }
+    let joined: Vec<u8> = []
+    while y.peek() is .Some(next) {
+        y.i += 1
+        joined.push_bytes(next.text)
+        joined.push(' ')
+        if corpus.text.trim_end(next.text, " ").ends_with(b"]") { break }
+    }
+    .Some(flow(joined)?)
+}
+
+/// Reads one `- name: ...` item of `cases`, whose dash sits at `at`.
+fn Yaml.brush_case(mut y: Yaml, file: str, index: u64, at: u64, dir: str) -> Case needs { std.sys.Fs } fails { corpus.Fault } {
+    // psh's runner gives a brush case 15 seconds.
+    let c = Case {
+        id: "brush/$file/$index", suite: .Brush, file: file.clone(), index, name: b"(unnamed)".to_vec(), script: [], timeout_s: 15,
+    }
+    let first = true
+    while y.peek() is .Some(line) {
+        if !first && (line.indent != at + 2 || is_dash(line.text)) { break }
+        let text = if first { corpus.text.trim_start(line.text[1..], " ") } else { line.text[..] }
+        first = false
+        let .Some(n) = loose_key(text) else { fail .Bad("$file: a case's line without a key") }
+        y.i += 1
+        let key = text[..n].to_vec()
+        let value = corpus.text.trim(text[n + 1..], " ").to_vec()
+        if y.sequence(value)? is .Some(words) {
+            if key == b"args" { c.args = words }
+            continue
+        }
+        if value.is_empty() {
+            let items = y.nested(at + 2)?
+            if key == b"args" { c.args = items.map { item => item.text.clone() } }
+            if key == b"test_files" { c.files = seeds(items, dir)? } else if key == b"env" && items.len() == 1 {
+                c.env = items[0].pairs.map { p => shell.Entry { name: p.key.clone(), value: p.value.clone() } }
+            }
+            continue
+        }
+        let scalar = y.scalar(at + 2, value)?
+        let yes = scalar == b"true"
+        match corpus.text.shown(key) {
+            "name" => { c.name = scalar },
+            "stdin" => { c.stdin = scalar },
+            "home_dir" => { c.home = .Some(scalar) },
+            "ignore_stdout" => { c.ignore_stdout = yes },
+            "timeout_in_seconds" => { c.timeout_s = corpus.text.number(scalar)? },
+            "pty" => if yes { c.tags.push("pty") },
+            _ => {},
+        }
+    }
+    for a in c.args { if a == b"-i" { c.tags.push("interactive") } }
+    c.script = if c.args.len() > 1 && c.args[0] == b"-c" { c.args[1].clone() } else { c.stdin.clone() }
+    c
+}

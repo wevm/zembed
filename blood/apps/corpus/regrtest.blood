@@ -1,0 +1,235 @@
+// `corpus regrtest` runs CPython's regression tests and scores them against RustPython's, as
+// tools/pyregr.zig did.
+//
+// LIB is RustPython's `Lib` at the commit `oracle.lock` pins, CPython 3.15's standard library with its
+// tests. `rustpython-passing.txt` lists every test id that RustPython built at that commit passes, as its
+// nightly `extra_tests/jsontests.py` run reports, and `modules.txt` lists the test modules in its order. Each
+// module runs in a fresh machine in a child process, whose files are the host's: `Lib` reads in place, and
+// writes go to the module's scratch directory, its working directory. The runner loads the module with
+// `unittest` and prints one line for each test.
+//
+// The score counts the RustPython-passing tests that pass here. `expected-failures.txt` lists the rest. The
+// run fails when a listed test passes or an unlisted one fails, and `--update` rewrites the list and
+// `score.md`. `left-out.txt` names the modules that neither run nor count, each with its reason. `--out DIR`
+// keeps each module's lines.
+namespace corpus.regrtest
+
+/// Each module's heap, mark stack and fuel. CPython's suite allocates freely. Fuel ends a module at the same
+/// instruction on every machine, so the list does not depend on speed. test_pickle used between 2,990,000,000
+/// and 3,000,000,000, so the cap leaves it a third more.
+const MEMORY: u32 = 1 << 30
+const MARKS: u32 = 1 << 20
+const FUEL: u64 = 4_000_000_000
+/// Fuel between writes of a module's output.
+const SLICE: u64 = 200_000_000
+
+/// A module still running after this is killed, and none of its tests pass, since how far it got depends on
+/// the machine. It guards against natives that spin without spending fuel.
+const TIMEOUT_NS: u64 = 600_000_000_000
+
+/// The bytes of a failed module's errors that its lines quote.
+const TAIL: u64 = 400
+
+const RUNNER: str = r#"import sys
+lib, name = sys.argv[1], sys.argv[2]
+sys.path[:0] = [lib]
+import os
+# The host lets a module write only under its working directory, as regrtest's temp cwd.
+os.environ.setdefault("TMPDIR", os.getcwd())
+import gc, unittest
+_native = gc._native
+def say(kind, test, err=None):
+    _native.fuel_alarm(0, None)
+    tid = test.id() if hasattr(test, "id") else str(test)
+    why = ""
+    if err is not None:
+        try:
+            why = "\t%s: %s" % (type(err[1]).__name__, err[1])
+        except BaseException:
+            why = "\t%s" % type(err[1]).__name__
+    why = why.replace("\n", " ").replace("\x1e", " ")
+    if len(why) > 320: why = why[:100] + " ... " + why[-200:]
+    # A test may leave its output without a newline, as the verbose timings do, so each
+    # marker starts its own line.
+    sys.__stdout__.write("\n\x1e%s %s%s\n" % (kind, tid, why))
+# A test that runs past its fuel fails with this, and the module goes on to the next test.
+class TestFuelExceeded(BaseException): pass
+def ring(): raise TestFuelExceeded("the test ran past %d units of fuel" % test_fuel)
+test_fuel = 600_000_000
+class Result(unittest.TestResult):
+    def startTest(self, test):
+        super().startTest(test)
+        self.failfast = False
+        _native.fuel_alarm(test_fuel, ring, 5_000_000)
+    def stopTest(self, test):
+        _native.fuel_alarm(0, None)
+        super().stopTest(test)
+    def addSuccess(self, test): say("PASS", test)
+    def addFailure(self, test, err): say("FAIL", test, err)
+    def addError(self, test, err): say("ERROR", test, err)
+    def addSkip(self, test, reason): say("SKIP", test)
+    def addExpectedFailure(self, test, err): say("XFAIL", test)
+    def addUnexpectedSuccess(self, test): say("XPASS", test)
+    # A subtest catches the fuel alarm's exception, and `say` stops the alarm, so `failfast`
+    # makes `subTest` end the test with `_ShouldStop` instead of going on without a bound.
+    def addSubTest(self, test, subtest, err):
+        if err is None: return
+        say("FAIL", test, err)
+        if isinstance(err[1], TestFuelExceeded): self.failfast = True
+def load(name):
+    suite = unittest.defaultTestLoader.loadTestsFromName("test." + name)
+    # A package with no `load_tests` runs the test modules under it, as regrtest's
+    # `load_package_tests` does for its parent.
+    pkg = sys.modules.get("test." + name)
+    if suite.countTestCases() == 0 and hasattr(pkg, "__path__"):
+        suite = unittest.defaultTestLoader.discover(pkg.__path__[0], top_level_dir=lib)
+    return suite
+# RustPython's run loads a whole package before it runs a test, so a module may rely on
+# what an earlier sibling imported: `importlib.metadata` brings in `importlib.abc` for
+# `test_importlib.resources`. Load the siblings that `discover` reaches first.
+if "." in name:
+    parent, child = name.rsplit(".", 1)
+    here = os.path.join(lib, "test", *parent.split("."))
+    for entry in sorted(os.listdir(here)):
+        stem = entry[:-3] if entry.endswith(".py") else entry
+        if stem == child: break
+        package = os.path.isfile(os.path.join(here, entry, "__init__.py"))
+        if not package and not (entry.startswith("test") and entry.endswith(".py")): continue
+        try: load(parent + "." + stem)
+        except BaseException: pass
+try:
+    suite = load(name)
+except unittest.SkipTest:
+    sys.__stdout__.write("\x1eMODULE-SKIP %s\n" % name)
+    raise SystemExit(0)
+suite.run(Result())
+sys.__stdout__.write("\x1eDONE %s\n" % name)"#
+
+/// Runs one module in this process and writes its lines to the standard output, after each slice.
+fn work(lib: str, name: str) needs { corpus.disk.Names, std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    let scratch = "/tmp/zembed-pyregr/$name"
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    std.sys.Fs.make_dir_all(scratch) catch { e => { fail .Io(e) } }
+    let argv: Vec<Vec<u8>> = [b"regrtest".to_vec(), std.bytes.of_str(lib), std.bytes.of_str(name)]
+    let options = python.Options { memory: MEMORY, marks: MARKS, fuel: FUEL, serves: corpus.disk.SERVES, cwd: std.bytes.of_str(scratch), argv }
+    let m = python.Machine.new(options) catch { _ => { fail .Bad("no room for a machine") } }
+    if !m.start(std.bytes.of_str(RUNNER), b"regrtest") { fail .Bad("no room for the runner") }
+    let disk = corpus.disk.Disk { scratch: std.bytes.of_str(scratch), random: corpus.random.Random.new(js.wyhash.hash(std.bytes.of_str(name), 0)) }
+    let written: u64 = 0
+    let slices: u64 = 0
+    loop {
+        let stop = m.run(SLICE)
+        if stop is .Asking {
+            let reply = match m.vm.question() {
+                .Some(q) => match try disk.answer(q) { .Ok(r) => r, .Err(e) => python.Reply { error: .Some(e) } },
+                .None => fail .Bad("a question without text"),
+            }
+            m.vm.answer(reply)
+            continue
+        }
+        slices += 1
+        corpus.text.say(m.vm.stdout[written..])?
+        written = m.vm.stdout.len()
+        if stop is .Done(end) {
+            // The slices that the module started bound its fuel from above.
+            let last = "\u{1e}FUEL ${FUEL - m.vm.fuel}\n\u{1e}SLICES $slices\n"
+            corpus.text.say(python.cat([why(end, m.vm.stderr), std.bytes.of_str(last)]))?
+            break
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(scratch)
+}
+
+/// The lines that name why a module stopped before its end.
+fn why(end: python.Result, errors: [u8]) -> Vec<u8> {
+    if end.limited is .Some(limit) { return std.bytes.of_str(if limit is .Fuel { "\u{1e}MODULE-ERROR limit fuel\n" } else { "\u{1e}MODULE-ERROR limit memory\n" }) }
+    if end.status == 0 { return [] }
+    let out = std.bytes.of_str("\u{1e}MODULE-ERROR status ${end.status}\n")
+    for c in errors[errors.len().saturating_sub(TAIL)..] { out.push(if c == '\n' || c == 0x1e { ' ' } else { c }) }
+    out.push('\n')
+    out
+}
+
+/// What the modules of a run printed: the ids that passed, and what stopped a module.
+struct Outcome { passed: Set<str> = Set.new(), errors: Vec<str> = [] }
+
+/// Reads a finished module's lines.
+fn Outcome.collect(mut out: Outcome, name: str, lines: [u8], ms: u64) needs { std.sys.Stdio } {
+    let done = false
+    let slices = "?"
+    for line in corpus.text.lines(lines) {
+        if line.len() < 2 || line[0] != 0x1e { continue }
+        let body = corpus.text.shown(line[1..])
+        if body.starts_with("PASS ") { let _ = out.passed.insert(body[5..].clone()) }
+        if body.starts_with("DONE ") || body.starts_with("MODULE-SKIP ") { done = true }
+        if body.starts_with("MODULE-ERROR") {
+            out.errors.push("$name: $body")
+            done = true
+        }
+        if body.starts_with("SLICES ") { slices = body[7..].clone() }
+    }
+    if !done { out.errors.push("$name: crashed") }
+    std.sys.Stdio.eprintln("$name $ms ms $slices slices")
+}
+
+/// The lists of ROOT, without the modules that `left-out.txt` names and their tests.
+struct Lists { modules: Vec<str>, known: Set<str>, left_out: Set<str>, target: Vec<str>, listed: Vec<str> }
+
+fn read_lists(root: str) -> Lists needs { std.sys.Fs } fails { corpus.Fault } {
+    let left_out: Set<str> = Set.new()
+    for line in corpus.text.items(corpus.text.read("$root/left-out.txt")?) { let _ = left_out.insert(line.replace("\t", " ").split(" ")[0].clone()) }
+    let modules = corpus.text.items(corpus.text.read("$root/modules.txt")?)
+    let known: Set<str> = Set.new()
+    for m in modules { let _ = known.insert(m.clone()) }
+    let target = corpus.text.items(corpus.text.read("$root/rustpython-passing.txt")?)
+    let listed = corpus.text.items(corpus.text.read("$root/expected-failures.txt")?)
+    target.retain { id => !left_out.contains(module_of(id, known)) }
+    listed.retain { id => !left_out.contains(module_of(id, known)) }
+    Lists { modules, known, left_out, target, listed }
+}
+
+/// The listed module that holds a test: `test.<package>.<module>` when `known` lists that submodule of a
+/// package, otherwise `test.<module>`.
+fn module_of(id: str, known: Set<str>) -> str {
+    let parts = id.split(".")
+    let from: u64 = if parts.len() > 1 && parts[0] == "test" { 1 } else { 0 }
+    if parts.len() > from + 2 {
+        let submodule = "${parts[from]}.${parts[from + 1]}"
+        if known.contains(submodule) { return submodule }
+    }
+    parts[from].clone()
+}
+
+/// Runs the modules, or this worker's one. Returns whether the outcome is the expected one.
+pub fn run(o: corpus.options.Options) -> bool needs { corpus.disk.Names, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { corpus.Fault } {
+    if o.paths.len() != 2 { fail .Usage }
+    let root = o.paths[0].clone()
+    if o.worker is .Some(name) {
+        work(o.paths[1], name)?
+        return true
+    }
+    // The machine's working directory is its scratch, so `Lib` goes in absolute.
+    let lib = std.sys.Fs.resolve(o.paths[1]) catch { e => { fail .Io(e) } }
+    let lists = read_lists(root)?
+    let tasks: Vec<corpus.pool.Task> = []
+    let ran: Set<str> = Set.new()
+    for i in 0..lists.modules.len() {
+        let name = lists.modules[i].clone()
+        if i % o.shards != o.shard || lists.left_out.contains(name) || !o.wants(name) { continue }
+        let _ = ran.insert(name.clone())
+        tasks.push(corpus.pool.Task { args: ["regrtest", root.clone(), lib.clone(), "--worker", name.clone()], name })
+    }
+    if !o.out.is_empty() { std.sys.Fs.make_dir_all(o.out) catch { e => { fail .Io(e) } } }
+    let outcome = Outcome {}
+    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS)) { move ended =>
+        let name = ended.task.name.clone()
+        if !o.out.is_empty() { if (try std.sys.Fs.write("${o.out}/$name", ended.out)) is .Err(e) { outcome.errors.push("$name: $e") } }
+        if ended.why == .TimedOut { outcome.errors.push("$name: timed out") } else { outcome.collect(name, ended.out, ended.ms) }
+        .None
+    }?
+    let ids = corpus.ratchet.Ids.split(lists.target, lists.listed) { id => ran.contains(module_of(id, lists.known)) }
+    corpus.ratchet.settle(root, corpus.ratchet.Words {
+        title: "Python regression tests", oracle: "RustPython", tests: "CPython 3.15 tests that RustPython passes",
+        source: "RustPython-passing tests that fail on Zembed (tools/pyregr.zig).",
+    }, ids, outcome.passed, outcome.errors, o.update)?
+}

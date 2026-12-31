@@ -1,0 +1,296 @@
+// `corpus python` runs the Python conformance corpus against what CPython 3.15.0rc2 printed, as
+// tools/pyspec.zig did.
+//
+// `tests/python/micropython` vendors MicroPython's tests (README.md there names the source and license).
+// Each case runs in a fresh machine whose files are the case's suite directory under `/work/<suite>`, with
+// an empty stdin, as the recorder ran CPython in a fresh copy of that directory. A case passes when its exit
+// status and output equal the golden. The last line of its errors, the exception that CPython reported, has a
+// score of its own.
+//
+// `groups.txt` names the cases left out, each with its reason. `expected-failures.txt` lists every failing
+// case. The run fails when a case outside the list fails or a listed case passes. `--update` rewrites the
+// list and `score.md`.
+namespace corpus.python_cases
+
+const MEMORY: u32 = 64 << 20
+const MARKS: u32 = 1 << 16
+const FUEL: u64 = 400_000_000
+const QUIET_NS: u64 = 30_000_000_000
+
+struct Case {
+    id: str
+    suite: str
+    status: u8
+    stdout: Vec<u8>
+    /// The last line of CPython's errors.
+    error: Vec<u8>
+}
+
+/// Reads a field such as `out=12` of a record's header.
+fn field(text: str, name: str) -> u64 fails { corpus.Fault } {
+    if !text.starts_with(name) { fail .Bad("golden: $text is no $name") }
+    corpus.text.number(text[name.len()..])?
+}
+
+/// Reads records: `@@ <id> status=<n> out=<bytes> err=<bytes> flaky=<0|1>`, then the output, the last line
+/// of the errors and a newline.
+fn parse_goldens(data: [u8], mut out: Vec<Case>) fails { corpus.Fault } {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.bytes.find_byte(data, at, data.len(), '\n')
+        let head = corpus.text.shown(data[at..end]).split(" ")
+        if head.len() != 6 || head[0] != "@@" { fail .Bad("golden: no record at byte $at") }
+        let split = end + 1 + field(head[3], "out=")?
+        let last = split + field(head[4], "err=")?
+        if last >= data.len() { fail .Bad("golden: ${head[1]} is cut") }
+        out.push(Case {
+            id: head[1].clone(), suite: head[1].split("/")[0].clone(), status: field(head[2], "status=")?.to_u8(),
+            stdout: data[end + 1..split].to_vec(), error: data[split..last].to_vec(),
+        })
+        at = last + 1
+    }
+}
+
+fn load(root: str) -> Vec<Case> needs { std.sys.Fs } fails { corpus.Fault } {
+    let cases: Vec<Case> = []
+    for name in corpus.text.walk("$root/goldens")? { if name.ends_with(".golden") { parse_goldens(corpus.text.read("$root/goldens/$name")?, mut cases)? } }
+    cases
+}
+
+/// The files of a case. Its suite's directory is read once, and what a case writes lands in `written`,
+/// which each case starts empty and where nothing stands for a removed file. No case makes a directory.
+struct Volume {
+    base: Map<Vec<u8>, Vec<u8>> = Map.new()
+    dirs: Vec<Vec<u8>> = []
+    written: Map<Vec<u8>, Option<Vec<u8>>> = Map.new()
+}
+
+fn parent_of(path: [u8]) -> [u8] from { path } {
+    match std.bytes.rfind_byte(path, '/') {
+        .Some(at) if at > 0 => path[..at],
+        _ => path[..std.num.min(path.len(), 1)],
+    }
+}
+
+fn read_suite(root: str, suite: str) -> Volume needs { std.sys.Fs } fails { corpus.Fault } {
+    let v = Volume { dirs: [b"/work".to_vec()] }
+    let dir = "$root/micropython/$suite"
+    for name in corpus.text.walk(dir)? {
+        let path = std.bytes.of_str("/work/$suite/$name")
+        let at = parent_of(path)
+        while at.len() > 5 && !v.is_dir(at) {
+            v.dirs.push(at.to_vec())
+            at = parent_of(at)
+        }
+        v.base.insert(path, corpus.text.read("$dir/$name")?)
+    }
+    v
+}
+
+fn Volume.is_dir(v: Volume, path: [u8]) -> bool { v.dirs.view_of().any { d => d == path } }
+
+fn Volume.file(v: Volume, path: [u8]) -> Vec<u8> fails { python.Error } {
+    let key = path.to_vec()
+    let written = v.written.get(key) catch { std.NotFound { .. } => { return v.base.get(key) catch { std.NotFound { .. } => { fail .NotFound } } } }
+    let .Some(data) = written else { fail .NotFound }
+    data
+}
+
+fn Volume.write(mut v: Volume, path: [u8], data: [u8], append: bool) fails { python.Error } {
+    if v.is_dir(path) { fail .IsDirectory }
+    if !v.is_dir(parent_of(path)) { fail .NotFound }
+    let all = if append { v.file(path) ?? [] } else { [] }
+    all.push_bytes(data)
+    v.written.insert(path.to_vec(), .Some(all))
+}
+
+fn Volume.list(v: Volume, path: [u8]) -> Vec<Vec<u8>> fails { python.Error } {
+    if !v.is_dir(path) { fail .NotFound }
+    let all = v.dirs.clone()
+    all.append_move(v.base.keys())
+    all.append_move(v.written.keys())
+    let names: Vec<Vec<u8>> = []
+    for p in all { if parent_of(p) == path && (v.is_dir(p) || (try v.file(p)).is_ok()) { names.push(p[path.len() + 1..].to_vec()) } }
+    names.sort()
+    names.dedup()
+    names
+}
+
+/// A case's host. Its entropy comes from a stream that the case's id seeds, so a case draws the same bytes on
+/// every run. The clocks read as a machine without a host reads them: the wall clock 0, the others 1 µs more
+/// for each read.
+struct Host { volume: Volume, random: corpus.random.Random, ticks: i64 = 0 }
+
+/// What a host serves without the optional file operations.
+const SERVES: python.Serves = python.Serves { files: true, clock: true }
+
+fn Host.answer(mut h: Host, q: python.Ask) -> python.Reply fails { python.Error } {
+    match q.op {
+        .Read => {
+            if h.volume.is_dir(q.path) { fail .IsDirectory }
+            return python.Reply { bytes: h.volume.file(q.path)? }
+        },
+        .Stat => {
+            if h.volume.is_dir(q.path) { return python.Reply { stat: python.Stat { directory: true, mode: 0o755 } } }
+            return python.Reply { stat: python.Stat { size: h.volume.file(q.path)?.len() } }
+        },
+        .List => return python.Reply { names: h.volume.list(q.path)? },
+        .Clock => {
+            if q.a == 0 { return python.Reply {} }
+            h.ticks += 1000
+            return python.Reply { value: h.ticks }
+        },
+        .Entropy => return python.Reply { bytes: h.random.bytes(q.a.to_u64()) },
+        .Write => h.volume.write(q.path, q.data, q.a == 1)?,
+        .Remove => {
+            if q.a == 1 { fail .Denied }
+            let _ = h.volume.file(q.path)?
+            h.volume.written.insert(q.path.clone(), .None)
+        },
+        .Rename => {
+            h.volume.written.insert(q.data.clone(), .Some(h.volume.file(q.path)?))
+            h.volume.written.insert(q.path.clone(), .None)
+        },
+        // No case makes a directory, and `SERVES` leaves the others out.
+        .Mkdir | .ReadRange | .WriteAt | .Lstat | .Utime | .Chmod | .Chown | .Symlink | .Readlink | .Link | .Ext | .Tool => fail .Denied,
+    }
+    python.Reply {}
+}
+
+struct Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8> }
+
+/// The host of a suite's cases, before the first.
+fn host_of(root: str, suite: str) -> Host needs { std.sys.Fs } fails { corpus.Fault } { Host { volume: read_suite(root, suite)?, random: corpus.random.Random.new(0) } }
+
+/// Runs one case in a fresh machine, on a host as new.
+fn run_case(c: Case, mut h: Host) -> Ran fails { corpus.Fault } {
+    h.volume.written = Map.new()
+    h.random = corpus.random.Random.new(js.wyhash.hash(std.bytes.of_str(c.id), 0))
+    h.ticks = 0
+    let name = std.bytes.of_str(c.id[c.suite.len() + 1..].clone())
+    let source = h.volume.file(std.bytes.of_str("/work/${c.id}")) catch { _ => { fail .Bad("no file for ${c.id}") } }
+    let options = python.Options { memory: MEMORY, marks: MARKS, fuel: FUEL, serves: SERVES, cwd: std.bytes.of_str("/work/${c.suite}"), argv: [name.clone()] }
+    let m = python.Machine.new(options) catch { _ => { fail .Bad("no room for a machine") } }
+    if !m.start(source, name) { fail .Bad("no room for ${c.id}") }
+    let status: u8 = loop {
+        match m.run(std.u64.MAX) {
+            .Paused => break 125,
+            .Asking => {
+                let reply = match m.vm.question() {
+                    .Some(q) => match try h.answer(q) { .Ok(r) => r, .Err(e) => python.Reply { error: .Some(e) } },
+                    .None => fail .Bad("a question without text"),
+                }
+                m.vm.answer(reply)
+            },
+            .Done(end) => break match end.limited {
+                .Some(.Fuel) => 124,
+                .Some(.Memory) => 137,
+                .None => end.status,
+            },
+        }
+    }
+    Ran { status, stdout: m.vm.stdout.clone(), stderr: m.vm.stderr.clone() }
+}
+
+fn last_line(text: [u8]) -> [u8] from { text } {
+    let all = corpus.text.trim_end(text, "\n")
+    match std.bytes.rfind_byte(all, '\n') { .Some(at) => all[at + 1..], .None => all }
+}
+
+/// One line of printable text, at most 160 bytes.
+fn cleaned(text: [u8]) -> Vec<u8> {
+    let out = text[..std.num.min(text.len(), 160)].to_vec()
+    for c in mut out { if c < 0x20 || c == 0x7f { c = ' ' } }
+    out
+}
+
+fn judge(c: Case, ran: Ran) -> corpus.pool.Verdict {
+    let errors = last_line(ran.stderr) == c.error
+    if ran.status != c.status {
+        return corpus.pool.Verdict { errors, detail: cleaned(python.cat([std.bytes.of_str("status ${ran.status}, want ${c.status}: "), last_line(ran.stderr)])) }
+    }
+    if ran.stdout == c.stdout { return corpus.pool.Verdict { pass: true, errors } }
+    let same = std.bytes.common_prefix_len(ran.stdout, c.stdout)
+    corpus.pool.Verdict { errors, detail: std.bytes.of_str("stdout differs at line ${std.bytes.count_byte(ran.stdout[..same], '\n') + 1}") }
+}
+
+/// Prints one case's output beside the golden.
+fn show(root: str, id: str) needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    let cases = load(root)?
+    let .Some(i) = cases.view_of().find_index { c => c.id == id } else { fail .Bad("no case $id") }
+    let c = cases[i].clone()
+    let h = host_of(root, c.suite)?
+    let ran = run_case(c, mut h)?
+    let head = std.bytes.of_str("== status ${ran.status}, CPython ${c.status}\n== stdout\n")
+    corpus.text.say(python.cat([head, ran.stdout, b"== CPython stdout\n", c.stdout, b"== stderr\n", ran.stderr, b"== CPython's last stderr line\n", c.error, b"\n"]))?
+}
+
+/// Runs this worker's cases and writes a verdict for each.
+fn work(root: str, cases: Vec<Case>, ids: Vec<u64>) needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    if ids.is_empty() { return }
+    let suite = cases[ids[0]].suite.clone()
+    let h = host_of(root, suite)?
+    for i in ids {
+        if cases[i].suite != suite {
+            suite = cases[i].suite.clone()
+            h = host_of(root, suite)?
+        }
+        let verdict = match try run_case(cases[i], mut h) {
+            .Ok(ran) => judge(cases[i], ran),
+            .Err(.Bad(why)) => corpus.pool.Verdict { detail: std.bytes.of_str(why) },
+            .Err(e) => fail e,
+        }
+        corpus.text.say(verdict.line())?
+    }
+}
+
+/// The score of each suite, in the order of the cases.
+fn score(cases: Vec<Case>, ids: Vec<u32>, results: Vec<corpus.pool.Verdict>) -> str {
+    let whole = corpus.pool.Tally { name: "all" }
+    let suites: Vec<corpus.pool.Tally> = []
+    for i in ids {
+        whole.add(results[i])
+        corpus.pool.add(mut suites, cases[i].suite, results[i])
+    }
+    let out = "# Python conformance score\n\nMatches CPython 3.15: ${whole.pass}/${whole.total}. The exception line also matches in ${whole.errors}.\n\n| Suite | Passing | Cases |\n| --- | ---: | ---: |\n"
+    for t in suites { out.push("| `${t.name}` | ${t.pass} | ${t.total} |\n") }
+    out
+}
+
+/// Runs the corpus, or this worker's share of it. Returns whether the outcome is the expected one.
+pub fn run(o: corpus.options.Options) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { corpus.Fault } {
+    let root = o.paths[0].clone()
+    if !o.case.is_empty() {
+        show(root, o.case)?
+        return true
+    }
+    let cases = load(root)?
+    if o.worker is .Some(list) {
+        work(root, cases, corpus.pool.worker_ids(list)?)?
+        return true
+    }
+    if o.update && !o.whole() { fail .Usage }
+    let left_out: Set<str> = Set.new()
+    for line in corpus.text.items(corpus.text.read("$root/groups.txt")?) {
+        let id = line.split("\t")[0].clone()
+        if !cases.view_of().any({ c => c.id == id }) { fail .Bad("groups.txt names $id, which has no golden") }
+        let _ = left_out.insert(id)
+    }
+    let ids: Vec<u32> = []
+    for i in 0..cases.len() {
+        if !left_out.contains(cases[i].id) && o.wants(cases[i].id) && i % o.shards == o.shard { ids.push(i.to_u32()) }
+    }
+    let results = corpus.pool.verdicts(["python", root.clone()], ids, cases.len(), o.jobs, QUIET_NS)?
+    let text = score(cases, ids, results)
+    std.sys.Stdio.eprintln(text)
+    let list = "$root/expected-failures.txt"
+    if o.update {
+        let lines = "# Failing cases and what differed. Regenerate with -Dpython-update.\n"
+        for i in ids { if !results[i].pass { lines.push("${cases[i].id}\t${corpus.text.shown(results[i].detail)}\n") } }
+        corpus.text.write(list, std.bytes.of_str(lines))?
+        corpus.text.write("$root/score.md", std.bytes.of_str(text))?
+        return true
+    }
+    let listed = corpus.text.items(corpus.text.read(list)?).map { line => line.split("\t")[0].clone() }
+    corpus.pool.compare(ids.map { i => cases[i].id.clone() }, ids.map { i => results[i].clone() }, listed)
+}

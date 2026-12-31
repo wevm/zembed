@@ -1,0 +1,153 @@
+// The cases of tests/shell and what bash 5.3 did with them. That directory's README.md names the source
+// and the license of each suite.
+namespace corpus.shell
+
+@derive(Copy, Eq, std.EnumTag)
+enum Suite { Oils, Brush, Agent, Utils }
+
+/// Whether a case follows the GNU utilities or the BSD ones.
+@derive(Copy, Eq)
+enum Dialect { Gnu, Bsd, Both }
+
+/// A file that a case starts with. brush marks a script it runs by path `executable`.
+struct Seed { path: Vec<u8>, contents: Vec<u8>, executable: bool = false }
+
+struct Case {
+    id: str
+    suite: Suite
+    /// The source file's id within its suite, such as `alias` or `compat/arrays`.
+    file: str
+    index: u64
+    name: Vec<u8>
+    script: Vec<u8>
+    /// Arguments after the shell's name.
+    args: Vec<Vec<u8>> = []
+    stdin: Vec<u8> = []
+    env: Vec<shell.Entry> = []
+    files: Vec<Seed> = []
+    home: Option<Vec<u8>> = Option.None
+    tags: Vec<str> = []
+    expect: Dialect = .Gnu
+    ignore_stdout: bool = false
+    /// The seconds the recorder let bash run, with `timeout` as its status after them.
+    timeout_s: u64 = 10
+    /// The case starts with an empty `_tmp` directory, which the comparison leaves out.
+    tmp: bool = false
+}
+
+/// What a run left. A golden holds the same, after the same normalization.
+struct Outcome {
+    status: Vec<u8> = []
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    /// The file blocks, which `put_files` writes as the recorder did.
+    files: Vec<u8> = []
+}
+
+struct Corpus {
+    cases: Vec<Case> = []
+    /// The golden of each case: BSD's for a utility case that says so, else GNU's.
+    goldens: Vec<Outcome> = []
+}
+
+struct Source { suite: Suite, name: str, dir: str, ext: str }
+
+const SOURCES: [Source; 4] = [
+    Source { suite: .Oils, name: "oils", dir: "oils/spec", ext: ".test.sh" },
+    Source { suite: .Brush, name: "brush", dir: "brush/brush-shell/tests/cases", ext: ".yaml" },
+    Source { suite: .Agent, name: "agent", dir: "agent", ext: ".test.sh" },
+    Source { suite: .Utils, name: "utils", dir: "utils", ext: ".test.sh" },
+]
+
+fn Suite.name(s: Suite) -> str { SOURCES[s.tag()].name.clone() }
+
+/// Appends one block line: `|text`, `\escaped`, or the mark of a missing newline.
+fn put_unescaped(mut out: Vec<u8>, line: [u8]) fails { corpus.Fault } {
+    if line == b"~ no newline at end" {
+        let _ = out.try_pop()
+        return
+    }
+    if line[0] == '|' {
+        out.push_bytes(line[1..])
+    } else if line[0] == '\\' {
+        let i: u64 = 1
+        while i < line.len() {
+            if line[i] != '\\' {
+                out.push(line[i])
+                i += 1
+            } else if i + 3 < line.len() && line[i + 1] == 'x' {
+                let _ = out.push_hex_decoded(corpus.text.shown(line[i + 2..i + 4])) catch { _ => { fail .Bad("golden escape") } }
+                i += 4
+            } else {
+                out.push('\\')
+                i += 2
+            }
+        }
+    } else { fail .Bad("golden line") }
+    out.push('\n')
+}
+
+@derive(Copy, Eq)
+enum Block { None, Stdout, Stderr, Files, Other }
+
+fn block_of(title: [u8]) -> Block {
+    if title == b"stdout" { .Stdout } else if title == b"stderr" { .Stderr } else if title == b"bash-n stderr" { .Other } else { .Files }
+}
+
+/// Reads a golden file: `=== N: name`, `status:`, then byte blocks of `|` and `\` lines.
+fn parse_goldens(text: [u8]) -> Vec<Outcome> fails { corpus.Fault } {
+    let out: Vec<Outcome> = []
+    let block = Block.None
+    for line in corpus.text.lines(text) {
+        if line[..].starts_with(b"=== ") {
+            out.push(Outcome {})
+            block = .None
+            continue
+        }
+        if out.is_empty() || line.is_empty() || line[0] == '#' { continue }
+        let last = out.len() - 1
+        if line[..].starts_with(b"status: ") {
+            out[last].status = line[8..].to_vec()
+            continue
+        }
+        let titled = line[..].starts_with(b"--- ")
+        if titled { block = block_of(line[4..]) }
+        match block {
+            .Files => {
+                out[last].files.push_bytes(line)
+                out[last].files.push('\n')
+            },
+            .Stdout => if !titled { put_unescaped(mut out[last].stdout, line)? },
+            .Stderr => if !titled { put_unescaped(mut out[last].stderr, line)? },
+            .None | .Other => {},
+        }
+    }
+    out
+}
+
+/// Loads every case with its golden. A file whose case count differs from its golden's stops the run,
+/// since every later index would pair a case with another's golden.
+fn load(root: str) -> Corpus needs { std.sys.Fs } fails { corpus.Fault } {
+    let all = Corpus {}
+    for source in SOURCES {
+        let dir = "$root/${source.dir}"
+        let names: Vec<str> = []
+        for name in corpus.text.walk(dir)? { if name.ends_with(source.ext) { names.push(name[..name.len() - source.ext.len()].clone()) } }
+        // The order of the ids, which a list of failures keeps, is that of the names without the ending.
+        names.sort()
+        for file in names {
+            let path = "$dir/$file${source.ext}"
+            let text = corpus.text.read(path)?
+            let cases = if source.suite == .Brush { brush_cases(file, text, corpus.text.parent(path))? } else { oils_cases(source.suite, file, text)? }
+            let goldens = parse_goldens(corpus.text.read("$root/goldens/${source.name}/$file.golden")?)?
+            if cases.len() != goldens.len() { fail .Bad("$path: ${cases.len()} cases, ${goldens.len()} goldens") }
+            if source.suite == .Utils {
+                let bsd = parse_goldens(corpus.text.read("$root/goldens/utils-bsd/$file.golden") ?? [])?
+                for i in 0..std.num.min(bsd.len(), cases.len()) { if cases[i].expect == .Bsd { goldens[i] = bsd[i].clone() } }
+            }
+            all.cases.append_move(cases)
+            all.goldens.append_move(goldens)
+        }
+    }
+    all
+}

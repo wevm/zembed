@@ -1,0 +1,61 @@
+// The flags that the runners share.
+namespace corpus.options
+
+pub struct Options {
+    /// The directories before the flags: the lists' own, then what a runner needs besides.
+    paths: Vec<str> = []
+    /// Write the lists and the score instead of comparing with them.
+    update: bool = false
+    /// Run the cases whose id starts with one of these, or every case.
+    only: Vec<str> = [""]
+    jobs: u64 = 2
+    shard: u64 = 0
+    shards: u64 = 1
+    /// Keep each module's lines in this directory.
+    out: str = ""
+    /// Show this case alone.
+    case: str = ""
+    /// This process is a worker for these cases, or for this module.
+    worker: Option<str> = Option.None
+}
+
+pub fn Options.parse(args: [str]) -> Options fails { corpus.Fault } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if !flag.starts_with("--") {
+            o.paths.push(flag)
+            continue
+        }
+        if flag == "--update" {
+            o.update = true
+            continue
+        }
+        if i == args.len() { fail .Usage }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--only" => { o.only = value.split(",") },
+            "--jobs" => { o.jobs = corpus.text.number(value)? },
+            "--out" => { o.out = value },
+            "--case" => { o.case = value },
+            "--worker" => { o.worker = .Some(value) },
+            "--shard" => {
+                let parts = value.split("/")
+                if parts.len() != 2 { fail .Usage }
+                o.shard = corpus.text.number(parts[0])?
+                o.shards = corpus.text.number(parts[1])?
+            },
+            _ => { fail .Usage },
+        }
+    }
+    if o.jobs == 0 || o.shard >= o.shards || o.paths.is_empty() { fail .Usage }
+    o
+}
+
+pub fn Options.wants(o: Options, id: str) -> bool { o.only.view_of().any { p => id.starts_with(p) } }
+
+/// Whether the run covers every case, as an update of a whole list needs.
+pub fn Options.whole(o: Options) -> bool { o.shards == 1 && o.only.len() == 1 && o.only[0].is_empty() }
