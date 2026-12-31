@@ -30,9 +30,9 @@ if [ -z "${ZEMBED_HOST_LOCK:-}" ]; then
 fi
 log() { echo "host: $*" >&2; }
 
-# The Zig engine is no source of these outputs, and shares `src` with the data that is.
+# Neither the Zig engine, which shares `src` with the data, nor a test is a source of these outputs.
 cd "$root"
-git ls-files -co --exclude-standard blood include src | grep -v '^src/.*\.zig$' | sort -u |
+git ls-files -co --exclude-standard blood include src | grep -v -e '^src/.*\.zig$' -e '_tests\.blood$' | sort -u |
   while read -r file; do [ ! -f "$file" ] || echo "$file"; done >"$out/files"
 key=$({ blood --version; zig version; cat "$out/files"; git hash-object --stdin-paths <"$out/files"; } |
   git hash-object --stdin | cut -c1-16)

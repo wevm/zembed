@@ -32,6 +32,9 @@ pub fn build(b: *Build) void {
     if (b.pkg_hash.len != 0) return;
     suite(b, sdk, options);
     examples(b, sdk, options);
+    interface(b, options);
+    fuzz(b, sdk, options);
+    hosts(b, sdk, options);
 }
 
 // The data of the Intl tests lives with the engine that owns it, outside this package.
@@ -80,29 +83,115 @@ fn locales(b: *Build) Build.LazyPath {
     return files.add("locales.zig", source.items);
 }
 
-// The programs of examples/ that use the SDK alone. `cell`, `evaluate` and `image` drive the
-// engine's own modules, which no library exports.
 fn examples(b: *Build, sdk: *Build.Module, options: Options) void {
     const step = b.step("examples", "Build and run each example on the library");
     for ([_][]const u8{
-        "budget", "checkout", "checkpoint", "declarations", "deterministic", "files",  "hands",   "hello",
-        "images", "inputs",   "inspect",    "live",         "locales",       "loop",   "network", "os",
-        "pandas", "persist",  "python",     "replay",       "sdk",           "search", "shell",   "shipping",
-        "store",  "tools",    "upgrade",
+        "budget", "cell",     "checkout", "checkpoint", "declarations", "deterministic", "files",  "hands",
+        "hello",  "images",   "inputs",   "inspect",    "live",         "locales",       "loop",   "network",
+        "os",     "pandas",   "persist",  "python",     "replay",       "sdk",           "search", "shell",
+        "store",  "shipping", "tools",    "upgrade",
     }) |name| {
         // Its scopes hold 8 MiB, less than a realm with Intl takes.
         if (options.image.intl and std.mem.eql(u8, name, "os")) continue;
-        const program = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{
-            .root_source_file = b.path(b.fmt("../../examples/{s}.zig", .{name})),
-            .target = options.target,
-            .optimize = options.optimize,
-            .imports = &.{.{ .name = "sdk", .module = sdk }},
-        }) });
-        const run = b.addRunArtifact(program);
+        const exe = program(b, sdk, options, b.fmt("example-{s}", .{name}), b.fmt("examples/{s}.zig", .{name}));
+        const run = b.addRunArtifact(exe);
         // `locales` reads a locale file of the repository.
         run.setCwd(b.path("../.."));
         step.dependOn(&run.step);
     }
+}
+
+// The C ABI as a host in another language calls it, without this package's module.
+fn interface(b: *Build, options: Options) void {
+    const step = b.step("test-abi", "Drive the C ABI as an SDK in another language does");
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = linked(b, options, "tests/abi.zig", options.optimize) })).step);
+
+    // A shared object under a host program smaller than its realm image's offset, so a realm
+    // mapped from the program's file would fault.
+    const shared = b.addLibrary(.{
+        .name = "zembedshared",
+        .linkage = .dynamic,
+        .use_llvm = true,
+        .use_lld = true,
+        .root_module = linked(b, options, "tests/shared_core.zig", options.optimize),
+    });
+    const host = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/shared.zig"),
+        .target = options.target,
+        .optimize = .small,
+        .strip = true,
+        .link_libc = true,
+    }) });
+    host.root_module.linkLibrary(shared);
+    if (options.target.result.os.tag == .linux) step.dependOn(&b.addRunArtifact(host).step);
+
+    // A library built with the extension of tests/python/capi/ext. The C++ half of its runtime
+    // unwinds through the host's unwinder.
+    const module = linked(b, options, "tests/capi_core.zig", options.optimize);
+    module.link_libcpp = true;
+    module.addAnonymousImport("capi_cases", .{ .root_source_file = b.path("../../tests/python/capi/cases.zig") });
+    b.step("test-capi", "Run the C API cases on a library with their extension")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+}
+
+// A module that links the library alone.
+fn linked(b: *Build, options: Options, path: []const u8, optimize: std.builtin.OptimizeMode) *Build.Module {
+    const module = b.createModule(.{
+        .root_source_file = b.path(path),
+        .target = options.target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    link(b, module, options);
+    return module;
+}
+
+fn fuzz(b: *Build, sdk: *Build.Module, options: Options) void {
+    const step = b.step("fuzz", "Damage stored machines and checkpoints, over the corpus or with --fuzz");
+    for ([_][]const u8{ "checkpoint", "store" }) |name| {
+        const tests = b.addTest(.{ .name = b.fmt("fuzz-{s}", .{name}), .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("tests/{s}_fuzz.zig", .{name})),
+            .target = options.target,
+            .optimize = .safe,
+            .imports = &.{.{ .name = "sdk", .module = sdk }},
+        }) });
+        // Only a library with SQLite stores a machine where a test reaches its rows.
+        if (options.sqlite or std.mem.eql(u8, name, "checkpoint")) step.dependOn(&b.addRunArtifact(tests).step);
+    }
+}
+
+// The programs that other suites and the benchmarks drive.
+fn hosts(b: *Build, sdk: *Build.Module, options: Options) void {
+    const install = b.step("hosts", "Install the programs that tests/ and bench/ drive");
+    for ([_][2][]const u8{
+        .{ "sdk-parity", "tests/parity.zig" },
+        .{ "sdk-store", "tests/store.zig" },
+        .{ "sdk-image", "tests/image.zig" },
+        .{ "library-entropy", "tests/entropy.zig" },
+        .{ "bench-shell-host", "bench/shells/host.zig" },
+        .{ "bench-python-host", "bench/python/host.zig" },
+    }) |host| {
+        const exe = program(b, sdk, options, host[0], host[1]);
+        const artifact = b.addInstallArtifact(exe, .{});
+        install.dependOn(&artifact.step);
+        b.step(host[0], b.fmt("Install {s}", .{host[1]})).dependOn(&artifact.step);
+    }
+    for ([_][2][]const u8{
+        .{ "bench-files", "bench/files.zig" },
+        .{ "bench-replay", "bench/replay.zig" },
+    }) |bench| {
+        const exe = program(b, sdk, options, bench[0], bench[1]);
+        b.step(bench[0], b.fmt("Run {s}", .{bench[1]})).dependOn(&b.addRunArtifact(exe).step);
+    }
+}
+
+fn program(b: *Build, sdk: *Build.Module, options: Options, name: []const u8, path: []const u8) *Build.Step.Compile {
+    return b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
+        .root_source_file = b.path(path),
+        .target = options.target,
+        .optimize = options.optimize,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
 }
 
 /// Reads the image and library from the command line, or from a dependent's `b.dependency`.
@@ -139,9 +228,9 @@ pub fn add(b: *Build, comptime dir: []const u8, options: Options) *Build.Module 
     return sdk;
 }
 
-fn link(b: *Build, sdk: *Build.Module, options: Options) void {
-    if (options.sqlite) sdk.linkSystemLibrary("sqlite3", .{});
-    if (options.library) |library| return sdk.addObjectFile(library);
+fn link(b: *Build, module: *Build.Module, options: Options) void {
+    if (options.sqlite) module.linkSystemLibrary("sqlite3", .{});
+    if (options.library) |library| return module.addObjectFile(library);
     const name = b.fmt("zembedcore-{s}-{t}{s}", .{
         triple(options.target.result),
         options.image.lib,
@@ -149,7 +238,7 @@ fn link(b: *Build, sdk: *Build.Module, options: Options) void {
     });
     const windows = options.target.result.os.tag == .windows;
     if (options.libraries) |libraries|
-        return sdk.addObjectFile(libraries.path(b, b.fmt("{s}{s}", .{ name, if (windows) ".lib" else ".a" })));
+        return module.addObjectFile(libraries.path(b, b.fmt("{s}{s}", .{ name, if (windows) ".lib" else ".a" })));
     for (b.available_deps) |dep| {
         if (std.mem.eql(u8, dep[0], name)) break;
     } else {
@@ -157,11 +246,11 @@ fn link(b: *Build, sdk: *Build.Module, options: Options) void {
         const missing = b.addFail(b.fmt("no release library {s} is pinned: pass -Dlibrary or -Dlibraries, or build a tagged release for a target it ships", .{name}));
         const absent = b.addWriteFiles();
         absent.step.dependOn(&missing.step);
-        return sdk.addObjectFile(absent.add("missing.a", ""));
+        return module.addObjectFile(absent.add("missing.a", ""));
     }
     // Null while the build runner still has to fetch the archive, after which it runs again.
     const core = b.lazyDependency(name, .{}) orelse return;
-    sdk.addObjectFile(core.path(if (windows) "zembedcore.lib" else "libzembedcore.a"));
+    module.addObjectFile(core.path(if (windows) "zembedcore.lib" else "libzembedcore.a"));
 }
 
 // The release's name for a target, which is Rust's, as the crate links the same files.
