@@ -302,12 +302,18 @@ pub fn Heap.link(h: Heap, at: u32) -> u32 { h.u32_at(at + 20) }
 @inline(always)
 pub fn Heap.set_link(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 20, x) }
 
-/// Writes a new cell's header.
+/// Writes a new cell's header behind one bounds check.
 @inline(always)
 priv fn Heap.put_header(mut h: Heap, at: u32, kind: Kind, cls: u32, size: u32) {
-    h.put_u64(at, kind.tag() | (size.to_u64() << 32))
-    h.put_u64(at + 8, cls.to_u64())
-    h.put_u64(at + 16, 0)
+    let from = at.to_u64()
+    store_header(mut h.bytes[from..from + 24], kind.tag() | (size.to_u64() << 32), cls.to_u64())
+}
+
+@inline(always)
+priv fn store_header(mut out: [u8], first: u64, cls: u64) {
+    std.bytes.store_u64_le_slice(mut out, 0, first)
+    std.bytes.store_u64_le_slice(mut out, 8, cls)
+    std.bytes.store_u64_le_slice(mut out, 16, 0)
 }
 
 /// The cell's identity, assigned on first use.
@@ -358,8 +364,7 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, cls: u32, size: u32) -> u32 fails { E
     let end = h.top
     if kind == .Str {
         h.put_u64(end - 8, 0)
-        h.put_u64(at + 24, 0)
-        h.put_u64(at + 32, 0)
+        h.put_str_fields(at, 0)
         return at
     }
     h.zero(at + HEADER_SIZE, end)
@@ -736,10 +741,24 @@ pub fn Heap.new_str(mut h: Heap, cls: u32, bytes: [u8], chars: u32) -> u32 fails
 /// A string cell for `len` bytes that the caller writes before the next allocation.
 pub fn Heap.str_cell(mut h: Heap, cls: u32, len: u64, chars: u32) -> u32 fails { Error } {
     assert len <= 0xFFFF_FFFF - 64
-    let at = h.alloc(.Str, cls, STR_SIZE + len.to_u32())?
-    h.set_str_len(at, len.to_u32())
-    h.set_chars(at, chars)
+    let at = h.bump(.Str, cls, STR_SIZE + len.to_u32())?
+    h.put_u64(h.top - 8, 0)
+    h.put_str_fields(at, len | chars.to_u64() << 32)
     at
+}
+
+/// Writes the fields of a string cell between its header and its text: `counts`, the bytes and the
+/// characters of the text in one word, and no hash yet.
+@inline(always)
+priv fn Heap.put_str_fields(mut h: Heap, at: u32, counts: u64) {
+    let from = at.to_u64() + 24
+    store_pair(mut h.bytes[from..from + 16], counts, 0)
+}
+
+@inline(always)
+priv fn store_pair(mut out: [u8], a: u64, b: u64) {
+    std.bytes.store_u64_le_slice(mut out, 0, a)
+    std.bytes.store_u64_le_slice(mut out, 8, b)
 }
 
 // Bytes and raw cells.
