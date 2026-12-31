@@ -11,6 +11,8 @@ root=$(CDPATH='' cd "$(dirname "$0")/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-sims.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
+# The copy's cache goes with it. The compiler keeps one for each path, and the path is new each time.
+export BLOOD_CACHE_DIR="$work/cache"
 cp -R "$root/blood" "$work/blood"
 # What an image is recorded from: the prelude, the library and the engine that runs them.
 sum=$(find "$root/src/cell/prelude.js" "$root/src/lib" "$root/blood/js" "$root/blood/apps/jsimage" -type f \
