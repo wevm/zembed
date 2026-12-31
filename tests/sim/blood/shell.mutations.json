@@ -1,0 +1,133 @@
+{
+  "about": "Planted bugs in the shell and its processes, each against a property of the simulation in blood/shell/jobs_sim_tests.blood. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "blood/shell/jobs.blood",
+  "code": [
+    {
+      "id": "write_failure_dropped",
+      "breaks": "reported faults: a failed write to a file fails its command with a message",
+      "file": "blood/shell/io.blood",
+      "find": "                if e is .OutOfMemory { fail e }\n                sh.k.outs[id].failed = true\n",
+      "replace": "                if e is .OutOfMemory { fail e }\n",
+      "check": ["test", "shell", "-k", "scripts print the same under any schedule, and report faults"]
+    },
+    {
+      "id": "volume_failure_silent",
+      "breaks": "reported faults: a failed volume call inside a command reports its strerror text",
+      "file": "blood/shell/run.blood",
+      "find": "            if e is .File(_) { sh.report_failure(e) }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "scripts print the same under any schedule, and report faults"]
+    },
+    {
+      "id": "trap_pipestatus_in_arena",
+      "breaks": "no leaks: a trap restores PIPESTATUS from memory that outlives each command",
+      "file": "blood/shell/program.blood",
+      "find": "    sh.programs[at].pipestatus = sh.pipestatus.clone()\n",
+      "replace": "    sh.programs[at].pipestatus = sh.pipestatus[..]\n",
+      "refused": "expected `std.Vec<u8>`, found `[u8]` (shell.Shell.push_trap)"
+    },
+    {
+      "id": "pipe_overflow_unchecked",
+      "breaks": "bounded: a reader that read a whole pipe whose writer stopped at its bound fails the run",
+      "file": "blood/shell/pipeline.blood",
+      "find": "                sh.check_overflow(at, i, tree)?\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "pipe_overflow_unmarked",
+      "breaks": "bounded: a writer stopped at a pipe's bound marks the pipe, so its reader cannot take the cut stream as whole",
+      "file": "blood/shell/io.blood",
+      "find": "        if !drained && (sh.k.outs[id].stop_at ?? std.u64.MAX) > limit { sh.k.outs[id].overflowed = true }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "tool_ends_at_park",
+      "breaks": "bounded: a tool that parked on a full pipe goes on when the pipe drains, so `seq | counter` counts every line",
+      "file": "blood/shell/command.blood",
+      "find": "        let status = sh.run_tool(id, argv)?\n        if sh.park(x) { return }\n",
+      "replace": "        let status = sh.run_tool(id, argv)?\n        sh.parking = .None\n",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "wait_skips_running",
+      "breaks": "expected: a wait for all children returns only once each ended",
+      "find": "                if !q.p.any { return .None }\n                continue\n",
+      "replace": "                continue\n",
+      "check": ["test", "shell", "-k", "scripts print the same under any schedule, and report faults"]
+    },
+    {
+      "id": "wake_latest",
+      "breaks": "expected: the sleep that ends first wakes first",
+      "find": "(first is .None || until < least)",
+      "replace": "(first is .None || until > least)",
+      "check": ["test", "shell", "-k", "scripts print the same under any schedule, and report faults"]
+    },
+    {
+      "id": "wait_ended_status",
+      "breaks": "equal runs: a wait for a job that ended before it started returns the job's status",
+      "file": "blood/shell/control.blood",
+      "find": "    .Some(if status != 0 && !o.any && found is .Some(_) { status } else { found ?? 0 })\n",
+      "replace": "    .Some(if found is .Some(_) { status } else { 0 })\n",
+      "check": ["test", "shell", "-k", "scripts print the same under any schedule, and report faults"]
+    },
+    {
+      "id": "park_past_blocked_reader",
+      "breaks": "bounded: a writer goes on past a full pipe while its reader blocks until the end, so `wc` counts every line",
+      "find": "        if i != me && sh.proc(i).p.state == ProcState.Read(pipe) && !sh.readable(i, pipe) { return true }\n",
+      "replace": "        let _ = i != me && sh.readable(i, pipe)\n",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "pipe_keeps_consumed",
+      "breaks": "bounded: a pipe drops what its reader consumed, so a loop's count prints at any memory",
+      "find": "    if used == 0 || used < PARK_BYTES && used < len { return }\n",
+      "replace": "    if used >= 0 { return }\n",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "read_waits_never_parks",
+      "breaks": "bounded: `cat` parks on an empty pipe its writer still fills, so `seq | cat | counter` counts every line",
+      "find": "    sh.p.state = .Read(pipe)\n    true\n}\n\n/// Whether no process",
+      "replace": "    false\n}\n\n/// Whether no process",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "some_waits_for_end",
+      "breaks": "bounded: a reader of what the pipe holds wakes at its first byte, so `seq | cat | counter` never fills the pipe",
+      "find": " || q.p.some && !rest.is_empty() { return true }",
+      "replace": " { return true }",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "past_waits_for_end",
+      "breaks": "bounded: `tail` wakes once its pipe holds more than the window it left, so `seq | tail -n 1` keeps only its window",
+      "find": "    if q.p.past is .Some(left) && rest.len() > left { return true }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "streamer_waits_for_end",
+      "breaks": "bounded: `wc`, `head` and `grep` read a pipeline pipe as it fills, so a stream past the pipe's bound still counts every line",
+      "find": "    if stage && among(name, STREAMERS) { return false }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "pipelines keep all they carry, or end at their memory"]
+    },
+    {
+      "id": "reap_leaks",
+      "breaks": "no leaks: a reaped child is freed",
+      "find": "    let _ = try sh.k.procs.remove(i)\n    if i < sh.k.at { sh.k.at -= 1 }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "a child that was waited for frees its place"]
+    },
+    {
+      "id": "park_keeps_call_scratch",
+      "breaks": "bounded: each resume of a parked tool starts from its first call's scratch, so `grep` that parks many times stays within a stage's scratch",
+      "file": "blood/shell/cmd/grep.blood",
+      "find": "            sh.parking = .Some(shell.Resume { tool: .Grep, argv: argv.to_vec(), values: v })\n",
+      "replace": "            let kept: Vec<u8> = match resumed { .Some(p) => p.text.clone(), .None => [] }\n            kept.push_bytes(taken)\n            sh.parking = .Some(shell.Resume { tool: .Grep, argv: argv.to_vec(), values: v, text: kept })\n",
+      "check": ["test", "shell", "-k", "a tool that parks many times keeps nothing of its calls"]
+    }
+  ]
+}

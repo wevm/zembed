@@ -3,7 +3,7 @@
 namespace shell
 
 /// Runs a script in `memory` bytes. `each` sees the process after every slice of `steps`.
-priv fn run_in(script: [u8], memory: u64, steps: Option<u64>, each: fn(Process)) -> Outcome needs { Host } {
+priv fn run_in(script: [u8], memory: u64, steps: Option<u64>, each: (Process) -> ()) -> Outcome needs { Host } {
     let v = files.Volume.new()
     let access = files.Access { read: b"/work", write: b"/work" }
     let made = try v.apply(access, files.Request { op: .Mkdir, path: b"/work/case", whole: true })
@@ -99,6 +99,31 @@ test "every owner reports what it adds" {
         for keeps in KEEPS {
             let r = run_in("declare -A m; printf -v w %05000d 0; for k in {1..12}; do\n$keeps\ndone", 64 << 20, .Some(1), { p => counted(p) })
             assert !r.limited
+        }
+    }
+}
+
+/// Checks that no parked tool holds more than its arguments, and counts the slices that saw one.
+priv fn parked_small(p: Process, mut seen: u64) {
+    for i in 0..p.sh.k.procs.len() {
+        for x in p.sh.proc(i).execs {
+            let .Some(r) = x.parked else { continue }
+            assert texts_size(r.argv) + r.text.len() < 256
+            seen += 1
+        }
+    }
+}
+
+// The writer fills its pipe over and over, so each reader parks many times. A call that left what it
+// read to the next one would hold the whole stream.
+test "a tool that parks many times keeps nothing of its calls" {
+    provide { files.Host.None, Commands.None } {
+        for reader in ["grep -c .", "grep -c 7", "wc -l", "cat | wc -l", "head -n 99999999 | wc -l", "tail -n +1 | wc -l"] {
+            let seen: u64 = 0
+            let r = run_in(std.bytes.of_str("for i in {1..40}; do seq 5000; done | $reader"), 64 << 20, .Some(1), { p => parked_small(p, mut seen) })
+            assert !r.limited
+            assert r.status == 0
+            assert seen > 8
         }
     }
 }
