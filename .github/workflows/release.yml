@@ -415,11 +415,6 @@ jobs:
           blood: 'false'
           zig: package
 
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
       - name: Download plan
         uses: actions/download-artifact@v4
         with:
@@ -440,26 +435,25 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/plan/files.tar"
           mkdir -p package/archives
-          for file in "$RUNNER_TEMP"/cores/zembedcore-*; do
-            name=${file##*/zembedcore-}
+          pack() {
+            name=${1##*/zembedcore-}
             library=libzembedcore.a
             [ "${name##*.}" = a ] || library=zembedcore.lib
-            mkdir one
-            mv "$file" "one/$library"
-            tar --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=644 -cf - -C one "$library" |
+            mkdir "$1.one"
+            mv "$1" "$1.one/$library"
+            tar --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=644 -cf - -C "$1.one" "$library" |
               gzip -n > "package/archives/zembedcore-$TAG-${name%.*}.tar.gz"
-            rm -r one
-          done
+            rm -r "$1.one"
+          }
+          export -f pack
+          # shellcheck disable=SC2016
+          find "$RUNNER_TEMP/cores" -name 'zembedcore-*' -print0 |
+            xargs -0 -n 1 -P "$(nproc)" bash -eo pipefail -c 'pack "$0"'
           test "$(find package/archives -type f | wc -l)" = 36
           "$ZIG" run tools/zigpins.zig -- "$ZIG" build.zig.zon "$TAG" package/archives
           # A resumed release already tagged its pins, which must match these archives.
           if git tag --points-at HEAD | grep -Fxq "$TAG"; then git diff --exit-code build.zig.zon; fi
           cp build.zig.zon package/
-
-      - name: Run package
-        env:
-          TAG: ${{ needs.plan.outputs.publish }}
-        run: node tests/sdk/zig-package.ts "$TAG" package/archives
 
       - name: Upload package
         uses: actions/upload-artifact@v4
@@ -467,6 +461,52 @@ jobs:
           name: zig-package
           path: package
           retention-days: 1
+
+  # A consumer builds from the packed release with a cache of its own, which takes two minutes.
+  zig-consumer:
+    name: Package · Zig consumer
+    needs: [plan, zig]
+    if: ${{ !cancelled() && needs.zig.result == 'success' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'false'
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: zig-package
+          path: package
+
+      - name: Run package
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          tar -xf "$RUNNER_TEMP/plan/files.tar"
+          cp package/build.zig.zon build.zig.zon
+          node tests/sdk/zig-package.ts "$TAG" package/archives
 
   # The crate with the release's checksums. `cargo package` builds it outside the checkout on
   # the libraries above, so a package that needs the repository fails here.
@@ -731,13 +771,13 @@ jobs:
   # not these.
   publish:
     name: Publish SDKs
-    needs: [commit, plan, cells, cores, npm, swift, zig]
+    needs: [commit, plan, cells, cores, npm, swift, zig, zig-consumer]
     # Verify passed on this commit.
     if: >-
       !cancelled() && !inputs.dry-run && needs.commit.outputs.passed == 'true' &&
       needs.cells.result == 'success' && needs.cores.result == 'success' &&
       needs.npm.result == 'success' && needs.swift.result == 'success' &&
-      needs.zig.result == 'success'
+      needs.zig.result == 'success' && needs.zig-consumer.result == 'success'
     permissions:
       contents: write
       id-token: write
