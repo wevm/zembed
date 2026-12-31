@@ -1,0 +1,22 @@
+// The order and the table of `repo run`.
+namespace repo
+
+test "run: a group runs the groups it names first, each once" {
+    let steps = steps_of(["test:rust", "test:rust:e2e"]) catch { _ => { assert false; return } }
+    let names: Vec<str> = []
+    for step in steps { names.push(step.name.clone()) }
+    assert names == ["rust:toolchain", "test:rust:e2e", "test:rust:wasm"]
+    let parts = parts_of("@a; @b; cd c; d")
+    assert parts.groups == ["a", "b"]
+    assert parts.script == "cd c; d"
+}
+
+test "run: every group is unique and names known groups" {
+    let names: Vec<str> = []
+    for group in GROUPS {
+        assert !has(names, group.name)
+        names.push(group.name.clone())
+        let steps = steps_of([group.name.clone()]) catch { _ => { assert false; return } }
+        assert !steps.is_empty()
+    }
+}

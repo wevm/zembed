@@ -23,6 +23,8 @@ const USAGE: str = """
       tidy                            check layering, banned calls, prose, Intl tables and mutations
       trace [DIR [--model]]           match the laws of one packet, or of each, with their checks
       tlc JAVA JAR [CONFIG...]        model-check the packets, or only these configs of check.tsv
+      mutate TABLE [OPTIONS]          plant each bug of a table in a copy of the tree
+      run GROUP... [-- ARGS]          run groups of checks, or list them without a name
     """
 
 fn message_of(fault: Fault) -> str {
@@ -43,6 +45,8 @@ fn dispatch(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fa
         "tidy" => tidy(rest)?,
         "trace" => trace(rest)?,
         "tlc" => tlc(rest)?,
+        "mutate" => mutate(rest)?,
+        "run" => run(rest)?,
         _ => fail .Usage { text: USAGE },
     }
 }

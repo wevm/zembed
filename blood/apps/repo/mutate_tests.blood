@@ -1,0 +1,53 @@
+// What `repo mutate` counts as a catch, on outcomes and on a folder with a shell check.
+namespace repo
+
+test "mutate: only a failed check is a catch" {
+    assert outcome_from(0, "") == .Pass
+    assert outcome_from(1, "assertion failed") == .Caught
+    assert outcome_from(2, "") == .Unbuilt
+    assert outcome_from(3, "") == .Unbuilt
+    assert outcome_from(124, "") == .Hung
+    assert outcome_from(137, "") == .Killed
+    assert outcome_from(1, "+- compile exe a\na.zig:1:2: error: no\n") == .Unbuilt
+    assert outcome_from(1, "a.lean:1:2: error: no\n") == .Caught
+    assert package_dir("blood/files/a.blood") == "files"
+    assert package_dir("blood/apps/repo/a.blood") == "apps/repo"
+    assert package_dir("blood/pages/pages.c") == ""
+}
+
+/// Runs a table on a folder whose check passes when the file holds `good`. Another word names the
+/// exit code of the check.
+fn planted(good: str, code: Vec<Mutation>) -> Result<u64, Fault> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.test.Asserts } {
+    let dir = std.test.TempDir.with_prefix("repo-mutate") catch { _ => { assert false; return .Err(.Found) } }
+    defer dir.close_quiet()
+    let root = dir.path().clone()
+    let plan = Plan { table: Mutations { file: "a.txt", code: code.clone() }, only: "", index: 0, count: 1, prefix: ["sh", "check.sh"] }
+    let wrote = try write("$root/a.txt", std.bytes.of_str(good))
+    let check = "test \"$$ZEMBED_MUTANT\" = \"$$PWD/a.txt\" || exit 9\nread -r word < a.txt\n[ \"$$word\" = good ] || exit \"$$word\"\n"
+    let script = try write("$root/check.sh", std.bytes.of_str(check))
+    assert wrote is .Ok(_)
+    assert script is .Ok(_)
+    let missed = try plant_all(plan, root)
+    // Every bug leaves the file as it was.
+    assert (try read_text("$root/a.txt")) == .Ok(good.clone())
+    missed
+}
+
+fn swap(id: str, to: str) -> Mutation { Mutation { id: id.clone(), breaks: "L1", find: "good", replace: to.clone() } }
+
+test "mutate: a table counts each bug that its check does not catch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        assert planted("good\n", [swap("caught", "1")]) == .Ok(0)
+        assert planted("good\n", [swap("survives", "good ")]) == .Ok(1)
+        assert planted("good\n", [swap("unbuilt", "3")]) == .Ok(1)
+        assert planted("good\n", [swap("killed", "137")]) == .Ok(1)
+        assert planted("good\n", [Mutation { id: "gone", breaks: "L1", find: "better", replace: "1" }]) == .Ok(1)
+        assert planted("good\ngood\n", [swap("twice", "1")]) == .Ok(1)
+    }
+}
+
+test "mutate: a check that fails unpatched proves nothing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        assert planted("1 good\n", [swap("caught", "2")]) == .Err(.Found)
+    }
+}

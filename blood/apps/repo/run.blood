@@ -1,0 +1,97 @@
+// `repo run GROUP...` runs groups of checks (groups.blood) in order and stops at the first failure.
+// CI, an orb and a laptop run the same commands. Without a name it lists the groups, and `--show`
+// prints the commands of the named ones instead of running them.
+namespace repo
+
+const RUN_USAGE: str = "usage: repo run [--show] GROUP... [-- ARGS]"
+
+fn run(args: [str]) needs { std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let show = false
+    let names: Vec<str> = []
+    let rest: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i] == "--" { rest = args[i + 1..].to_vec(); break }
+        if args[i] == "--show" { show = true } else { names.push(args[i].clone()) }
+    }
+    if names.is_empty() {
+        if show || !rest.is_empty() { fail .Usage { text: RUN_USAGE } }
+        for group in GROUPS {
+            let line = group.name.clone()
+            while line.len() < 26 { line.push(" ") }
+            std.sys.Stdio.write_out("$line${group.about}\n") catch { _ => { fail .File { path: "stdout" } } }
+        }
+        return
+    }
+    let steps = steps_of(names)?
+    if !rest.is_empty() && !steps.any({ step => step.script.contains("\"$$@\"") }) {
+        fail .Usage { text: "repo: no group of ${std.text.join(names, ", ")} takes arguments" }
+    }
+    let program = std.sys.Process.self_path() catch { _ => { fail .Program { name: "repo" } } }
+    for step in steps {
+        std.sys.Stdio.eprintln("run ${step.name}: ${step.script}")
+        if show { continue }
+        let command = std.sys.command("bash")
+        command.args = ["-euo", "pipefail", "-c", "repo() { '$program' \"$$@\"; }\n${step.script}", "repo"]
+        for arg in rest { command.args.push(arg.clone()) }
+        command.stdout = .Inherit
+        command.stderr = .Inherit
+        let output = std.sys.Process.run_status(command) catch { _ => { fail .Program { name: "bash" } } }
+        let code = code_of_exit(output.status)
+        if code != 0 {
+            std.sys.Stdio.eprintln("run ${step.name}: exit $code")
+            fail .Found
+        }
+    }
+}
+
+/// One script to run, without the groups it names.
+@derive(Eq, Show)
+struct Step { name: str, script: str }
+
+/// The scripts of the named groups in order. A group that several name runs once.
+fn steps_of(names: [str]) -> Vec<Step> fails { Fault } {
+    let out: Vec<Step> = []
+    let done: Vec<str> = []
+    // Each entry is a group to open, or one to close once the groups it names have run.
+    let stack: Vec<(str, bool)> = []
+    for i in 0..names.len() { stack.push((names[names.len() - 1 - i].clone(), false)) }
+    while !stack.is_empty() {
+        let (name, opened) = stack.pop() ?? break
+        if has(done, name) { continue }
+        let group = group_named(name)?
+        let parts = parts_of(group.script)
+        if !opened {
+            // A group still open below this entry names itself.
+            if stack.any({ entry => entry.0 == name && entry.1 }) {
+                fail .Malformed { path: "blood/apps/repo/groups.blood", why: "$name names itself" }
+            }
+            stack.push((name.clone(), true))
+            for i in 0..parts.groups.len() { stack.push((parts.groups[parts.groups.len() - 1 - i].clone(), false)) }
+            continue
+        }
+        done.push(name.clone())
+        if !parts.script.is_empty() { out.push(Step { name, script: parts.script }) }
+    }
+    out
+}
+
+fn group_named(name: str) -> Group fails { Fault } {
+    for group in GROUPS {
+        if group.name == name { return Group { name: group.name.clone(), about: group.about.clone(), script: group.script.clone() } }
+    }
+    fail .Usage { text: "repo: no group $name: `repo run` lists them" }
+}
+
+struct Parts { groups: Vec<str>, script: str }
+
+/// The groups that a script starts with, and its own commands.
+fn parts_of(script: str) -> Parts {
+    let groups: Vec<str> = []
+    let rest = script.clone()
+    while rest.starts_with("@") {
+        let end = find_from(rest, ";", 0) ?? rest.len()
+        groups.push(rest[1..end].clone())
+        rest = if end == rest.len() { "" } else { rest[end + 1..].trim().clone() }
+    }
+    Parts { groups, script: rest }
+}
