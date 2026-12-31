@@ -2,6 +2,7 @@
 Package {
     name: "js_sim"
     entry: "js_sim.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Process, .Random, .Stdio]
+    deps: [Dep { name: "js" }, Dep { name: "cell" }, Dep { name: "realm", allow_ffi: true }]
     ffi: Ffi {}
 }

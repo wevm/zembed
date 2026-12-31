@@ -1,6 +1,55 @@
-/// The program `js_sim`, which draws JavaScript programs and runs them under drawn schedules.
+// Runs drawn JavaScript cells. The modes replace tools/jsgen.zig, tests/sim/zembed.zig,
+// tests/thaw_fuzz.zig, tests/typescript.zig and tests/labs/fuel_lab.zig.
+//
+// js_sim sim [FIRST] [COUNT] [--trace]   the simulation of `sim.blood`, from the repository's root
+// js_sim thaw [FIRST] [COUNT]            the forged checkpoints of `thaw.blood`
+// js_sim types [FIRST] [COUNT]           the type erasure of `types.blood`
+// js_sim pairs                           typed modules and what tsc prints for them, on standard input
+// js_sim fuel LEAN FUEL_LEAN             the fuel of the run protocol against its Lean model
+// js_sim gen [FIRST] [COUNT]             the generated cells, each after a line `//@ SEED`
 namespace js_sim
 
-pub fn main() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("js_sim: no command yet")
+/// Argument `i` as a number, or `other` when it is absent.
+fn number_at(args: Vec<str>, i: u64, other: u64) -> u64 {
+    if i >= args.len() { return other }
+    let x: Option<u64> = try std.text.parse_u64(args[i])
+    x ?? other
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    let mode = if args.is_empty() { "" } else { args[0] }
+    let first = number_at(args, 1, 0)
+    let code: u8 = 2
+    if mode == "gen" {
+        for seed in first..first + number_at(args, 2, 1) { try std.sys.Stdio.write_out("//@ $seed\n${generated(seed)}\n") }
+        return 0
+    }
+    if mode == "thaw" {
+        match try thaws(first, number_at(args, 2, 1000)) {
+            .Ok(ended) => { code = ended },
+            .Err(e) => std.sys.Stdio.eprintln("js_sim: $e"),
+        }
+        return code
+    }
+    if mode == "fuel" && args.len() == 3 {
+        match try fuel_lab(args[1], args[2]) {
+            .Ok(ended) => { code = ended },
+            .Err(e) => std.sys.Stdio.eprintln("js_sim: $e"),
+        }
+        return code
+    }
+    provide { realm.Linked } {
+        realm.Linked.image { stored =>
+            let image = cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE }
+            match mode {
+                "sim" => { code = simulate(image, first, number_at(args, 2, 100), args.contains("--trace")) },
+                "thaw-range" => { code = forge(image, first, number_at(args, 2, 1000)) },
+                "types" => { code = erase(image, first, number_at(args, 2, 1000)) },
+                "pairs" => { code = pairs(image) },
+                _ => std.sys.Stdio.eprintln("usage: js_sim sim|thaw|types|gen [FIRST] [COUNT] [--trace] | pairs | fuel LEAN FUEL_LEAN"),
+            }
+        }
+    }
+    code
 }
