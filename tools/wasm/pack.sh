@@ -21,11 +21,12 @@ fi
 
 # The flags include the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
 # object lies in the lowest 1,024 bytes. Flat code lays out its blocks again, which saves 5,700 bytes
-# of the cell. Binaryen cannot flatten the exception handlers of the C extensions.
+# of the cell. Binaryen cannot flatten the exception handlers of the C extensions. A function with one
+# caller stays apart above 2,000 bytes, since an engine compiles a function whole when it first runs.
 if [ -z "${ZEMBED_PY_EXT:-}" ]; then set -- --flatten --rereloop; else set -- --enable-exception-handling; fi
 "${WASM_OPT:-wasm-opt}" "$@" -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
   --enable-call-indirect-overlong --enable-extended-const --enable-multivalue --enable-mutable-globals \
-  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
+  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions --one-caller-inline-max-function-size=2000 \
   --low-memory-unused "$raw" -o "$work/small.wasm"
 
 # wasm_pack compresses the data segments and makes `zcc_unpack` the start function.
