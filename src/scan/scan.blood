@@ -65,6 +65,58 @@ priv fn find_dense(text: [u8], needle: [u8]) -> u64 {
     text.len()
 }
 
+/// `find` without regard to the case of ASCII letters. The time is linear in the text times the
+/// needle in the worst case.
+@inline(never)
+pub fn find_folded(text: [u8], from: u64, to: u64, needle: [u8]) -> u64
+    requires from <= to && to <= text.len()
+    ensures { at => at >= from && at <= to }
+{
+    let m = needle.len()
+    if m == 0 { return from }
+    if to - from < m { return to }
+    let starts = to - from - m + 1
+    let (i, j) = if m <= 3 { (0u64, m - 1) } else { std.bytes.find_pair_offsets(needle) }
+    let a = text[from + i..from + i + starts]
+    let b = text[from + j..from + j + starts]
+    let (x, y) = (needle[i], needle[j])
+    // A letter compares without the bit of its case.
+    let (p, q) = (case_mask(x), case_mask(y))
+    if starts < LANES {
+        for at in 0..starts {
+            if ((a[at] ^ x) & p) | ((b[at] ^ y) & q) == 0 && folds_to(text[from + at..from + at + m], needle) { return from + at }
+        }
+        return to
+    }
+    let (xs, ys) = (std.simd.u8x32.splat(x), std.simd.u8x32.splat(y))
+    let (ps, qs) = (std.simd.u8x32.splat(p), std.simd.u8x32.splat(q))
+    let at: u64 = 0
+    while at < starts {
+        // The last vector overlaps the one before it.
+        let base = std.num.min(at, starts - LANES)
+        let off = ((std.simd.u8x32.load(a, base) ^ xs) & ps) | ((std.simd.u8x32.load(b, base) ^ ys) & qs)
+        if std.simd.boolx32.any(off == std.simd.u8x32.splat(0)) {
+            let mask = std.simd.boolx32.bitmask(off == std.simd.u8x32.splat(0))
+            while mask != 0 {
+                let hit = from + base + mask.trailing_zeros().to_u64()
+                if folds_to(text[hit..hit + m], needle) { return hit }
+                mask &= mask - 1
+            }
+        }
+        at = base + LANES
+    }
+    to
+}
+
+@inline(always)
+priv fn case_mask(c: u8) -> u8 { if (c | 0x20) >= 'a' && (c | 0x20) <= 'z' { 0xDF } else { 0xFF } }
+
+/// Whether two texts of one length are equal without the case of ASCII letters.
+priv fn folds_to(a: [u8], b: [u8]) -> bool {
+    for k in 0..b.len() { if (a[k] ^ b[k]) & case_mask(b[k]) != 0 { return false } }
+    true
+}
+
 /// Zero in each lane whose offset has both bytes.
 @inline(always)
 priv fn differ(a: [u8], b: [u8], at: u64, x: simd<u8, 32>, y: simd<u8, 32>) -> simd<u8, 32> {

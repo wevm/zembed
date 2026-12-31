@@ -219,28 +219,12 @@ pub fn split(s: [u8], sep: u8) -> Vec<Vec<u8>> {
     out
 }
 
-/// Whether `s` holds `needle` at `at`, with ASCII letters of either case.
-priv fn folds_at(s: [u8], at: u64, needle: [u8]) -> bool {
-    for k in 0..needle.len() { if to_lower(s[at + k]) != to_lower(needle[k]) { return false } }
-    true
-}
-
 /// `find_text` without regard to the case of ASCII letters.
 pub fn find_folded(s: [u8], from: u64, needle: [u8]) -> Option<u64> {
     if from + needle.len() > s.len() { return .None }
     if needle.is_empty() { return .Some(from) }
-    let end = s.len() - needle.len() + 1
-    let low = to_lower(needle[0])
-    let up = to_upper(needle[0])
-    // The next place of each case of the first letter.
-    let a = find_or_end(s, from, low)
-    let b = if up == low { s.len() } else { find_or_end(s, from, up) }
-    while std.num.min(a, b) < end {
-        let at = std.num.min(a, b)
-        if folds_at(s, at, needle) { return .Some(at) }
-        if a == at { a = find_or_end(s, at + 1, low) } else { b = find_or_end(s, at + 1, up) }
-    }
-    .None
+    let at = scan.find_folded(s, from, s.len(), needle)
+    if at == s.len() { .None } else { .Some(at) }
 }
 
 /// The offset of the line that holds `at`: after the last `c` before it, and at least `floor`.
