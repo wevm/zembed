@@ -525,13 +525,32 @@ priv fn private_in(mut c: Compiler, min: u32) -> Target fails { Error } {
     .Value
 }
 
-priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
+/// The operand of a binary operator of precedence above `min`, before the operator.
+priv fn prefixed_operand(mut c: Compiler, min: u32) -> Target fails { Error } {
     let prefixed = is_unary_prefix(c)
-    let t: Target = .Value
-    if c.tok.kind == .PrivateName { t = private_in(mut c, min)? } else { t = unary(mut c)? }
+    let t = if c.tok.kind == .PrivateName { private_in(mut c, min)? } else { unary(mut c)? }
     if prefixed && c.is("**") {
         fail c.err(c.tok.start, "unparenthesized unary expression can't appear on the left-hand side of '**'")
     }
+    t
+}
+
+/// The right side of `**` and its operator. `**` associates to the right, so a chain's operators
+/// follow all its operands, and a loop holds a chain of any length on a small stack.
+priv fn power(mut c: Compiler) fails { Error } {
+    let operators: u32 = 1
+    loop {
+        let t = prefixed_operand(mut c, PREC_EXPONENT - 1)?
+        c.materialize(t)?
+        if c.for_separator == c.tok.start || !c.is("**") { break }
+        c.advance()?
+        operators += 1
+    }
+    for _ in 0..operators { c.emit(.Pow) }
+}
+
+priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
+    let t = prefixed_operand(mut c, min)?
     // ECMA-262 13.13: `??` takes no unparenthesized `&&` or `||` on either side.
     let coalesced = false
     let logical = false
@@ -543,8 +562,7 @@ priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
         let i = binop_at(c)
         if i == BINOPS.len() { break }
         let b: view BinOp = BINOPS[i]
-        let right_assoc = b.prec == PREC_EXPONENT
-        if b.prec < min || (b.prec == min && !right_assoc) { break }
+        if b.prec <= min { break }
         if b.prec == PREC_COALESCE { coalesced = true }
         if b.prec == PREC_OR || b.prec == PREC_AND { logical = true }
         if coalesced && logical { fail c.err(c.tok.start, "cannot mix ?? with && or ||") }
@@ -558,9 +576,11 @@ priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
             let right = binary(mut c, if b.prec == PREC_COALESCE { PREC_AND } else { b.prec })?
             c.materialize(right)?
             c.patch(skip)
+        } else if b.op == .Pow {
+            power(mut c)?
         } else {
-            if !right_assoc { c.mark(c.tok.loc) }
-            let right = binary(mut c, if right_assoc { b.prec - 1 } else { b.prec })?
+            c.mark(c.tok.loc)
+            let right = binary(mut c, b.prec)?
             c.materialize(right)?
             c.emit(b.op)
         }

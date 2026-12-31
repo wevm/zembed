@@ -170,24 +170,21 @@ fn Runtime.open_run(rt: Runtime, job: Job, image: cell.Image, source: [u8], opti
     let bridge = Shared.new_mutex(Bridge { policy: job.policy })
     let memory = job.grants.memory_bytes.to_u64()
     let fuel = job.grants.fuel
-    let opened: Result<cell.Cell, cell.TreeError> = provide { Plain } {
+    let opened: Result<Vec<cell.Cell>, cell.TreeError> = provide { Plain } {
         if job.owns_meter {
             let held = rt.core.with_mutex { mut c => std.mem.replace(mut c.heap, cell.Memory {}) }
-            match move try cell.Cell.open_isolated(memory, fuel, image, 0, move held) {
-                .Ok(raw) => .Ok(move raw),
-                .Err(_) => .Err(cell.TreeError.OutOfMemory),
-            }
+            try isolated(memory, fuel, image, move held)
         } else {
             rt.core.with_mutex { mut c =>
                 let tree = c.retain_tree(job, image)
-                let made = try cell.Cell.open_child(mut c.trees, tree, memory, fuel, image)
+                let made = try child_of(mut c.trees, tree, memory, fuel, image)
                 c.trees.release(tree)
                 made
             }
         }
     }
     bridge.release_mutex()
-    let raw: cell.Cell = match move opened {
+    let raw = match move opened {
         .Ok(raw) => move raw,
         .Err(e) => { return .Stopped(.Limited(if e == .NoFuel { .Fuel } else { .MemoryBytes })) },
     }
@@ -205,6 +202,18 @@ fn Runtime.open_run(rt: Runtime, job: Job, image: cell.Image, source: [u8], opti
             }
         },
     }
+}
+
+/// `cell.Cell.open_isolated` in a frame that ends before the run starts, since it holds the engine.
+@inline(never)
+fn isolated(memory: u64, fuel: u64, image: cell.Image, move held: cell.Memory) -> Vec<cell.Cell> needs { cell.Host } fails { cell.TreeError } {
+    [cell.Cell.open_isolated(memory, fuel, image, 0, move held) catch { _ => { fail .OutOfMemory } }]
+}
+
+/// `cell.Cell.open_child`, as `isolated`.
+@inline(never)
+fn child_of(mut trees: cell.budget.Trees, parent: cell.budget.Id, memory: u64, fuel: u64, image: cell.Image) -> Vec<cell.Cell> needs { cell.Host } fails { cell.TreeError } {
+    [cell.Cell.open_child(mut trees, parent, memory, fuel, image)?]
 }
 
 fn Cell.set_name(mut c: Cell, id: Vec<u8>) {

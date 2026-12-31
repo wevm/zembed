@@ -58,6 +58,15 @@ pub fn Vm.new(move o: Options) -> Vm {
         cwd: o.cwd,
         argv: o.argv,
         env: o.env,
+        attr_cache: Vec.filled(ATTR_CACHE_LEN.to_u64(), AttrEntry {}),
+        global_cache: Vec.filled(GLOBAL_CACHE_LEN.to_u64(), GlobalEntry {}),
+        attr_sites: Vec.filled(ATTR_SITE_LEN.to_u64(), AttrSite {}),
+        method_sites: Vec.filled(METHOD_SITE_LEN.to_u64(), MethodSite {}),
+        code_sites: Vec.filled(CODE_SITE_LEN.to_u64(), CodeSite {}),
+        static_keys: Vec.filled(STATIC_KEY_LEN.to_u64(), StaticKey {}),
+        new_sites: Vec.filled(NEW_SITE_LEN.to_u64(), NewSite {}),
+        class_sites: Vec.filled(CLASS_SITE_LEN.to_u64(), ClassSite {}),
+        final_queue: Vec.filled(FINAL_QUEUE_LEN.to_u64(), 0),
     }
 }
 

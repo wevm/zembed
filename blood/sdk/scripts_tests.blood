@@ -18,7 +18,7 @@ priv fn script_trace(image: cell.Image, source: str, language: Interpreter, resu
     let rt = move loop_runtime(SCRIPT_TOOLS)?
     let options = Spawn { id: .Some(b"s".to_vec()) }
     let made = if language == .Js {
-        try rt.spawn(rt.root(), image, source, options, .None)
+        try rt.spawn(rt.root(), image, source, options, [])
     } else {
         try rt.spawn_script(rt.root(), language, ScriptRequest { source: std.bytes.of_str(source) }, options, image)
     }
@@ -289,7 +289,7 @@ const DEEP_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"
 /// Whether a shell that the host spawns on the view of the last cell's action runs.
 priv fn deep_script(image: cell.Image, levels: u64) -> bool needs { Host, files.Host } fails { Error } {
     let rt = move loop_runtime(DEEP_TOOLS)?
-    let made = try rt.spawn(rt.root(), image, CHAIN.replace("LEVELS", "${levels - 1}"), Spawn { id: .Some(b"c".to_vec()) }, .None)
+    let made = try rt.spawn(rt.root(), image, CHAIN.replace("LEVELS", "${levels - 1}"), Spawn { id: .Some(b"c".to_vec()) }, [])
     let ran: Result<bool, Error> = match move made {
         .Ok(cell) => {
             let m = manual_machine(cell)

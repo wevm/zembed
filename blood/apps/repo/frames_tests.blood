@@ -1,0 +1,35 @@
+// What `repo frames` reads from the prologues that Clang writes for each processor.
+namespace repo
+
+test "frames: x86-64 frames count their probes, pushes and the rest" {
+    let all = frames_of("""
+        0000000000000000 <small>:
+               0:\tpushq\t%rbp
+               1:\tsubq\t$$0x18, %rsp
+        0000000000000010 <large>:
+              10:\tpushq\t%rbp
+              11:\tmovq\t%rsp, %r11
+              14:\tsubq\t$$0x5000, %r11           # imm = 0x5000
+              1b:\tsubq\t$$0x1000, %rsp
+              22:\tmovq\t$$0x0, (%rsp)
+              2a:\tcmpq\t%r11, %rsp
+              2d:\tjne\t0x1b <large+0xb>
+              2f:\tsubq\t$$0xd8, %rsp             # imm = 0xD8
+        """)
+    assert all == [Sized { bytes: 0x5000 + 0xd8 + 8, name: "large" }, Sized { bytes: 0x20, name: "small" }]
+}
+
+test "frames: arm64 frames count shifted steps and the registers they save" {
+    let all = frames_of("""
+        000000000000b4c0 <create>:
+            b4c0:\tstp\tx28, x27, [sp, #-0x60]!
+            b4c4:\tstp\tx26, x25, [sp, #0x10]
+            b4dc:\tsub\tx9, sp, #0x58, lsl #12  ; =0x58000
+            b4e0:\tsub\tsp, sp, #0x4, lsl #12   ; =0x4000
+            b4e4:\tstr\txzr, [sp]
+            b4e8:\tcmp\tsp, x9
+            b4f0:\tsub\tsp, sp, #0x3, lsl #12   ; =0x3000
+            b4f4:\tsub\tsp, sp, #0xe90
+        """)
+    assert all == [Sized { bytes: 0x58000 + 0x3000 + 0xe90 + 0x60, name: "create" }]
+}

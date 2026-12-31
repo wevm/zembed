@@ -134,13 +134,13 @@ fn Runtime.thaw_cell(rt: Runtime, policy: u64, base: Limits, image: cell.Image, 
     // An unset check count leaves the snapshot's budget under the runtime's ceiling.
     let limits = base.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
     let thawed = provide { Plain } {
-        if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
+        try thawed_cell(limits, image, bytes, session)
     }
     let raw = match move thawed {
         .Ok(raw) => move raw,
         .Err(e) => { fail thaw_error(e) },
     }
-    raw.clamp(limits.slice)
+    raw[0].clamp(limits.slice)
     let c = rt.wrap(policy, move raw, Bridge { policy, manual: !session })
     // A session's turn reports only its own writes, so only a cell recovers its stores.
     c.restored = !session
@@ -151,6 +151,12 @@ fn Runtime.thaw_cell(rt: Runtime, policy: u64, base: Limits, image: cell.Image, 
             fail e
         },
     }
+}
+
+/// The engine of a snapshot, in a frame that ends before the cell goes on.
+@inline(never)
+fn thawed_cell(limits: cell.Limits, image: cell.Image, bytes: [u8], session: bool) -> Vec<cell.Cell> needs { cell.Host } fails { cell.ThawError } {
+    [if session { cell.Cell.thaw_session(limits, image, bytes)? } else { cell.Cell.thaw(limits, image, bytes)? }]
 }
 
 fn thaw_error(e: cell.ThawError) -> Error {

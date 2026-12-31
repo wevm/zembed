@@ -78,7 +78,7 @@ priv fn finish_cell(image: cell.Image, mut m: Machine, mut trace: Vec<u8>, resum
 priv fn looped(image: cell.Image, resume: bool, setup: str, mut trace: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let options = parse_spawn("{\"id\":\"m\"}")?
     let rt = move loop_runtime(setup)?
-    let made = try rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)
+    let made = try rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, [])
     rt.release()
     let m = manual_machine(move made?)
     let done = try finish_cell(image, mut m, mut trace, resume, setup)
@@ -132,7 +132,7 @@ priv fn refusal_of(image: cell.Image, rt: Runtime, bytes: Vec<u8>) -> Vec<u8> ne
 /// The checkpoint of a cell at its first wait.
 priv fn first_wait(image: cell.Image, rt: Runtime) -> Vec<u8> needs { Host, files.Host } fails { Error } {
     let options = parse_spawn("{\"id\":\"m\"}")?
-    let m = manual_machine(move rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)?)
+    let m = manual_machine(move rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, [])?)
     let done = try settle_all(image, mut m)
     let out: Vec<u8> = []
     let saved = try m.checkpoint(image, mut out)

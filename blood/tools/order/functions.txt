@@ -341,6 +341,7 @@ blood$js_js.compiler.Compiler.arrow_ahead
 blood$js_js.compiler.Compiler.reserved_here
 blood$js_js.compiler.conditional *
 blood$js_js.compiler.binary *
+blood$js_js.compiler.prefixed_operand *
 blood$js_js.compiler.unary
 blood$js_js.compiler.Compiler.enter
 blood$js_js.compiler.Compiler.call_member *
@@ -650,6 +651,7 @@ blood$js_js.loop.Block.load_fields *
 blood$js_js.compiler.Compiler.block
 blood$js_js.compiler.assigned_value
 blood$js_js.compiler.new_expression *
+blood$js_js.compiler.constructed *
 blood$js_js.loop.Block.open_projection
 blood$js_js.typed.native
 blood$js_js.compiler.Compiler.declares

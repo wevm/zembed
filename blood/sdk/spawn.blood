@@ -127,11 +127,11 @@ fn Runtime.sources(rt: Runtime) -> Option<cell.Sources> {
 }
 
 /// Wraps an engine cell, which reads the runtime's sources and, when it repeats, the tape.
-fn Runtime.wrap(rt: Runtime, policy: u64, move raw: cell.Cell, move bridge: Bridge) -> Cell needs { Host, files.Host } {
+fn Runtime.wrap(rt: Runtime, policy: u64, move raw: Vec<cell.Cell>, move bridge: Bridge) -> Cell needs { Host, files.Host } {
     let c = Cell {
         rt: rt.share(),
         bridge: Shared.new_mutex(move bridge),
-        raw: [move raw],
+        raw: move raw,
         policy,
     }
     let sources = rt.sources()
@@ -175,8 +175,8 @@ fn Runtime.prepare(rt: Runtime, granted: Granted, options: Spawn, split: bool) -
 }
 
 /// Starts `source` as a cell of the view `policy`, which the caller drives. `previous` is the
-/// engine of a cell that ended, whose memory the new cell takes when the limits agree.
-pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
+/// engine of a cell that ended, or empty, whose memory the new cell takes when the limits agree.
+pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Vec<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
     rt.check_owner(.None)?
     if !options.answers.is_empty() {
         if options.deterministic is .None { fail .Limit }
@@ -201,10 +201,11 @@ pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], 
     }
 }
 
-/// An engine cell under `limits`, in the memory of `previous` when it fits.
-fn Runtime.open_raw(rt: Runtime, policy: u64, limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { Host, files.Host } fails { Error } {
+/// An engine cell under `limits`, in the memory of `previous` when it fits. The vector of one keeps
+/// the engine out of the frames it passes through, which stay below the whole run.
+fn Runtime.open_raw(rt: Runtime, policy: u64, limits: cell.Limits, image: cell.Image, move previous: Vec<cell.Cell>) -> Vec<cell.Cell> needs { Host, files.Host } fails { Error } {
     let bridge = Shared.new_mutex(Bridge { policy })
-    let made: Result<cell.Cell, cell.Error> = provide { Engine(rt, bridge) } { try opened(limits, image, move previous) }
+    let made: Result<Vec<cell.Cell>, cell.Error> = provide { Engine(rt, bridge) } { try opened(limits, image, move previous) }
     bridge.release_mutex()
     match move made {
         .Ok(raw) => move raw,
@@ -212,16 +213,16 @@ fn Runtime.open_raw(rt: Runtime, policy: u64, limits: cell.Limits, image: cell.I
     }
 }
 
-fn opened(limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { cell.Host } fails { cell.Error } {
-    if move previous is .Some(old) {
-        let raw = move old
-        if raw.reusable(limits, image) {
-            // An engine cell that ended belongs to no tree.
-            let none = cell.budget.Trees.new()
-            if (try raw.recycle(mut none, image)) is .Ok(_) { return move raw }
-        }
+@inline(never)
+fn opened(limits: cell.Limits, image: cell.Image, move previous: Vec<cell.Cell>) -> Vec<cell.Cell> needs { cell.Host } fails { cell.Error } {
+    if !previous.is_empty() && previous[0].reusable(limits, image) {
+        // An engine cell that ended belongs to no tree.
+        let none = cell.budget.Trees.new()
+        if (try previous[0].recycle(mut none, image)) is .Ok(_) { return move previous }
     }
-    cell.Cell.open(limits, image)?
+    // Its memory goes before a new heap comes.
+    previous.clear()
+    [cell.Cell.open(limits, image)?]
 }
 
 fn Cell.first_step(mut c: Cell, image: cell.Image, source: [u8], move options: Spawn, context: [u8], typescript: bool) needs { Host, files.Host } fails { Error } {

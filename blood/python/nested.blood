@@ -23,8 +23,9 @@ const CHILD_FUEL: u64 = 100_000_000
 const MIN_HEAP: u32 = 1 << 20
 
 /// A child in the middle of its run, the questions its parent's instruction has asked, the fuel the
-/// child began with, and what its start cost the parent.
-pub struct Child { vm: python.Vm, asked: u64, fuel: u64, start: u64 }
+/// child began with, and what its start cost the parent. Its machine lies in a vector, so a chain of
+/// nested runs holds none on the stack.
+pub struct Child { m: Vec<python.Vm>, asked: u64, fuel: u64, start: u64 }
 
 @derive(Copy, Eq)
 enum Kind { Code, Script, Module, Stdin }
@@ -159,17 +160,17 @@ pub fn run_python(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let child = vm.child.pop() catch { _ => python.unreachable() }
     vm.host.next = child.asked
     loop {
-        match child.vm.run(child.vm.fuel) {
+        match child.m[0].run(child.m[0].fuel) {
             .Paused => {},
             .Asking => {
-                let reply = match child.vm.question() {
+                let reply = match child.m[0].question() {
                     .Some(q) => try vm.host_call(python.Ask {
                         op: q.op, path: q.path.clone(), data: q.data.clone(), a: q.a, b: q.b,
                     }),
                     .None => python.unreachable(),
                 }
                 match reply {
-                    .Ok(r) => child.vm.answer(r),
+                    .Ok(r) => child.m[0].answer(r),
                     .Err(e) => {
                         child.asked = vm.host.next
                         vm.child.push(child)
@@ -178,10 +179,10 @@ pub fn run_python(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
                 }
             },
             .Done(r) => {
-                vm.fuel = vm.fuel.saturating_sub(child.fuel - child.vm.fuel)
+                vm.fuel = vm.fuel.saturating_sub(child.fuel - child.m[0].fuel)
                 // A child that runs out of fuel ends as if killed.
                 let status = if r.limited.is_some() { -9 } else { r.status.to_i64() }
-                return outcome(mut vm, status, child.vm.stdout, child.vm.stderr)?
+                return outcome(mut vm, status, child.m[0].stdout, child.m[0].stderr)?
             },
         }
     }
@@ -223,27 +224,27 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     let memory = (vm.heap.end - vm.heap.top) & 0xFFFF_FFF8
     if memory < MIN_HEAP { fail vm.raise_msg(.MemoryError, b"") }
     let source = source_of(mut vm, cmd, cwd, stdin)?
-    let child = python.Vm.new(python.Options {
+    let made: Vec<python.Vm> = [python.Vm.new(python.Options {
         memory, marks: vm.marks.len().to_u32(), fuel: python.image.PRELUDE_FUEL, serves: vm.host.serves, argv, stdin, cwd, env,
-    })
-    child.nest = vm.nest + 1
-    child.level = vm.level + 1
-    child.stderr_to_stdout = a.at(vm, 4) == python.TRUE
-    match try python.image.start(mut child) {
+    })]
+    made[0].nest = vm.nest + 1
+    made[0].level = vm.level + 1
+    made[0].stderr_to_stdout = a.at(vm, 4) == python.TRUE
+    match try python.image.start(mut made[0]) {
         .Ok(_) => {},
         .Err(.OutOfMemory) => fail vm.raise_msg(.MemoryError, b""),
         .Err(_) => fail vm.raise_msg(.OSError, b"the nested interpreter failed to start"),
     }
-    let started = python.image.PRELUDE_FUEL.saturating_sub(child.fuel)
-    let cost = started + child.heap.top.to_u64() / 8
+    let started = python.image.PRELUDE_FUEL.saturating_sub(made[0].fuel)
+    let cost = started + made[0].heap.top.to_u64() / 8
     match try vm.charge(cost) {
         .Ok(_) => {},
         .Err(_) => fail .Limit,
     }
-    child.fuel = std.num.min(vm.fuel, CHILD_FUEL)
-    let fuel = child.fuel
-    if !begin(mut child, cmd, path, source) { fail vm.raise_msg(.MemoryError, b"") }
-    vm.child.push(Child { vm: child, asked: vm.host.next, fuel, start: cost })
+    made[0].fuel = std.num.min(vm.fuel, CHILD_FUEL)
+    let fuel = made[0].fuel
+    if !begin(mut made[0], cmd, path, source) { fail vm.raise_msg(.MemoryError, b"") }
+    vm.child.push(Child { m: made, asked: vm.host.next, fuel, start: cost })
     .None
 }
 

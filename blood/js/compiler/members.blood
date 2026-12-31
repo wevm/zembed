@@ -339,22 +339,41 @@ priv fn new_target(mut c: Compiler) fails { Error } {
     c.emit_ref(NEW_TARGET, .Get)?
 }
 
+/// `new` before a constructor. A loop reads the `new` of `new new A()()`, whose innermost call comes
+/// first, so a run of any length needs a small stack.
 priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
-    c.advance()?
-    if c.eat(".")? {
-        new_target(mut c)?
-        return .Value
-    }
-    c.mark(c.tok.loc)
-    // `import(...)` is no MemberExpression, so `new` takes none (ECMA-262 13.3).
-    if c.modules() && c.is("import") {
-        let saved = c.save()
-        c.advance()?
-        if !c.is(".") || !c.next_is("meta") { fail c.err(c.tok.start, "invalid use of 'import'") }
-        c.restore(saved)
-    }
     let t: Target = .Value
-    if c.is("new") { t = new_expression(mut c)? } else { t = c.primary()? }
+    let open: u32 = 0
+    loop {
+        c.advance()?
+        if c.eat(".")? {
+            new_target(mut c)?
+            break
+        }
+        open += 1
+        c.mark(c.tok.loc)
+        // `import(...)` is no MemberExpression, so `new` takes none (ECMA-262 13.3).
+        if c.modules() && c.is("import") {
+            let saved = c.save()
+            c.advance()?
+            if !c.is(".") || !c.next_is("meta") { fail c.err(c.tok.start, "invalid use of 'import'") }
+            c.restore(saved)
+        }
+        if !c.is("new") {
+            t = c.primary()?
+            break
+        }
+    }
+    for _ in 0..open {
+        constructed(mut c, t)?
+        t = .Value
+    }
+    t
+}
+
+/// The members after the constructor `t` of a `new`, its arguments, and the call.
+priv fn constructed(mut c: Compiler, constructor: Target) fails { Error } {
+    let t = constructor
     while true {
         if c.eat(".")? {
             c.materialize(t)?
@@ -377,11 +396,10 @@ priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
     if c.is("?.") { fail c.err(c.tok.start, "invalid optional chain in constructor") }
     if !c.is("(") {
         c.emit_u8(.New, 0)
-        return .Value
+        return
     }
     let n = arguments(mut c, false)?
     if n != NONE { c.emit_u8(.New, n) } else { c.emit(.NewSpread) }
-    .Value
 }
 
 /// Whether an arrow function starts here: nothing when not, else whether it is async.

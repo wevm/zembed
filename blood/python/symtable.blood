@@ -384,9 +384,15 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
         .Return(v) => t.maybe(v)?,
         .Delete(list) => t.stores(list)?,
         .Pass | .Break | .Continue => {},
-        .If(i) => {
-            t.expr(i.cond)?
-            t.stmts(i.body)?
+        .If(first) => {
+            // A loop walks the `elif`s, so a long chain needs no frame for each.
+            let i = first
+            loop {
+                t.expr(i.cond)?
+                t.stmts(i.body)?
+                let .Some((_, next)) = python.compiler.only_if(t.a, i.else_body) else { break }
+                i = next
+            }
             t.stmts(i.else_body)?
         },
         .While(w) => {

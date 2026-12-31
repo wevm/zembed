@@ -243,29 +243,23 @@ fn Cell.closed(c: Cell) -> bool { c.poisoned }
 pub fn Cell.release(move c: Cell) {
     let Cell { rt, bridge, raw, .. } = move c
     bridge.release_mutex()
-    if move raw.try_pop() is .Some(last) {
-        let engine = move last
-        rt.core.with_mutex { mut core =>
-            engine.close(mut core.trees)
-            core.heap = (move engine).memory()
+    rt.core.with_mutex { mut core =>
+        if !raw.is_empty() {
+            raw[0].close(mut core.trees)
+            core.heap = (python.must(raw.try_pop())).memory()
         }
     }
     rt.release()
 }
 
-/// Ends the cell and returns its engine, whose memory a new cell may take.
-pub fn Cell.surrender(move c: Cell) -> Option<cell.Cell> {
+/// Ends the cell and returns its engine, whose memory a new cell may take, or no engine.
+pub fn Cell.surrender(move c: Cell) -> Vec<cell.Cell> {
     while !c.scripts.is_empty() { c.drop_script(c.scripts.len() - 1) }
     let Cell { rt, bridge, raw, .. } = move c
     bridge.release_mutex()
-    let out: Option<cell.Cell> = .None
-    if move raw.try_pop() is .Some(last) {
-        let engine = move last
-        rt.core.with_mutex { mut core => engine.close(mut core.trees) }
-        out = .Some(move engine)
-    }
+    if !raw.is_empty() { rt.core.with_mutex { mut core => raw[0].close(mut core.trees) } }
     rt.release()
-    out
+    raw
 }
 
 /// Whether a new cell may take the engine: it is an independent cell of this runtime, never

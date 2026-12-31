@@ -8,7 +8,7 @@ namespace repo
 
 struct Group { name: str, about: str, script: str }
 
-const GROUPS: [Group; 57] = [
+const GROUPS: [Group; 58] = [
     // Repository.
     Group { name: "mutate", about: "Plant each bug against the Blood check it names", script: "for t in specs/*/*/tla/blood.mutations.json specs/javascript/018-cells/dst/blood.mutations.json tests/sim/blood/*.mutations.json; do repo mutate \"$$t\"; done" },
     Group { name: "abi", about: "Write each SDK's codes, names and bounds from the contract", script: "repo abi" },
@@ -42,6 +42,7 @@ const GROUPS: [Group; 57] = [
     Group { name: "checkpoints", about: "Resume or refuse each release's committed checkpoints", script: "cd blood; blood test sdk/release_tests.blood" },
     Group { name: "budget", about: "Check the shipped sizes against bench/budgets.txt", script: "cd blood; blood build apps/bench --release -o /tmp/zembed-bench; cd ..; set --; h=blood/tools/host.sh; for t in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos; do set -- \"$$@\" cell_bytes=\"$$($$h cell $$t esnext)\"; done; set -- \"$$@\" wasm_bytes=\"$$($$h cell wasm esnext)\" typed_wasm_bytes=\"$$($$h cell wasm-ts esnext)\"; set -- \"$$@\" core_wasm_bytes=\"$$($$h core core esnext)\" core_sh_wasm_bytes=\"$$($$h core core-sh esnext)\"; set -- \"$$@\" core_py_wasm_bytes=\"$$($$h core core-py esnext)\" intl_wasm_bytes=\"$$($$h core core esnext-intl)\"; /tmp/zembed-bench sizes \"$$@\"" },
     Group { name: "test:benchmarks", about: "Run each benchmark once", script: "d=/tmp/zembed-programs; bench/programs.sh $$d cells wasm shells python; $$d/bench cells --zembed $$d/zembed-cell --snap $$d/cell-snap --rounds 1; $$d/bench execution $$d/zembed-cell.wasm --zembed $$d/zembed-cell --snap $$d/cell-snap; $$d/bench memory; $$d/bench shells --zembed $$d/bench-shell-host --rounds 1; python3 bench/python/run.py --bench $$d/bench --rounds 1 --samples $$d/python.csv zembed=$$d/bench-python-host cpython=python3" },
+    Group { name: "stack", about: "Run each interpreter on a 384 KiB thread, and bound the C library's frames", script: "L=$$(blood/tools/host.sh lib host esnext); cc -O1 -Iinclude tests/sdk/stack.c \"$$L\" -lm -lpthread -o /tmp/stack; /tmp/stack; \"$${ZEMBED_OBJDUMP:-llvm-objdump-22}\" -d --no-show-raw-insn \"$$L\" | repo frames 49152" },
     // Bindings.
     Group { name: "rust:toolchain", about: "Install the pinned Rust toolchain once", script: "rustc --version" },
     Group { name: "test:rust:e2e", about: "Check Rust, its coverage and its examples", script: "@rust:toolchain; cargo fmt --check; cargo clippy --locked --all-targets -- -D warnings; cargo test --locked --all-targets; cargo llvm-cov --locked --all-targets --features node --ignore-filename-regex '\\.test\\.rs$$' --summary-only --fail-under-lines 91 --fail-under-regions 91 --fail-under-functions 91; for e in cell files store inputs deterministic loop replay images pandas; do cargo run --locked --example $$e; done" },

@@ -540,7 +540,7 @@ priv fn sweep(mut vm: python.Vm, mut m: Marker) -> Plan {
         if vm.heap.mark(off) == 0 && finder.needs_(mut vm, off) {
             // A full queue keeps the object alive unqueued, as CPython never frees an object
             // before its finalizer runs.
-            if vm.final_len < 256 {
+            if vm.final_len < python.FINAL_QUEUE_LEN {
                 vm.heap.set_flags(off, vm.heap.flags(off) | python.FINALIZED)
                 vm.final_queue[vm.final_len] = off
                 vm.final_len += 1
@@ -819,7 +819,7 @@ pub fn ext_drain(mut vm: python.Vm) { vm.ext[0].marker[0].mark_all(mut vm.heap.b
 pub fn ext_finalize(mut vm: python.Vm, off: u32) -> bool {
     assert vm.heap.mark(off) == 0
     if vm.heap.flags(off) & python.FINALIZED != 0 { return false }
-    if vm.final_len == 256 { return true }
+    if vm.final_len == python.FINAL_QUEUE_LEN { return true }
     vm.heap.set_flags(off, vm.heap.flags(off) | python.FINALIZED)
     vm.final_queue[vm.final_len] = off
     vm.final_len += 1

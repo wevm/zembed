@@ -556,6 +556,8 @@ pub struct Compiler {
     scope_: u32
     unit: u32
     failure: Failure
+    /// The compilers of the code around this unit, innermost last.
+    outer: Vec<Compiler> = []
     buf: Vec<u8> = []
     consts: Vec<Const> = []
     names: Vec<python.Text> = []
@@ -1115,7 +1117,7 @@ priv fn Compiler.body_annotate(
     c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
     let line_ = line
     let class_ = c.in_class_name
-    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.enter(scope_, unit, qualname, class_, line_, .None)
     c.prologue()
     let _ = c.const_index(.None)
     let text = c.a.text(b"format")
@@ -1138,7 +1140,7 @@ priv fn Compiler.body_annotate(
     c.emit(.BuildMap, anns.len().to_u32())?
     c.op0(.ReturnValue)?
     c.finish(unit)?
-    c.leave(outer)
+    c.leave()
     c.closure(scope_, unit, 0)?
     c.name_op(store_as, .Store)?
 }
@@ -1255,6 +1257,16 @@ priv fn Compiler.static_blocks(c: Compiler) -> u64 {
     n
 }
 
+/// The `if` that is the only statement of `list`, and its line.
+pub fn only_if(a: python.Arena, list: python.List<u32>) -> Option<(u32, python.ast.StmtIf)> {
+    if list.n != 1 { return .None }
+    let s = a.ids[list.at]
+    match a.stmts[s].kind {
+        .If(i) => .Some((a.stmts[s].line, i)),
+        _ => .None,
+    }
+}
+
 priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
     c.line = c.a.stmts[s].line
     let start_depth = c.depth
@@ -1290,7 +1302,7 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
         .Pass => c.pass_stmt()?,
         .Break => c.break_stmt(c.a.stmts[s].line)?,
         .Continue => c.continue_stmt(c.a.stmts[s].line)?,
-        .If(i) => c.if_stmt(i.cond, i.body, i.else_body)?,
+        .If(i) => c.if_stmt(i)?,
         .While(w) => c.while_stmt(w.cond, w.body, w.else_body)?,
         .For(f) => {
             if f.is_async {
@@ -1549,19 +1561,22 @@ priv fn Compiler.delete(mut c: Compiler, t: u32) fails { python.Error } {
     }
 }
 
-priv fn Compiler.if_stmt(
-    mut c: Compiler, cond: u32, then: python.List<u32>, else_body: python.List<u32>,
-) fails { python.Error } {
-    let skip = c.jump_if(cond, false)?
-    c.stmts(then)?
-    if else_body.n == 0 {
-        for at in skip { c.patch(at) }
-        return
+/// An `if`. An `elif` is an `if` alone in the `else` before it, which the loop reaches without a frame
+/// for each.
+priv fn Compiler.if_stmt(mut c: Compiler, first: python.ast.StmtIf) fails { python.Error } {
+    let at = first
+    let ends: Vec<u32> = []
+    loop {
+        let skip = c.jump_if(at.cond, false)?
+        c.stmts(at.body)?
+        if at.else_body.n != 0 { ends.push(c.jump_from(.Jump)?) }
+        for jump in skip { c.patch(jump) }
+        let .Some((line, next)) = only_if(c.a, at.else_body) else { break }
+        c.line = line
+        at = next
     }
-    let end = c.jump_from(.Jump)?
-    for at in skip { c.patch(at) }
-    c.stmts(else_body)?
-    c.patch(end)
+    if at.else_body.n != 0 { c.stmts(at.else_body)? }
+    while ends.try_pop() is .Some(end) { c.patch(end) }
 }
 
 /// Emit a test of `cond` that jumps when its truth equals `when`, and return the jumps.
@@ -2187,11 +2202,9 @@ priv fn Compiler.qualify(mut c: Compiler, name: python.Text) -> python.Text fail
     text
 }
 
-/// Compile a function body in a fresh compiler and push the function object.
-priv fn Compiler.make_function(
-    mut c: Compiler, scope_: u32, args: u32, fbody: python.List<u32>, lambda_body: Option<u32>, name: python.Text,
-    returns: Option<u32>, line: u32, is_async: bool,
-) fails { python.Error } {
+/// Pushes the default values of `args`, and returns the flags that `make_function` takes for them.
+@inline(never)
+priv fn Compiler.defaults(mut c: Compiler, args: u32) -> u32 fails { python.Error } {
     let flag: u32 = 0
     if c.a.arguments[args].defaults.n > 0 {
         // Constant defaults load as one tuple, as CPython folds them.
@@ -2221,28 +2234,44 @@ priv fn Compiler.make_function(
         c.emit(.BuildMap, kwcount)?
         flag |= 2
     }
-    if c.annotations(scope_, args, returns, line)? { flag |= 4 }
+    flag
+}
+
+/// The code object of a function with the parameters `args`, whose body is still to compile.
+@inline(never)
+priv fn Compiler.function_unit(
+    mut c: Compiler, scope_: u32, args: u32, name: python.Text, qualname: python.Text, line: u32, is_async: bool,
+) -> u32 {
     let unit = c.a.new_unit()
-    let qualname = c.qualify(name)?
-    c.a.units[unit] = Unit { name, qualname, first_line: line }
-    c.a.units[unit].argcount = c.a.arguments[args].posonly.n + c.a.arguments[args].args.n
-    c.a.units[unit].posonly = c.a.arguments[args].posonly.n
-    c.a.units[unit].kwonly = c.a.arguments[args].kwonly.n
-    c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
-    if c.a.arguments[args].vararg.is_some() { c.a.units[unit].flags |= python.code.FLAGS_VARARGS }
-    if c.a.arguments[args].kwarg.is_some() { c.a.units[unit].flags |= python.code.FLAGS_VARKEYWORDS }
-    if c.a.scopes[scope_].generator { c.a.units[unit].flags |= python.code.FLAGS_GENERATOR }
+    let flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
+    if c.a.arguments[args].vararg.is_some() { flags |= python.code.FLAGS_VARARGS }
+    if c.a.arguments[args].kwarg.is_some() { flags |= python.code.FLAGS_VARKEYWORDS }
+    let generator = c.a.scopes[scope_].generator
     if is_async {
-        c.a.units[unit].flags |= if c.a.scopes[scope_].generator {
-            python.code.FLAGS_ASYNC_GENERATOR
-        } else {
-            python.code.FLAGS_COROUTINE
-        }
+        flags |= if generator { python.code.FLAGS_ASYNC_GENERATOR } else { python.code.FLAGS_COROUTINE }
+    } else if generator {
+        flags |= python.code.FLAGS_GENERATOR
     }
-    if is_async && c.a.scopes[scope_].generator { c.a.units[unit].flags &= ~python.code.FLAGS_GENERATOR }
-    let line_ = line
+    c.a.units[unit] = Unit {
+        name, qualname, flags, first_line: line,
+        argcount: c.a.arguments[args].posonly.n + c.a.arguments[args].args.n,
+        posonly: c.a.arguments[args].posonly.n, kwonly: c.a.arguments[args].kwonly.n,
+    }
+    unit
+}
+
+/// Compiles a function's body as its own code object and pushes the function. Nested definitions
+/// recurse through it, so its parts that end before the body are functions of their own.
+priv fn Compiler.make_function(
+    mut c: Compiler, scope_: u32, args: u32, fbody: python.List<u32>, lambda_body: Option<u32>, name: python.Text,
+    returns: Option<u32>, line: u32, is_async: bool,
+) fails { python.Error } {
+    let flag = c.defaults(args)?
+    if c.annotations(scope_, args, returns, line)? { flag |= 4 }
+    let qualname = c.qualify(name)?
+    let unit = c.function_unit(scope_, args, name, qualname, line, is_async)
     let class_ = c.in_class_name
-    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.enter(scope_, unit, qualname, class_, line, .None)
     c.prologue()
     if lambda_body is .Some(e) {
         c.expr(e)?
@@ -2252,13 +2281,7 @@ priv fn Compiler.make_function(
         }
         c.op0(.ReturnValue)?
     } else {
-        if fbody.n > 0 {
-            if Compiler.doc_string(c.a, c.a.ids[fbody.at]) is .Some(doc) {
-                let item: Const = .Str(Compiler.clean_doc(mut c.a, doc))
-                let _ = c.const_index(item)
-                c.a.units[unit].flags |= python.code.FLAGS_HAS_DOCSTRING
-            }
-        }
+        if fbody.n > 0 { c.keep_doc(unit, c.a.ids[fbody.at]) }
         c.stmts(fbody)?
         let exit = c.here()
         c.load_const(.None)?
@@ -2266,28 +2289,43 @@ priv fn Compiler.make_function(
         c.split_exits(exit)?
     }
     c.finish(unit)?
-    c.leave(outer)
+    c.leave()
     c.closure(scope_, unit, flag)?
 }
 
-/// Turns `c` into the compiler of `unit`, code nested in what it compiles, and returns the one it
-/// was, for `leave`. The arena, the symbol table and the failure stay with `c`, so a failure in the
-/// nested code reaches the caller. `attrs` holds the attribute names of a class body.
+/// Makes the docstring that `first` holds, if any, the first constant of `unit`.
+@inline(never)
+priv fn Compiler.keep_doc(mut c: Compiler, unit: u32, first: u32) {
+    if Compiler.doc_string(c.a, first) is .Some(doc) {
+        let item: Const = .Str(Compiler.clean_doc(mut c.a, doc))
+        let _ = c.const_index(item)
+        c.a.units[unit].flags |= python.code.FLAGS_HAS_DOCSTRING
+    }
+}
+
+/// Turns `c` into the compiler of `unit`, code nested in what it compiles, until `leave`. The arena,
+/// the symbol table and the failure stay with `c`, so a failure in the nested code reaches the caller.
+/// The compiler it was waits in `c.outer`, which keeps it out of the frames of nested definitions.
+/// `attrs` holds the attribute names of a class body.
+@inline(never)
 priv fn Compiler.enter(
     mut c: Compiler, scope_: u32, unit: u32, qualname: python.Text, in_class_name: python.Text, line: u32,
     attrs: Option<u32>,
-) -> Compiler {
+) {
     let static_attrs = if c.class_attrs.is_some() { c.class_attrs } else { c.static_attrs }
     let inner = Compiler {
         a: python.Arena.new(), table: python.symtable.Table { a: python.Arena.new() }, scope_, unit,
         failure: Failure {}, qualname, in_class_name, line, static_attrs, class_attrs: attrs,
     }
     c.share(mut inner)
-    std.mem.replace(mut c, inner)
+    std.mem.swap(mut c, mut inner)
+    c.outer.push(inner)
 }
 
 /// Returns to the compiler that `enter` replaced.
-priv fn Compiler.leave(mut c: Compiler, move outer: Compiler) {
+@inline(never)
+priv fn Compiler.leave(mut c: Compiler) {
+    let outer = python.must(c.outer.try_pop())
     c.share(mut outer)
     c = outer
 }
@@ -2297,6 +2335,7 @@ priv fn Compiler.share(mut c: Compiler, mut next: Compiler) {
     std.mem.swap(mut c.a, mut next.a)
     std.mem.swap(mut c.table, mut next.table)
     std.mem.swap(mut c.failure, mut next.failure)
+    std.mem.swap(mut c.outer, mut next.outer)
 }
 
 priv fn Compiler.closure(mut c: Compiler, scope_: u32, unit: u32, base_flag: u32) fails { python.Error } {
@@ -2318,6 +2357,7 @@ priv fn Compiler.closure(mut c: Compiler, scope_: u32, unit: u32, base_flag: u32
 
 /// Push the function's `__annotate__` (PEP 649), which builds the annotations dict when
 /// read, and return whether there is one.
+@inline(never)
 priv fn Compiler.annotations(
     mut c: Compiler, fscope: u32, args: u32, returns: Option<u32>, line: u32,
 ) -> bool fails { python.Error } {
@@ -2331,7 +2371,7 @@ priv fn Compiler.annotations(
     c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
     let line_ = line
     let class_ = c.in_class_name
-    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.enter(scope_, unit, qualname, class_, line_, .None)
     c.prologue()
     let _ = c.const_index(.None)
     // Formats past VALUE_WITH_FAKE_GLOBALS are for `annotationlib` to emulate.
@@ -2371,7 +2411,7 @@ priv fn Compiler.annotations(
     c.emit(.BuildMap, count)?
     c.op0(.ReturnValue)?
     c.finish(unit)?
-    c.leave(outer)
+    c.leave()
     c.closure(scope_, unit, 0)?
     true
 }
@@ -2389,7 +2429,7 @@ priv fn Compiler.class_def(mut c: Compiler, s: u32, cl: python.ast.StmtClass) fa
     c.a.attr_lists.push([])
     let line_ = c.a.stmts[s].line
     let class_ = cl.name
-    let outer = c.enter(scope_, unit, qualname, class_, line_, .Some(attrs))
+    c.enter(scope_, unit, qualname, class_, line_, .Some(attrs))
     c.prologue()
     let text = c.a.text(b"__name__")
     c.name_op(text, .Load)?
@@ -2427,7 +2467,7 @@ priv fn Compiler.class_def(mut c: Compiler, s: u32, cl: python.ast.StmtClass) fa
     c.op0(.ReturnValue)?
     c.split_exits(exit)?
     c.finish(unit)?
-    c.leave(outer)
+    c.leave()
     c.closure(scope_, unit, 0)?
     c.load_const(.Str(cl.name))?
     c.call_args(cl.bases, cl.keywords, 2)?
@@ -3126,7 +3166,7 @@ priv fn Compiler.comprehension(
     if !is_gen && c.a.scopes[scope_].coroutine { c.a.units[unit].flags |= python.code.FLAGS_COROUTINE }
     let line_ = c.a.exprs[e].line
     let class_ = c.in_class_name
-    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.enter(scope_, unit, qualname, class_, line_, .None)
     c.prologue()
     if !is_gen {
         c.emit(match c.a.exprs[e].kind {
@@ -3139,7 +3179,7 @@ priv fn Compiler.comprehension(
     if is_gen { c.load_const(.None)? }
     c.op0(.ReturnValue)?
     c.finish(unit)?
-    c.leave(outer)
+    c.leave()
     c.closure(scope_, unit, 0)?
     c.expr(c.a.comprehensions[gens.at].iter)?
     c.op0(if c.a.comprehensions[gens.at].is_async { .GetAiter } else { .GetIter })?
