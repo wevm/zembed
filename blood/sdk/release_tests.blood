@@ -3,7 +3,8 @@
 // version, and `zcp4` for the format before versions. A fixture's header decides its outcome:
 // another format, spec version or engine must refuse with that reason, and any other fixture must
 // resume and end with the result that its scenario states by hand. The folder of the current spec
-// version must hold every scenario.
+// version must hold every scenario: `ZEMBED_CHECKPOINTS_WRITE=1 blood test sdk/release_tests.blood`
+// writes them, for a new spec version alone.
 namespace sdk
 
 /// A run that stops at one host call, the reply the resumed run receives, and its value.
@@ -131,4 +132,53 @@ test "each release's checkpoints resume, or refuse with the reason their header 
         done?
     } }
     std.test.assert_eq_str("releases", got, want)
+}
+
+/// This build's checkpoint of a scenario at its host call.
+priv fn written_release(image: cell.Image, s: Scenario) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let options = parse_spawn("{\"id\":\"m\"}")?
+    let rt = move loop_runtime(RELEASE_TOOLS)?
+    let made = if s.language == .Js {
+        move try rt.spawn(rt.root(), image, s.source, move options.cell, .None)
+    } else {
+        move try rt.spawn_script(rt.root(), s.language, ScriptRequest { source: std.bytes.of_str(s.source) }, move options.cell, image)
+    }
+    rt.release()
+    let m = manual_machine(move made?)
+    let settled = try settle_all(image, mut m)
+    let out: Vec<u8> = []
+    let saved = try m.checkpoint(image, mut out)
+    m.release()
+    let _ = settled?
+    saved?
+    out
+}
+
+priv fn write_releases(image: cell.Image, mut out: Vec<Vec<u8>>, mut got: str) needs { Host, files.Host } fails { Error } {
+    for s in scenarios() {
+        let bytes = written_release(image, s)?
+        got.push("${s.name} ${outcome_of(image, s, bytes)?}\n")
+        out.push(bytes)
+    }
+}
+
+test "this build resumes the checkpoints it writes" {
+    let out: Vec<Vec<u8>> = []
+    let got = ""
+    provide { realm.Linked } { provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try write_releases(image, mut out, mut got) } }
+        remotes.release_mutex()
+        done?
+    } }
+    let all = scenarios()
+    let want = ""
+    for s in all { want.push("${s.name} ${s.result}\n") }
+    std.test.assert_eq_str("releases", got, want)
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        if std.sys.Env.var_non_empty("ZEMBED_CHECKPOINTS_WRITE").is_none() { return }
+        let folder = "$RELEASES/v$SPEC_VERSION"
+        std.sys.Fs.make_dir_all(folder)?
+        for i in 0..all.len() { std.sys.Fs.write_atomic("$folder/${all[i].name}.zcp", out[i])? }
+    }
 }
