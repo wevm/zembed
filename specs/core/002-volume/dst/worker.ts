@@ -11,7 +11,9 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
+import * as programs from '../../../../tests/sdk/programs.ts'
 
+const program = programs.cell()
 // The edit replaces just the A. An earlier B survives. A later B invalidates the edit.
 const source = `
   const { version, data } = await tools.readVersioned('/w/log')
@@ -38,7 +40,7 @@ type Schedule = ReturnType<typeof schedule>
 
 function native(lines: readonly object[]) {
   const input = lines.map(line => JSON.stringify({ id: 'job', ...line }) + '\n').join('')
-  const result = child.execFileSync('zig-out/bin/zembed-cell', {
+  const result = child.execFileSync(program, {
     encoding: 'utf8', input, maxBuffer: 16 << 20, timeout: 10_000,
   })
   const replies = result.trim().split('\n').map(line => JSON.parse(line))

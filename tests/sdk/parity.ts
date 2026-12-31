@@ -13,6 +13,7 @@ import { Errors, type Files, Image, type Live, Runtime, type State } from '../..
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, search, sh, tool } from '../../bindings/ts/dist/tools/index.js'
+import * as programs from './programs.ts'
 
 await using os = await Runtime.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -263,7 +264,7 @@ const wasm: Worker = (scenario, snapshot) => {
 }
 
 const rust = 'target/debug/examples/parity'
-const zig = 'zig-out/bin/sdk-parity'
+const zig = programs.zig('sdk-parity')
 // The Swift worker links Apple's frameworks, so only a Mac names it (the Swift CI job).
 const swift = process.env.ZEMBED_SWIFT_PARITY
 const natives: Record<string, string> = { rust, zig, ...(swift && { swift }) }
@@ -774,7 +775,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): option keys, limit values and file times.\n`)
 }
 
-// Every SDK names a status's error from the contract's `errors` table, which `zig build abi`
+// Every SDK names a status's error from the contract's `errors` table, which `repo abi`
 // writes into each SDK. One status of each fold: a file status, `exists`, an image, a policy a
 // runtime call reads as `unsupported`, a range a cell call reads as `limit`, a damaged snapshot
 // a cell call reads as `restore`, two cell-only statuses, a spawn and a restore below the heap

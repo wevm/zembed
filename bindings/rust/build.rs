@@ -1,16 +1,16 @@
 //! Links the runtime core's static C library. A released crate downloads the library its
 //! release published for the Cargo target and checks it against the SHA-256 in
-//! `cores.sha256`. A checkout without a pinned library builds the core from source with Zig.
+//! `cores.sha256`. A checkout without a pinned library builds the core from source with
+//! `blood/tools/host.sh`.
 //!
 //! `ZEMBED_LIB_DIR` names a directory that already holds the release's files, for offline and
-//! vendored builds, and `ZEMBED_BUILD=source` forces a build from source. A build from source
-//! for the host compiles `ReleaseSafe`, as released, unless `ZEMBED_CORE_OPTIMIZE` names another
-//! Zig mode. A checksum or target mismatch fails the build, and no path falls back to another.
+//! vendored builds, and `ZEMBED_BUILD=source` forces a build from source. A checksum or target
+//! mismatch fails the build, and no path falls back to another.
 use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// The release downloads, one directory per tag.
@@ -41,7 +41,6 @@ fn run() -> io::Result<()> {
         "DOCS_RS",
         "ZEMBED_LIB_DIR",
         "ZEMBED_BUILD",
-        "ZEMBED_CORE_OPTIMIZE",
         "ZEMBED_IMAGE_SCRIPTS",
         "ZEMBED_IMAGE_CONTRACT",
     ] {
@@ -58,10 +57,10 @@ fn run() -> io::Result<()> {
     }
     let target = env::var("TARGET").map_err(|e| io::Error::other(format!("TARGET: {e}")))?;
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR"))?);
-    let checkout = Path::new("../../build.zig").is_file();
+    let checkout = Path::new("../../blood/tools/host.sh").is_file();
     match choose(&target, checkout)? {
         Source::Prebuilt { asset, sum } => prebuilt(&target, &asset, &sum, &out),
-        Source::Zig => from_source(&target, &out),
+        Source::Checkout => from_source(&target),
     }
 }
 
@@ -69,8 +68,8 @@ fn run() -> io::Result<()> {
 enum Source {
     /// The release file `asset`, whose SHA-256 is `sum`.
     Prebuilt { asset: String, sum: String },
-    /// A build from this checkout's sources with Zig.
-    Zig,
+    /// A build from this checkout's sources.
+    Checkout,
 }
 
 /// Picks the prebuilt library pinned for `target` and the enabled features, or a build from
@@ -96,7 +95,7 @@ fn choose(target: &str, checkout: bool) -> io::Result<Source> {
     };
     match (mode.as_str(), pinned) {
         ("" | "prebuilt", Some(sum)) => Ok(Source::Prebuilt { asset, sum }),
-        ("source", _) | ("", None) if checkout => Ok(Source::Zig),
+        ("source", _) | ("", None) if checkout => Ok(Source::Checkout),
         ("" | "prebuilt" | "source", _) => {
             let reason = needs_source.map_or_else(
                 || format!("this release publishes no core library named {asset}"),
@@ -104,7 +103,7 @@ fn choose(target: &str, checkout: bool) -> io::Result<Source> {
             );
             Err(io::Error::other(format!(
                 "zembed {} has no prebuilt core for target {target}: {reason}. Build from a \
-                 checkout of https://github.com/wevm/zembed with Zig 0.17.1 on PATH, or \
+                 checkout of https://github.com/wevm/zembed with blood and zig on PATH, or \
                  use a target and feature set that cores.sha256 lists.",
                 env!("CARGO_PKG_VERSION"),
             )))
@@ -118,6 +117,20 @@ fn choose(target: &str, checkout: bool) -> io::Result<Source> {
 /// The release file of the core for `target` and the enabled image features, such as
 /// `zembedcore-v0.34.1-aarch64-apple-darwin-node-intl.a`.
 fn asset_name(target: &str) -> String {
+    let ext = if target.ends_with("-msvc") {
+        "lib"
+    } else {
+        "a"
+    };
+    format!(
+        "zembedcore-v{}-{target}-{}.{ext}",
+        env!("CARGO_PKG_VERSION"),
+        image_name()
+    )
+}
+
+/// The image that the enabled features select, such as `node-intl`.
+fn image_name() -> String {
     let lib = if cfg!(feature = "node") {
         "node"
     } else if cfg!(feature = "web") {
@@ -125,16 +138,7 @@ fn asset_name(target: &str) -> String {
     } else {
         "esnext"
     };
-    let intl = if cfg!(feature = "intl") { "-intl" } else { "" };
-    let ext = if target.ends_with("-msvc") {
-        "lib"
-    } else {
-        "a"
-    };
-    format!(
-        "zembedcore-v{}-{target}-{lib}{intl}.{ext}",
-        env!("CARGO_PKG_VERSION")
-    )
+    format!("{lib}{}", if cfg!(feature = "intl") { "-intl" } else { "" })
 }
 
 /// Returns the SHA-256 that `cores.sha256` pins for `asset`, in lowercase hex.
@@ -465,82 +469,47 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// Builds the core from this checkout with Zig and links it.
-fn from_source(target: &str, out: &Path) -> io::Result<()> {
-    let mut zig = Command::new("zig");
-    zig.current_dir("../..").args(["build", "core"]);
-    if cfg!(feature = "sqlite") {
-        zig.arg("-Dsqlite");
-        writeln!(io::stdout(), "cargo:rustc-link-lib=sqlite3")?;
-    }
-    if cfg!(feature = "intl") {
-        zig.arg("-Dintl=true");
-    }
-    if cfg!(feature = "node") {
-        zig.arg("-Dlib=node");
-    } else if cfg!(feature = "web") {
-        zig.arg("-Dlib=web");
-    }
-    if target == "wasm32-unknown-unknown" {
-        let optimize = env::var("ZEMBED_CORE_OPTIMIZE").unwrap_or_else(|_| "ReleaseSmall".into());
-        zig.args([
-            "-Dtarget=wasm32-freestanding",
-            &format!("-Doptimize={optimize}"),
-        ]);
-    } else if env::var("HOST").as_deref() == Ok(target) {
-        // A Debug core compiles in seconds where ReleaseSafe takes minutes, for CI's test runs.
-        let optimize = env::var("ZEMBED_CORE_OPTIMIZE").unwrap_or_else(|_| "ReleaseSafe".into());
-        if !["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"].contains(&optimize.as_str()) {
-            return Err(io::Error::other(format!(
-                "ZEMBED_CORE_OPTIMIZE={optimize} is not a Zig optimize mode"
-            )));
-        }
-        zig.args(["-Dcpu=baseline", &format!("-Doptimize={optimize}")]);
-    } else {
-        return Err(io::Error::other(format!(
-            "a build from source supports only the host and wasm32-unknown-unknown, not {target}"
-        )));
-    }
+/// Builds the core from this checkout and links it. The script keeps one library per version of
+/// the sources, so a changed source never links an older one.
+fn from_source(target: &str) -> io::Result<()> {
+    let mut script = Command::new("../../blood/tools/host.sh");
+    script.args(["lib", target, &image_name()]);
+    script.env("ZEMBED_SQLITE", if cfg!(feature = "sqlite") { "1" } else { "0" });
     let mut stdout = io::stdout().lock();
     if let Some(paths) = env::var_os("ZEMBED_IMAGE_SCRIPTS") {
+        let mut scripts = Vec::new();
         for path in env::split_paths(&paths) {
             if !path.is_absolute() || !path.is_file() {
                 return Err(io::Error::other("expected an absolute image script path"));
             }
             let path = path
                 .to_str()
-                .filter(|s| !s.contains(['\r', '\n']))
-                .ok_or_else(|| io::Error::other("invalid image script path"))?;
+                .filter(|s| !s.contains(char::is_whitespace))
+                .ok_or_else(|| io::Error::other("expected an image script path without spaces"))?;
             writeln!(stdout, "cargo:rerun-if-changed={path}")?;
-            zig.arg(format!("-Dimage-script={path}"));
+            scripts.push(path.to_owned());
         }
+        script.env("ZEMBED_SCRIPTS", scripts.join(" "));
     }
     if let Some(contract) = env::var_os("ZEMBED_IMAGE_CONTRACT") {
-        let contract = contract
-            .to_str()
-            .ok_or_else(|| io::Error::other("expected a UTF-8 image contract"))?;
-        zig.arg(format!("-Dimage-contract={contract}"));
+        script.env("ZEMBED_CONTRACT", contract);
     }
-    for path in [
-        "../../src",
-        "../../include/zembed.h",
-        "../../build.zig",
-        "../../build.zig.zon",
-        "../../tools/jsencode.zig",
-        "../../tools/jsimage.zig",
-    ] {
+    for path in ["../../blood", "../../include/zembed.h", "../../src"] {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;
     }
-    let status = zig.arg("--prefix").arg(out).status()?;
-    if !status.success() {
-        return Err(io::Error::other("zig build core failed"));
+    let output = script.stderr(Stdio::inherit()).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("blood/tools/host.sh failed"));
     }
-    let lib_dir = out.join("lib");
-    writeln!(
-        stdout,
-        "cargo:rustc-link-search=native={}",
-        lib_dir.display()
-    )?;
+    let library = String::from_utf8(output.stdout)
+        .map_err(|_| io::Error::other("expected a UTF-8 path of the library"))?;
+    let dir = Path::new(library.trim())
+        .parent()
+        .ok_or_else(|| io::Error::other("blood/tools/host.sh named no library"))?;
+    writeln!(stdout, "cargo:rustc-link-search=native={}", dir.display())?;
     writeln!(stdout, "cargo:rustc-link-lib=static=zembedcore")?;
+    if cfg!(feature = "sqlite") {
+        writeln!(stdout, "cargo:rustc-link-lib=sqlite3")?;
+    }
     link_system(target, &mut stdout)
 }

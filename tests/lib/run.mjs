@@ -1,4 +1,9 @@
-/** @module Select API suites for one library image and report completed checks. */
+/**
+ * Select API suites for one library image and report completed checks. The programs come from this
+ * checkout's sources, unless the arguments after the library name others.
+ * @module
+ */
+import * as programs from '../sdk/programs.ts'
 import { open } from './harness/hosts.mjs'
 import { matrices } from './harness/matrices.mjs'
 import { comparisonsRun } from './harness/node.mjs'
@@ -22,7 +27,12 @@ import { formdata } from './web/formdata.mjs'
 import { url } from './web/url.mjs'
 import { wasm as webAssembly } from './web/wasm.mjs'
 
-const [, , lib, binary, wasm, entropy] = process.argv
+const [, , lib = 'esnext', ...named] = process.argv
+const [
+  binary = programs.cell({ image: lib }),
+  wasm = programs.cell({ image: lib, target: 'wasm' }),
+  entropy = lib === 'esnext' ? undefined : programs.zig('library-entropy', { image: lib }),
+] = named
 const hosts = open(lib, binary, wasm, entropy)
 const { check } = hosts
 const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'

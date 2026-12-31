@@ -8,9 +8,11 @@ import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
 import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
+import * as programs from '../../../../tests/sdk/programs.ts'
 import type { Store as Storage } from './Runtime.js'
 import * as Store from './sqlite.ts'
 
+const program = programs.cell()
 const source = `
   const saved = await tools.append('B')
   const current = await tools.read('/w/log')
@@ -26,7 +28,7 @@ const wire = [{ id: 1, input: '"B"', tool: 'append' }]
 
 function native(lines: readonly object[]) {
   const input = lines.map(line => JSON.stringify({ id: effect.job, ...line }) + '\n').join('')
-  const text = child.execFileSync('zig-out/bin/zembed-cell', {
+  const text = child.execFileSync(program, {
     input, encoding: 'utf8', maxBuffer: 16 << 20, timeout: 10_000,
   })
   const replies = text.trim().split('\n').map(line => JSON.parse(line))

@@ -5,13 +5,10 @@ It checks both reports against independent expectations, including the absence o
 Only Wasm runs the additional connected workspace case.
 
 ```sh
-# Run all three images offline with Node 24, Zig and wasm-opt.
-zig build test-lib
-zig build test-lib -Dlib=web
-zig build test-lib -Dlib=node
+# Run all three images with Node 24 and the tools of blood/tools/host.sh.
+for lib in esnext web node; do node --no-warnings tests/lib/run.mjs $lib; done
 ```
 
-`test-hosts` covers the default image. The SDK job runs the other two.
 The [pins](../../oracle.lock) identify the sources below. No test downloads code.
 
 ## Each API owns its cases

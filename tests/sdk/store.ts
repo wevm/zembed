@@ -7,7 +7,9 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Runtime } from '../../bindings/ts/dist/index.js'
 import { sqlite } from '../../bindings/ts/dist/stores/index.js'
+import * as programs from './programs.ts'
 
+const claimant = process.argv[2] ? '' : programs.zig('sdk-store')
 const request = { sequence: 1, stream: 'review' }
 
 async function writer(file: string, cut: string) {
@@ -39,7 +41,7 @@ async function recover(cut: string) {
   const run = child.spawnSync(process.execPath, [import.meta.filename, file, cut], options)
   assert.equal(run.signal, 'SIGKILL', run.stderr.toString())
   const original = JSON.parse(fs.readFileSync(file + '.ref', 'utf8'))
-  child.execFileSync('zig-out/bin/sdk-store', [file, cut === 'reply' ? 'B' : 'A'], options)
+  child.execFileSync(claimant, [file, cut === 'reply' ? 'B' : 'A'], options)
   child.execFileSync('target/debug/examples/store_parity', [file], options)
   using db = new DatabaseSync(file)
   const store = sqlite(db, { key: input })

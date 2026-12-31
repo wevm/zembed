@@ -7,8 +7,10 @@ import * as path from 'node:path'
 import * as sqlite from 'node:sqlite'
 import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
+import * as programs from '../../../../tests/sdk/programs.ts'
 import * as Store from './sqlite.ts'
 
+const program = programs.cell()
 // Observe the winner, delivery order and input order independently. Never dispatch the edit.
 const source = `
   const tasks = [tools.next(0), tools.next(0), tools.next(0)]
@@ -32,7 +34,7 @@ function native(options: Run): Stop {
   const start = snapshot ? { thaw: Buffer.from(snapshot).toString('base64') } : { source }
   const lines = [start, ...replies.map(r => ({ call: r.id, value: r.value, failed: false }))]
   const input = lines.map(line => JSON.stringify({ id, ...line, snapshot: true }) + '\n').join('')
-  const run = child.spawnSync('zig-out/bin/zembed-cell', {
+  const run = child.spawnSync(program, {
     input, encoding: 'utf8', maxBuffer: 16 << 20, timeout: 10_000,
   })
   assert.ifError(run.error)
