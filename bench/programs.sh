@@ -25,8 +25,9 @@ program() {
   [ "$(uname -s)" != Linux ] || set -- --target "$(uname -m)-unknown-linux-musl"
   BLOOD_CPU=generic blood build "src/apps/$app" --release "$@" -o "$out" >&2
 }
+# Metrics run it on another machine than the one that built it, so it names no processor either.
 library_host() {
-  (cd bindings/zig && zig build "$1" -Doptimize=ReleaseSafe -Dlibrary="$(cd "$root" && host lib host esnext)" --prefix "$dir/zig")
+  (cd bindings/zig && zig build "$1" -Dcpu=baseline -Doptimize=ReleaseSafe -Dlibrary="$(cd "$root" && host lib host esnext)" --prefix "$dir/zig")
   mv "$dir/zig/bin/$1" "$dir/$1"
   rm -r "$dir/zig"
 }

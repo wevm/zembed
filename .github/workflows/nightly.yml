@@ -305,9 +305,9 @@ jobs:
         include:
           - { name: TypeScript, group: 'test:ts:e2e', outputs: 'core-*' }
           - { name: npm package, group: 'test:ts:package', outputs: 'core-*' }
-          - { name: parity, group: 'test:sdk:conformance', outputs: '{core-*,library}' }
+          - { name: parity, group: 'test:sdk:conformance', outputs: '{core-*,library,library-sqlite}' }
           - { name: crashes, group: 'test:crash', outputs: '{core-*,library,library-sqlite}' }
-          - { name: simulation, group: 'test:sdk:simulation', outputs: 'core-*' }
+          - { name: simulation, group: 'test:sdk:simulation', outputs: '{core-*,cell}' }
     timeout-minutes: 7
 
     steps:
