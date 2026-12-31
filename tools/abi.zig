@@ -101,6 +101,8 @@ const outputs = [_]Output{
     .{ .path = "bindings/rust/src/abi.rs", .write = writeRust },
     .{ .path = "bindings/ts/src/internal/Abi.ts", .write = writeTs },
     .{ .path = "bindings/swift/Sources/Zembed/ABI.swift", .write = writeSwift },
+    // The Zig package translates its own copy, so it needs no file outside its directory.
+    .{ .path = "bindings/zig/include/zembed.h", .write = writeC },
 };
 
 pub fn main(init: std.process.Init) !void {

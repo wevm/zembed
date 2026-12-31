@@ -9521,3 +9521,108 @@ test "sh: printf, awk and seq print each digit of a float" {
     , 0, "352\n00000\n402\n00e+00\n401\n1.5\n402\n403\n357\n1.5e-323 1\n" ++
         "1.7976931348623157e+308 1.0e-307 0e+00\n", "");
 }
+
+// Refuse every new allocation after seeding. A crossing range must go straight into
+// the caller's buffer. A failed large splice must leave the observation usable.
+test "files: windows, appends and small edits allocate nothing after seeding" {
+    var allocator = std.testing.FailingAllocator.init(gpa, .{});
+    var box = try Runtime.createLite(allocator.allocator(), io, .{
+        .tools = &.{sdk.fs(.{})},
+    });
+    defer box.deinit();
+    var data: [8195]u8 = @splat('x');
+    @memcpy(data[4094..4098], "1234");
+    @memcpy(data[8192..], "\nA\n");
+    try expect(try box.fs.writeFile(.{
+        .mode = .create,
+        .path = "a",
+        .data = &data,
+    }) == .committed);
+    @memcpy(data[8190..], "\n\xf0\x9f\x90\x88");
+    try expect(try box.fs.writeFile(.{
+        .mode = .create,
+        .path = "b",
+        .data = data[0..8193],
+    }) == .committed);
+    allocator.fail_index = allocator.alloc_index;
+    allocator.resize_fail_index = allocator.resize_index;
+    var buf: [4]u8 = undefined;
+    const tail: Runtime.Files.Lines = .{ .path = "b", .start_line = 2, .buffer = &buf };
+    try expectError(error.InvalidText, box.fs.readText(tail));
+    for (data[8193..]) |byte| {
+        try expect(try box.fs.appendFile(.{ .path = "b", .data = &.{byte} }) == .committed);
+    }
+    try expectEqualStrings(data[8191..], (try box.fs.readText(tail)).text);
+    const range: Runtime.Files.Read = .{ .path = "a", .offset = 4094, .buffer = &buf };
+    try expectEqualStrings("1234", try box.fs.readFile(range));
+    try expectError(error.Limit, box.fs.readText(.{ .path = "a", .buffer = &buf }));
+    const line = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = &buf });
+    try expectEqualStrings("A\n", line.text);
+    try expect(!allocator.has_induced_failure);
+    var edit: Runtime.Files.Edit = .{ .file = line.file, .old_text = "A", .new_text = &data };
+    try expectError(error.OutOfMemory, box.fs.edit(edit));
+    try expect(allocator.has_induced_failure);
+    edit.new_text = "B";
+    try expect(try box.fs.edit(edit) == .committed);
+    try expect(try box.fs.appendFile(.{ .path = "a", .data = "C" }) == .committed);
+    try expectEqualStrings("B\nC", try box.fs.readFile(.{ .path = "a", .offset = 8193, .buffer = &buf }));
+    try expectEqualStrings("1234", try box.fs.readFile(range));
+
+    // Three private pages already fit this replacement. Its last scalar spans two pages.
+    try expect(try box.fs.writeFile(.{
+        .mode = .replace,
+        .path = "a",
+        .data = &data,
+    }) == .committed);
+    const last = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = &buf });
+    try expectEqualStrings("🐈", last.text);
+    try expect(last.file.start_byte == 8191);
+    try expect(try box.fs.writeFile(.{
+        .mode = .replace,
+        .path = "a",
+        .data = "X\n",
+    }) == .committed);
+    try expectEqualStrings("X\n", (try box.fs.readText(.{ .path = "a", .buffer = &buf })).text);
+    try expectEqualStrings(data[8191..], (try box.fs.readText(tail)).text);
+}
+
+// Exhaust a slab mid-growth, then reuse the original version without another allocation.
+test "files: a replacement that fails leaves the original version for the next one" {
+    const boundary = 2 << 20;
+    const size = boundary + 3;
+    const input = try gpa.alloc(u8, size + (192 << 10));
+    defer gpa.free(input);
+    const buf = try gpa.alloc(u8, size);
+    defer gpa.free(buf);
+    @memset(input, 'x');
+    @memcpy(input[boundary - 2 .. size], "\n🐈");
+    var allocator = std.testing.FailingAllocator.init(gpa, .{});
+    var box = try Runtime.createLite(allocator.allocator(), io, .{
+        .tools = &.{sdk.fs(.{})},
+        .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
+    });
+    defer box.deinit();
+    const original = try box.fs.readText(.{ .path = "a", .buffer = buf });
+    try expect(std.mem.eql(u8, original.text, input[0..size]));
+    allocator.fail_index = allocator.alloc_index;
+    allocator.resize_fail_index = allocator.resize_index;
+    input[0] = 'y';
+    try expectError(error.OutOfMemory, box.fs.writeFile(.{
+        .mode = .replace,
+        .path = "a",
+        .data = input,
+    }));
+    try expectEqualStrings("x", try box.fs.readFile(.{ .path = "a", .buffer = buf[0..1] }));
+    input[63] = 0xff;
+    const change: Runtime.Files.WriteText = .{
+        .target = .{ .file = original.file },
+        .text = input[0..size],
+    };
+    try expectError(error.InvalidText, box.fs.writeText(change));
+    @memcpy(input[63..66], "文");
+    try expect(try box.fs.writeText(change) == .committed);
+    try expectEqualStrings(input[0..size], try box.fs.readFile(.{ .path = "a", .buffer = buf }));
+    const last = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = buf[0..4] });
+    try expectEqualStrings("🐈", last.text);
+    try expect(last.file.start_byte == boundary - 1);
+}

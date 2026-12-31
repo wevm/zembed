@@ -79,7 +79,8 @@ if [ $format = elf ]; then
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
     export BLOOD_CC="$work/cc/clang"
-  elif [ "${target##*-}" = musl ] && [ "$(uname -m)" != "$arch" ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
+  elif [ "${target##*-}" = musl ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
+    # No system holds musl's headers for every processor.
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
@@ -151,6 +152,16 @@ if [ $format = coff ]; then
     awk 'NR == FNR { own[$1]; next } !($1 in own)' "$work/defined" - >>"$work/names"
   set -- "$@" --remove-section=.drectve
   "$objcopy" --redefine-syms="$work/names" "$work/objects/abi.o" "$work/abi.o"
+fi
+if [ $format = elf ]; then
+  # Blood gives each place that can trap a section and a group of its own, which makes more sections
+  # than Zig 0.17.1's own linker reads (65,279). One section holds them here. Their strings keep
+  # theirs, which linkers merge.
+  echo 'SECTIONS { .blood_site : { INPUT_SECTION_FLAGS(!SHF_STRINGS) *(.blood_blame) } }' >"$work/sites.ld"
+  for object in "$work"/objects/*; do
+    zig ld.lld -r --force-group-allocation -T "$work/sites.ld" "$object" -o "$work/joined.o"
+    mv "$work/joined.o" "$object"
+  done
 fi
 for object in "$work"/objects/*; do "$objcopy" "$@" --redefine-syms="$work/names" "$object"; done
 [ $format != coff ] || mv "$work/abi.o" "$work/objects/abi.o"
