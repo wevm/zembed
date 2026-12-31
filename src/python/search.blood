@@ -155,23 +155,11 @@ priv fn search_aperiodic(reverse: bool, y: [u8], x: [u8], ell: u64, shift: u64) 
     .None
 }
 
-/// The byte index of a needle shorter than `TWO_WAY_MIN` in `hay` at or after `start`. A scan for
-/// the needle's last byte, which in UTF-8 text is a continuation byte rarer than a lead byte, finds
-/// each candidate, and then the whole needle compares. The comparisons stay below
-/// `needle.len * n`.
+/// The byte index of a needle shorter than `TWO_WAY_MIN` in `hay` at or after `start`.
 priv fn find_short(hay: [u8], needle: [u8], start: u64) -> Option<u64> {
     assert needle.len() < TWO_WAY_MIN
     if needle.len() == 0 { return if start <= hay.len() { .Some(start) } else { .None } }
     if needle.len() > hay.len() || start > hay.len() - needle.len() { return .None }
-    let last = needle.len() - 1
-    let first = needle[0]
-    let i = start + last
-    while true {
-        i = std.bytes.find_byte(hay, i, hay.len(), needle[last])
-        if i == hay.len() { return .None }
-        let at = i - last
-        if hay[at] == first && hay[at..i] == needle[..last] { return .Some(at) }
-        i += 1
-    }
-    .None
+    let at = scan.find(hay, start, hay.len(), needle)
+    if at == hay.len() { .None } else { .Some(at) }
 }

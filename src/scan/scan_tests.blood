@@ -1,0 +1,84 @@
+// The search agrees with one that compares the needle at each offset, on both sides of every step.
+namespace scan.scan_tests
+
+priv fn slow(text: [u8], from: u64, to: u64, needle: [u8]) -> u64 {
+    if to - from < needle.len() { return to }
+    for at in from..=to - needle.len() {
+        if text[at..at + needle.len()] == needle { return at }
+    }
+    to
+}
+
+/// A text of few letters, or a repeated run of them, holds many places that match a needle in part.
+priv fn draw_text(mut t: std.Tape) -> Vec<u8> {
+    let letters = 1 + t.pick(4)
+    let period = if t.bool() { 1 + t.pick(40) } else { 600 }
+    let unit = Vec.from_fn(period) { _ => 'a' + t.pick(letters).to_u8() }
+    let text = Vec.from_fn(t.pick(600)) { i => unit[i % period] }
+    for _ in 0..t.pick(4) { if !text.is_empty() { text[t.pick(text.len())] = 'z' } }
+    text
+}
+
+/// A part of the text, often with one byte changed, or letters of its own.
+priv fn draw_needle(mut t: std.Tape, text: [u8]) -> Vec<u8> {
+    let len = std.num.min(t.pick(if t.bool() { 12 } else { 80 }), text.len())
+    let at = t.pick(text.len() - len + 1)
+    let needle = text[at..at + len].to_vec()
+    if len > 0 && t.pick(3) == 0 { needle[t.pick(len)] = 'a' + t.pick(5).to_u8() }
+    needle
+}
+
+/// `late` gives the reference the last place instead.
+priv fn agrees(mut t: std.Tape, late: bool) -> bool {
+    let text = draw_text(mut t)
+    let needle = draw_needle(mut t, text)
+    let from = t.pick(text.len() + 1)
+    let to = from + t.pick(text.len() - from + 1)
+    let want = slow(text, from, to, needle)
+    while late && want < to && slow(text, want + 1, to, needle) < to { want = slow(text, want + 1, to, needle) }
+    scan.find(text, from, to, needle) == want
+}
+
+test "a search finds the first place" {
+    verify.property(seed: 1901, trials: 20_000) { mut t => agrees(mut t, false) }
+    let broken = verify.check(.{ name: "scan", seed: 1901, trials: 20_000 }) { mut t => agrees(mut t, true) }
+    verify.breaks("the last place", broken, .{}).assert_caught()
+}
+
+test "a needle is found at every offset of a vector" {
+    for len in [2u64, 3, 8, 9, 17, 40] {
+        let needle = Vec.from_fn(len) { i => 'b' + (i % 7).to_u8() }
+        for at in 0..300 {
+            let text: Vec<u8> = Vec.from_fn(300 + len) { _ => 'a' }
+            for i in 0..len { text[at + i] = needle[i] }
+            assert scan.find(text, 0, text.len(), needle) == at
+            assert scan.find(text, 0, at + len, needle) == at
+            assert scan.find(text, 0, at + len - 1, needle) == at + len - 1
+        }
+    }
+}
+
+/// Every second place of a text of `ab` agrees with it in all but the byte near the middle.
+priv fn near_miss(len: u64) -> Vec<u8> {
+    let out = pairs(len)
+    out[len / 4 * 2] = 'b'
+    out
+}
+
+priv fn pairs(len: u64) -> Vec<u8> { Vec.from_fn(len) { i => if i % 2 == 0 { 'a' } else { 'b' } } }
+
+test "a needle is found behind any number of near misses" {
+    let needle = near_miss(101)
+    for before in 0..80 {
+        let text = pairs(before * 2)
+        text.push_bytes(needle)
+        assert scan.find(text, 0, text.len(), needle) == before * 2
+    }
+}
+
+test "near misses cost linear time" {
+    // A comparison at each of these places would read 200 billion bytes.
+    let needle = near_miss(200_000)
+    let text = pairs(4_000_000)
+    assert scan.find(text, 0, text.len(), needle) == text.len()
+}

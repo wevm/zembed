@@ -4,6 +4,6 @@ Package {
     name: "shell"
     caps: []
     test_caps: [.Fs]
-    deps: [Dep { name: "files" }, Dep { name: "js" }, Dep { name: "libm" }, Dep { name: "python" }]
+    deps: [Dep { name: "files" }, Dep { name: "js" }, Dep { name: "libm" }, Dep { name: "python" }, Dep { name: "scan" }]
     test_deps: [Dep { name: "draws" }, Dep { name: "verify", source: .Blood }]
 }

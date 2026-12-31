@@ -716,9 +716,9 @@ enum Match {
 priv fn replace_in(window: [u8], r: Request, mut out: Vec<u8>) -> Match fails { Error } {
     let size = window.len()
     let step = r.a.len()
-    let first = std.bytes.find(window, 0, size, r.a)
+    let first = scan.find(window, 0, size, r.a)
     if first == size { return .None }
-    if std.bytes.find(window, first + step, size, r.a) == size { return .One(first) }
+    if scan.find(window, first + step, size, r.a) == size { return .One(first) }
     if !(r.op is .All) { return .Many }
     replace_all(window, r, MAX_FILE.to_u64(), mut out)?
     .All
@@ -728,17 +728,17 @@ priv fn replace_all(window: [u8], r: Request, most: u64, mut out: Vec<u8>) fails
     let size = window.len()
     let step = r.a.len()
     let count: u64 = 0
-    let at = std.bytes.find(window, 0, size, r.a)
+    let at = scan.find(window, 0, size, r.a)
     while at != size {
         count += 1
-        at = std.bytes.find(window, at + step, size, r.a)
+        at = scan.find(window, at + step, size, r.a)
     }
     let len = size - count * step + count * r.b.len()
     if len > most { fail .Limit }
     out.reserve(len)
     let from: u64 = 0
     while from < size {
-        at = std.bytes.find(window, from, size, r.a)
+        at = scan.find(window, from, size, r.a)
         out.push_bytes(window[from..at])
         if at == size { return }
         out.push_bytes(r.b)

@@ -1,5 +1,6 @@
 Package {
     name: "js"
     caps: []
+    deps: [Dep { name: "scan" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

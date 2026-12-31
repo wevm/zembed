@@ -1,0 +1,72 @@
+// `std.bytes.find` with vectors on every processor. LLVM 22 has no register for a `simd<bool, 32>`
+// that lives past a branch without AVX2: it keeps each lane in a byte of its own, on SSE2 and on
+// NEON. std's search holds four such masks across the branch of its loop, which made `indexOf` 2.4
+// times slower than Zig's on the processors of a release. The masks here are bytes, which every
+// target splits into its own vectors. Once the pinned compiler's std does the same, it replaces this.
+namespace scan
+
+/// The least number of possible offsets for a vector search.
+const LANES: u64 = 32
+const STEP: u64 = 4 * LANES
+/// Needles that `find_dense` cannot make slow: a wrong candidate costs at most two comparisons.
+const SHORT: u64 = 16
+/// How many wrong candidates agree in 8 bytes before their cost counts.
+const FREE_REJECTS: u64 = 16
+
+/// The offset of the first `needle` in `text[from..to]`, or `to` without one. An empty needle is at
+/// `from`. The time is linear in the text, whatever the needle.
+@inline
+pub fn find(text: [u8], from: u64, to: u64, needle: [u8]) -> u64
+    requires from <= to && to <= text.len()
+    ensures { at => at >= from && at <= to }
+{
+    let n = to - from
+    if needle.len() < 2 || n < needle.len() + LANES - 1 { return std.bytes.find(text, from, to, needle) }
+    from + find_dense(text[from..to], needle)
+}
+
+/// Compares the needle's two rarest bytes at every offset, and the whole needle where both agree.
+@inline(never)
+priv fn find_dense(text: [u8], needle: [u8]) -> u64 {
+    let m = needle.len()
+    let starts = text.len() - m + 1
+    assert starts >= LANES
+    // Two or three bytes have few pairs to rank.
+    let (i, j) = if m <= 3 { (0u64, m - 1) } else { std.bytes.find_pair_offsets(needle) }
+    let a = text[i..i + starts]
+    let b = text[j..j + starts]
+    let x = std.simd.u8x32.splat(needle[i])
+    let y = std.simd.u8x32.splat(needle[j])
+    let zero = std.simd.u8x32.splat(0)
+    let deep: u64 = 0
+    let at: u64 = 0
+    while at < starts {
+        // The last vector overlaps the one before it.
+        let base = std.num.min(at, starts - LANES)
+        let mask = std.simd.boolx32.bitmask(differ(a, b, base, x, y) == zero)
+        while mask != 0 {
+            let hit = base + mask.trailing_zeros().to_u64()
+            if std.bytes.eq(text[hit..hit + m], needle) { return hit }
+            if m > SHORT && text[hit..hit + 8] == needle[..8] {
+                deep += 1
+                // Such candidates compare more bytes than the scan does, so std searches in linear time.
+                if deep >= FREE_REJECTS && deep * m > 2 * hit { return std.bytes.find(text, hit + 1, text.len(), needle) }
+            }
+            mask &= mask - 1
+        }
+        at = base + LANES
+        while starts - at >= STEP {
+            let near = std.simd.u8x32.min(differ(a, b, at, x, y), differ(a, b, at + LANES, x, y))
+            let far = std.simd.u8x32.min(differ(a, b, at + 2 * LANES, x, y), differ(a, b, at + 3 * LANES, x, y))
+            if std.simd.boolx32.any(std.simd.u8x32.min(near, far) == zero) { break }
+            at += STEP
+        }
+    }
+    text.len()
+}
+
+/// Zero in each lane whose offset has both bytes.
+@inline(always)
+priv fn differ(a: [u8], b: [u8], at: u64, x: simd<u8, 32>, y: simd<u8, 32>) -> simd<u8, 32> {
+    (std.simd.u8x32.load(a, at) ^ x) | (std.simd.u8x32.load(b, at) ^ y)
+}

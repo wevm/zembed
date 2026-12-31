@@ -155,7 +155,7 @@ pub fn find(vm: js.Vm, s: u32, needle: u32, from: u32) -> Option<u32> {
     let hay = vm.heap.units(s)
     let pin = vm.heap.units(needle)
     if !hay.wide && !pin.wide {
-        let i = std.bytes.find(hay.bytes, from.to_u64(), n.to_u64(), pin.bytes)
+        let i = scan.find(hay.bytes, from.to_u64(), n.to_u64(), pin.bytes)
         return if i == n.to_u64() { .None } else { .Some(i.to_u32()) }
     }
     let first = pin.at(0)

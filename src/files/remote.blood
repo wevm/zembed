@@ -385,9 +385,9 @@ priv fn remote_change(current: [u8], r: Request, mut next: Vec<u8>) -> Status fa
     }
     if r.a.len() == 0 { fail .InvalidText }
     let window = current[start..end]
-    let first = std.bytes.find(window, 0, window.len(), r.a)
+    let first = scan.find(window, 0, window.len(), r.a)
     if first == window.len() { return .NoMatch }
-    if !(r.op is .All) && std.bytes.find(window, first + r.a.len(), window.len(), r.a) != window.len() { return .Ambiguous }
+    if !(r.op is .All) && scan.find(window, first + r.a.len(), window.len(), r.a) != window.len() { return .Ambiguous }
     next.push_bytes(current[0..start])
     replace_all(window, r, MAX_FILE.to_u64() - (size - window.len()), mut next)?
     next.push_bytes(current[end..])

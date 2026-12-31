@@ -47,7 +47,7 @@ pub fn index_of(s: [u8], c: u8) -> Option<u64> { index_from(s, 0, c) }
 pub fn find_text(s: [u8], from: u64, needle: [u8]) -> Option<u64> {
     if from + needle.len() > s.len() { return .None }
     if needle.is_empty() { return .Some(from) }
-    let at = std.bytes.find(s, from, s.len(), needle)
+    let at = scan.find(s, from, s.len(), needle)
     if at == s.len() { .None } else { .Some(at) }
 }
 
