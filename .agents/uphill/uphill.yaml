@@ -1,8 +1,8 @@
 # zembed's metrics, scored by Uphill (wevm/uphill). Cells keeps its historical series:
-# `zig build cell-metrics` runs the same cells on the engine and, once CELL_METRICS_ARGS names
-# their binaries, djs and ibex, and writes one subject per engine, such as
-# `zembed: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of each time and peak
-# memory. `zig build conventions` adds the no-unit-tests check to Zig testing. The packs
+# `bench metrics` runs the same cells on the engine and, once CELL_METRICS_ARGS names
+# their binaries (`--djs PATH --ibex PATH --wasm djs=PATH`), djs and ibex, and writes one subject
+# per engine, such as `zembed: cell-start 1.56ms`. Uphill runs it 5 times and takes the median of
+# each time and peak memory. Zig testing counts the unit tests of the Zig binding. The packs
 # at the end score the source against TigerStyle, the commit and prose conventions in AGENTS.md,
 # deslop's architecture lints, and the TypeScript and Rust binding conventions.
 #
@@ -12,7 +12,9 @@
 # `uphill check` fails while rules.md is out of date.
 #
 # Targets and accepted values live in uphill.baseline.yaml beside this file. Each target is the
-# best engine's value for Cells. Benchmarks uses per-case times and Wasm uses bench/budgets.zon.
+# best engine's value for Cells. Benchmarks uses per-case times and Wasm uses bench/budgets.txt.
+# METRIC_TOOLS holds the programs of each compared revision in REVISION/bin. Without it, a metric builds
+# those of the checkout with bench/programs.sh. METRIC_DRIVER names one `bench` for every revision.
 timeout: 20m
 
 cells:
@@ -23,10 +25,12 @@ cells:
     set -e
     if [ -n "$METRIC_TOOLS" ] && [ -z "$CELL_METRICS_ARGS" ]; then
       bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
-      "$bin/cell-metrics" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --wasm "zembed=$bin/zembed-cell.wasm"
     else
-      "${ZIG:-zig}" build cell-metrics -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}" $CELL_METRICS_ARGS
+      bin="${TMPDIR:-/tmp}/zembed-programs"
+      bench/programs.sh "$bin" cells wasm
     fi
+    "${METRIC_DRIVER:-$bin/bench}" metrics --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" \
+      --wasm "zembed=$bin/zembed-cell.wasm" $CELL_METRICS_ARGS
     if [ -z "$CELL_METRICS_ARGS" ]; then
       sed -i.bak 's/^zembed: //' "$UPHILL_METRICS"
       rm "$UPHILL_METRICS.bak"
@@ -38,7 +42,7 @@ cells:
   # 200 awaited nested calls in a row, from the cell's request to its last reply, per call.
   tool-call: { title: "Nested call round trip", weight: 10, description: "Hand a nested call to the host and resume on its answer without delay." }
   # Each workload: spawn to exit of a process that runs it. A workload whose output differs from
-  # the one bench/cells.zig records writes no value.
+  # the one bench/workloads.txt records writes no value.
   cpu-loop: { title: "CPU, numeric loop", weight: 5, description: "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path." }
   cpu-calls: { title: "CPU, calls", weight: 5, description: "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call." }
   cpu-json: { title: "CPU, JSON", weight: 5, description: "Parse and stringify JSON at the speed of the best engine." }
@@ -65,7 +69,6 @@ benchmarks:
     if [ -n "$METRIC_TOOLS" ]; then
       revision=$(git rev-parse HEAD)
       bin="$METRIC_TOOLS/$revision/bin"
-      driver="${METRIC_DRIVER:-$bin/cell-metrics}"
       if [ -n "$METRIC_SAMPLES" ]; then
         # Consume exactly one isolated sample per round, in pair order.
         set -- "$METRIC_SAMPLES/$revision-"*
@@ -73,10 +76,11 @@ benchmarks:
         rm "$1"
         export METRIC_PASS=shared
       fi
-      "$driver" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm"
     else
-      "${ZIG:-zig}" build bench-metrics -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}"
+      bin="${TMPDIR:-/tmp}/zembed-programs"
+      bench/programs.sh "$bin" cells wasm
     fi
+    "${METRIC_DRIVER:-$bin/bench}" execution "$bin/zembed-cell.wasm" --zembed "$bin/zembed-cell" --snap "$bin/cell-snap"
   native:
     title: "Native execution"
     description: "Keep native elapsed time and session CPU within each workload's budget."
@@ -111,8 +115,8 @@ wasm:
     if [ -n "$METRIC_TOOLS" ]; then
       bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
     else
-      "${ZIG:-zig}" build wasm wasm-ts -j4 -Dwasm-opt="${WASM_OPT:-wasm-opt}"
-      bin=zig-out/bin
+      bin="${TMPDIR:-/tmp}/zembed-programs"
+      bench/programs.sh "$bin" wasm
     fi
     js=$(wc -c < "$bin/zembed-cell.wasm")
     ts=$(wc -c < "$bin/zembed-cell-ts.wasm")
@@ -123,19 +127,17 @@ wasm:
 shells:
   title: "Shells"
   description: "Run shell scripts in Zembed's runtime through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors."
-  # `zig build shell-metrics` runs the cases bench/shells/cases.txt marks `metric`, each in a fresh
-  # process, and checks stdout and status against bash 5.3. A case that differs writes no value. A
-  # revision without the shell benchmark records nothing.
+  # `bench shells` runs the cases bench/shells/cases.txt marks `metric`, each in a fresh
+  # process, and checks stdout and status against bash 5.3. A case that differs writes no value.
   run: |
     set -e
     if [ -n "$METRIC_TOOLS" ]; then
       bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
-      if [ -x "$bin/shell-metrics" ]; then
-        "$bin/shell-metrics" --zembed "$bin/bench-shell-host" --metrics
-      fi
     else
-      "${ZIG:-zig}" build shell-metrics -j4
+      bin="${TMPDIR:-/tmp}/zembed-programs"
+      bench/programs.sh "$bin" shells
     fi
+    "${METRIC_DRIVER:-$bin/bench}" shells --zembed "$bin/bench-shell-host" --metrics yes
   # Runtime creation and the script for a cold case, or the median later run for a warm one.
   shell-exec:
     title: "Shell execution"
@@ -183,8 +185,17 @@ documentation:
 zig-testing:
   # The Rust pack owns testing.unit-tests. Keep the Zig producer in its own category.
   title: "Zig testing"
-  run: "${ZIG:-zig} build conventions"
-  # One item per Zig file under src, which passes without a named test outside the fuzz tests.
+  run: |
+    set -e
+    for file in $(git ls-files 'bindings/zig/src/*.zig'); do
+      count=$(grep '^ *test "' "$file" | grep -vc '^ *test "fuzz:' || true)
+      if [ "$count" -eq 0 ]; then
+        echo "unit-tests $file pass"
+      else
+        echo "unit-tests $file fail note \"unit tests: $count\""
+      fi
+    done >> "$UPHILL_METRICS"
+  # One item per Zig file of the binding, which passes without a named test outside the fuzz tests.
   unit-tests:
     title: "No unit tests"
     description: "Write no unit tests. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing)."
