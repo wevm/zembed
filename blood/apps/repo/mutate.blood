@@ -229,7 +229,7 @@ fn evidence_of(text: str) -> str {
         if line.is_empty() { continue }
         // `blood test` names the test in the line above, as `NAME (depth 0, Direct) native`.
         if line.starts_with("fail cases=") { return "${last.split(" (depth ")[0]}: $line" }
-        for word in ["trap:", "assert", "failed", "FAIL", "error", "refused"] {
+        for word in ["rejected", "trap:", "assert", "failed", "FAIL", "error", "refused"] {
             if line.contains(word) { return line.clone() }
         }
         last = line.clone()

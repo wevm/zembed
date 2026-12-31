@@ -128,6 +128,8 @@ fn law_problems(packet: Packet, law: Law, mut cited: Vec<str>, mut problems: Vec
     }
     if packet.model_only { return }
     let bugs = tokens_of(law.line, "`code:")
+    // A Blood table may plant bugs that the Zig table, which the law cites, has not.
+    if packet.blood { for m in packet.mutations { if m.breaks == id && !has(bugs, m.id) { bugs.push(m.id.clone()) } } }
     if bugs.is_empty() { problems.push("$id: names no code mutation") }
     for name in bugs {
         if mutation_named(packet.mutations, name) is .None { problems.push("$id: code mutation $name is not in the packet's table") }
