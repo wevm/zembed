@@ -11,9 +11,10 @@ family=${1%%-*}
 mkdir -p "$include" "$libs"
 for name in any-linux-any "$family-linux-any" generic-musl "$1"; do cp -R "$source/$name/." "$include"; done
 
-# Zig keeps musl as source and builds it for a link, whose command names the files.
+# Zig keeps musl as source and builds it for a link, whose command names the files. With a cold cache, the
+# commands of those builds come first.
 echo 'int main(void) { return 0; }' >"$2/main.c"
-zig build-exe -target "$1" -lc --verbose-link "$2/main.c" -femit-bin="$2/main" 2>&1 | tr ' ' '\n' >"$2/files"
+zig build-exe -target "$1" -lc --verbose-link "$2/main.c" -femit-bin="$2/main" 2>&1 | grep '^ld\.lld ' | tail -n 1 | tr ' ' '\n' >"$2/files"
 cp "$(grep '/crt1\.o$' "$2/files")" "$libs/crt1.o"
 {
   echo "create $libs/libc.a"
