@@ -74,7 +74,10 @@ fi
 # cell and the Wasm modules: 1.1 MB of a static program, whose linker cannot drop them.
 # A library runs on every processor of its architecture.
 export BLOOD_CPU=generic
-set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
+set -- -std=gnu23 -O2 -fdata-sections -Wall -I"$root/include"
+# For Windows, Clang would put the unwind table of each such section in a COMDAT without a symbol, which
+# Microsoft's linker refuses (LNK1143).
+[ $format = coff ] || set -- "$@" -ffunction-sections
 [ "$sqlite" = 0 ] || set -- "$@" -DZEMBED_SQLITE
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 
