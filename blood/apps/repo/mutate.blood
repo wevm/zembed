@@ -6,14 +6,17 @@
 //         "check": ["test", "files", "-k", "takeover packet"]
 //     }]}
 //
-// - `check` is the arguments of `blood`, which runs in WORKSPACE. After `--`, the caller names another
-//   command, which runs in the root before the arguments: `-- zig build` for the Zig engine, and
+// - `check` is the arguments of `blood`, which runs in WORKSPACE, or a program of the tree by its
+//   path from the root, where it runs. After `--`, the caller names another command, which runs in the
+//   root before the arguments: `-- zig build` for the Zig engine, and
 //   `-- specs/javascript/018-cells/lean/proofs_check.sh lean` for the Lean proofs, whose tables hold
 //   no check. ZEMBED_MUTANT names the patched file.
 // - Each distinct check passes on the unpatched copy first, or every catch would mean nothing.
 // - A mutant that does not compile is a miss, not a catch: BUILD_REFUSED, or a package that
 //   `blood check` refuses. So is a check that something kills, which reads like a caught bug.
 // - A mutant that runs far longer than the unpatched check hangs, which is a catch.
+// - A bug that Blood's types rule out holds the compiler's error in `refused`. `blood check` has to
+//   refuse the planted package with that text, so a bug that becomes possible is a miss.
 // - A bug that no host can reach holds the reason in `unreachable`, which the run prints.
 // - `--shard I/N` takes the bugs I, I + N and so on, for CI.
 //
@@ -38,7 +41,7 @@ const MUTATE_USAGE: str = "usage: repo mutate TABLE [--only ID] [--shard I/N] [-
 struct Plan { table: Mutations, only: str, index: u64, count: u64, prefix: Vec<str> }
 
 @derive(Copy, Eq, Show)
-enum Outcome { Pass, Caught, Hung, Unbuilt, Killed }
+enum Outcome { Pass, Caught, Hung, Unbuilt, Killed, Refused }
 
 fn mutate(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let plan = plan_of(args)?
@@ -108,6 +111,10 @@ fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, 
             skipped += 1
             continue
         }
+        if !m.refused.is_empty() {
+            if !plant(plan, m, tree, 0)? { missed += 1 }
+            continue
+        }
         if m.check.is_empty() && plan.prefix.is_empty() {
             std.sys.Stdio.eprintln("FAIL ${m.id}: names no check")
             missed += 1
@@ -130,9 +137,14 @@ fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, 
 }
 
 fn label_of(plan: Plan, m: Mutation) -> str {
-    let words: Vec<str> = if plan.prefix.is_empty() { ["blood"] } else { plan.prefix.clone() }
+    let words: Vec<str> = if in_workspace(plan, m) { ["blood"] } else { plan.prefix.clone() }
     for arg in m.check { words.push(arg.clone()) }
     std.text.join(words, " ")
+}
+
+/// Whether the check is the arguments of `blood`.
+fn in_workspace(plan: Plan, m: Mutation) -> bool {
+    plan.prefix.is_empty() && !m.check.is_empty() && !m.check[0].contains("/")
 }
 
 /// Plants one bug, runs its check and restores the file. Returns whether the check caught it.
@@ -147,15 +159,17 @@ fn plant(plan: Plan, m: Mutation, tree: str, clean_ms: u64) -> bool needs { std.
     }
     write_in_place(path, original.replace(m.find, m.replace))?
     // The first build after a patch takes longer than the unpatched check, whose caches were warm.
-    let outcome = try outcome_of(plan, m, tree, clean_ms * 4 / 1000 + 600)
+    let ended = try outcome_of(plan, m, tree, clean_ms * 4 / 1000 + 600)
     write_in_place(path, original)?
     let label = label_of(plan, m)
     let name = "${m.id} (${m.breaks})"
-    let (caught, text) = match outcome? {
-        .Caught => (true, "ok   $name caught by $label"),
+    let (outcome, evidence) = ended?
+    let (caught, text) = match outcome {
+        .Caught => (true, "ok   $name caught by $label: $evidence"),
+        .Refused => (true, "ok   $name refused by the compiler: ${m.refused}"),
         .Hung => (true, "ok   $name caught by $label, which hangs"),
         .Pass => (false, "FAIL $name: $label did not catch it"),
-        .Unbuilt => (false, "FAIL $name: the mutant does not build"),
+        .Unbuilt => (false, "FAIL $name: the mutant does not build: $evidence"),
         .Killed => (false, "FAIL $name: something killed $label"),
     }
     std.sys.Stdio.eprintln(text)
@@ -175,7 +189,7 @@ fn run_check(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Checked needs 
     let file = target_of(plan.table, m)
     let args: Vec<str> = ["--kill-after=5", "$seconds", "env", "ZEMBED_MUTANT=$tree/$file"]
     let dir = tree.clone()
-    if plan.prefix.is_empty() {
+    if in_workspace(plan, m) {
         args.push("blood")
         dir = "$tree/$WORKSPACE"
     }
@@ -185,15 +199,42 @@ fn run_check(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Checked needs 
     Checked { status: code_of_exit(output.status), text: "${output.stdout}${output.stderr}", elapsed_ms: output.elapsed_ms }
 }
 
-fn outcome_of(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Outcome needs { std.sys.Process } fails { Fault } {
+/// How the check of a planted bug ended, and the line of its output that shows it.
+fn outcome_of(plan: Plan, m: Mutation, tree: str, seconds: u64) -> (Outcome, str) needs { std.sys.Process } fails { Fault } {
+    let package = package_dir(target_of(plan.table, m))
+    if !m.refused.is_empty() {
+        let built = check_package(package, tree)?
+        if built.status == 0 { return (.Pass, "") }
+        return if built.text.contains(m.refused) { (.Refused, "") } else { (.Unbuilt, evidence_of(built.text)) }
+    }
     let checked = run_check(plan, m, tree, seconds)?
     let outcome = outcome_from(checked.status, checked.text)
-    if outcome != .Caught { return outcome }
-    let package = package_dir(target_of(plan.table, m))
-    if package.is_empty() { return outcome }
+    let evidence = evidence_of(checked.text)
+    if outcome != .Caught || package.is_empty() { return (outcome, evidence) }
     // A program's build fails with the same code as a caught bug.
-    let built = capture("blood", ["check", package], "$tree/$WORKSPACE", 0)?
-    if code_of_exit(built.status) == 0 { outcome } else { .Unbuilt }
+    let built = check_package(package, tree)?
+    if built.status == 0 { (outcome, evidence) } else { (.Unbuilt, evidence_of(built.text)) }
+}
+
+fn check_package(move package: str, tree: str) -> Checked needs { std.sys.Process } fails { Fault } {
+    let output = capture("blood", ["check", package], "$tree/$WORKSPACE", 0)?
+    Checked { status: code_of_exit(output.status), text: "${output.stdout}${output.stderr}", elapsed_ms: output.elapsed_ms }
+}
+
+/// The first line that names a failure, after the test that failed, or else the last line.
+fn evidence_of(text: str) -> str {
+    let last = ""
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        // `blood test` names the test in the line above, as `NAME (depth 0, Direct) native`.
+        if line.starts_with("fail cases=") { return "${last.split(" (depth ")[0]}: $line" }
+        for word in ["trap:", "assert", "failed", "FAIL", "error", "refused"] {
+            if line.contains(word) { return line.clone() }
+        }
+        last = line.clone()
+    }
+    last
 }
 
 /// How a check ended, from its exit code and what it printed. `zig build` exits 1 for a compile error

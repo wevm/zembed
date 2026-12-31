@@ -3,7 +3,7 @@ namespace repo
 
 fn packet_of(bugs: Vec<Mutation>) -> Packet {
     Packet {
-        definitions: "\nEarly ==\n", mutations: bugs.clone(), model_only: false,
+        definitions: "\nEarly ==\n", mutations: bugs.clone(), model_only: false, blood: false,
         rows: [Row { spec: "Turn", config: "turn-mutation-late-start", expect: "Early", deep: false }],
     }
 }
@@ -33,6 +33,34 @@ test "trace: a law names an invariant, both mutations and a test" {
         assert law_faults(line.replace("lab:", "unit:"), packet).len() == 1
         assert law_faults("- **L1. A.**", packet).len() == 4
     }
+}
+
+fn named(name: str) -> Vec<Named> needs { std.test.Asserts } {
+    let place = test_place("blood", name) ?? { assert false; return [] }
+    [Named { place, kind: "blood", name: name.clone() }]
+}
+
+fn uncovered(packet: Packet, tests: Vec<Named>) -> u64 {
+    let problems: Vec<str> = []
+    coverage_problems(packet, "L1", ["late", "early"], tests, mut problems)
+    problems.len()
+}
+
+test "trace: each planted bug of a Blood table runs a test of its law" {
+    let check: Vec<str> = ["test", "files", "-k", "every law"]
+    let packet = packet_of([bug_of("late", check), bug_of("early", check)])
+    packet.blood = true
+    let tests = named("files/takeover_tests#every law holds")
+    assert uncovered(packet, tests) == 0
+    // A test that no bug runs.
+    for t in named("files/takeover_tests#a volume") { tests.push(t.clone()) }
+    assert uncovered(packet, tests) == 1
+    packet.mutations[1].check = ["test", "files", "-k", "a volume"]
+    assert uncovered(packet, tests) == 0
+    packet.mutations[1].check = ["test", "js"]
+    assert uncovered(packet, tests) == 2
+    packet.mutations[1].refused = "has no field"
+    assert uncovered(packet, tests) == 1
 }
 
 test "trace: a Blood check runs the law's test" {

@@ -15,6 +15,13 @@ test "mutate: only a failed check is a catch" {
     assert package_dir("blood/pages/pages.c") == ""
 }
 
+test "mutate: the evidence names the test and its failure" {
+    let out = "query-v2 test\n\nfiles.takeover.every law (depth 0, Direct) native\n  fail cases=1: blood trap: assertion_failed\n\nlisted=0"
+    assert evidence_of(out) == "files.takeover.every law: fail cases=1: blood trap: assertion_failed"
+    assert evidence_of("ok: built\nseed 3 failed: two replies\n") == "seed 3 failed: two replies"
+    assert evidence_of("one\n\ntwo\n") == "two"
+}
+
 /// Runs a table on a folder whose check passes when the file holds `good`. Another word names the
 /// exit code of the check.
 fn planted(good: str, code: Vec<Mutation>) -> Result<u64, Fault> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.test.Asserts } {
