@@ -18,7 +18,7 @@ pub struct Window {
     owner: u32
     code: u64
     /// The offset of the last instruction.
-    code_last: u64
+    code_last: u32
     vals: u32
     count: u32
     consts: u32
@@ -49,7 +49,7 @@ priv fn Window.literal(w: Window, vm: Vm, i: u64) -> Value {
 /// lies before the code, and one comparison checks that none lies past it.
 @inline(always)
 pub fn Window.word(w: Window, vm: Vm, ip: u64) -> u64 {
-    assert ip <= w.code_last
+    assert ip <= w.code_last.to_u64()
     vm.heap.load(ip)
 }
 
@@ -148,7 +148,7 @@ pub fn Vm.window_of(vm: Vm, site: u32, vals: Vals) -> Window {
     Window {
         owner: e.code,
         code: e.bytecode.at.to_u64(),
-        code_last: e.bytecode.at.to_u64() + e.bytecode.n.to_u64() - 8,
+        code_last: e.bytecode.at + e.bytecode.n - 8,
         vals: vals.at,
         count: vals.n,
         consts: e.consts.at,

@@ -170,7 +170,7 @@ priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
 /// exact list or tuple, or a store of one to a slice of an exact list. Returns the fuel both charge,
 /// with the bytes that `exec` allocates for them, or 0 to leave both to `exec`.
 pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> u64 {
-    if w.code + pc + 8 > w.code_last { return 0 }
+    if w.code + pc + 8 > w.code_last.to_u64() { return 0 }
     let next: python.code.Op = OPS[w.word_at(vm, pc + 8) & 0xFF]
     if next != .BinarySubscr && next != .StoreSubscr { return 0 }
     let .Some(bounds) = vm.slice_bounds(w.range(sp - parts, sp)) else { return 0 }
