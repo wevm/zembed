@@ -1,0 +1,101 @@
+{
+  "about": "Planted bugs in what the shell reports of a script before it runs, each against a property of the simulation in blood/shell/inspect_sim_tests.blood. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "blood/shell/survey/inspector.blood",
+  "code": [
+    {
+      "id": "cd_ignored",
+      "breaks": "precise: a command reachable only after cd resolves against the directory cd entered",
+      "find": "        ins.state.cwd = ins.after_cd(mut sh, w.argv)\n",
+      "replace": "        let _ = ins.after_cd(mut sh, w.argv)\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "function_shadow_missed",
+      "breaks": "covered: a function defined before a call shadows the utility of its name",
+      "find": "        if ins.defined.has(name) { return .Function }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "branch_function_trusted",
+      "breaks": "covered: a function defined in a branch leaves its name dynamic",
+      "find": "if ins.any_unset || !site.straight || ins.defs.entries[at].value.other > 0 {",
+      "replace": "if ins.any_unset || !site.straight && ins.defs.entries[at].value.straight > 0 {",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "substitutions_skipped",
+      "breaks": "covered: the commands of a substitution appear in the report",
+      "file": "blood/shell/survey/walk.blood",
+      "find": "    for s in spans { list.push(.Sub { raw: s, quoted: raw[s.at - word.raw.at] == '`' && shell.quoted_at(raw, s.at - word.raw.at), line }) }\n",
+      "replace": "    let _ = line\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "options_unchecked",
+      "breaks": "expected: an unsupported option of a supported utility is reported unsupported",
+      "find": "=> ins.probe(mut sh, argv)?\n",
+      "replace": "=> .Some(!argv.is_empty())\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "grants_ignored",
+      "breaks": "expected: a redirection to a path outside the grants is reported denied",
+      "find": "    if !sh.has_volume() { return false }\n    let access",
+      "replace": "    if !full.is_empty() { return true }\n    if !sh.has_volume() { return false }\n    let access",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "created_names_ignored",
+      "breaks": "covered: a file a utility names and creates may be the command PATH finds",
+      "find": "    if !ins.state.wrote && !ins.may_name(full) { return false }\n",
+      "replace": "    if !ins.state.wrote { return false }\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "python_ignored",
+      "breaks": "covered: spawn's host runs python -c in the runtime, which reports as a utility",
+      "find": "    let python = ins.options.python && (name == b\"python\" || name == b\"python3\")\n",
+      "replace": "    let python = false\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "left_ignored",
+      "breaks": "covered: spawn sends a listed python3 to the host before the runtime's Python",
+      "find": "    for h in sh.k.hidden { if h[..] == name { return .Unknown } }\n",
+      "replace": "",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "python_in_exec",
+      "breaks": "covered: exec has no host, so python -c is unknown there",
+      "find": "ins.options.python && (name ==",
+      "replace": "(name ==",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "python_source_to_host",
+      "breaks": "covered: spawn's host runs python -c with a source in the runtime",
+      "file": "blood/shell/host.blood",
+      "find": "{ return argv.len() >= 3 }",
+      "replace": "{ return argv.len() >= 4 }",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "python_script_to_host",
+      "breaks": "covered: spawn's host runs python with a script's path in the runtime",
+      "file": "blood/shell/host.blood",
+      "find": "    flag == b\"-\" || !flag.is_empty() && flag[0] != '-'\n",
+      "replace": "    flag == b\"-\"\n",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    },
+    {
+      "id": "classify_stream_as_host",
+      "breaks": "covered: a stream utility such as rev classifies as the utility dispatch runs",
+      "file": "blood/shell/command.blood",
+      "find": " || find_stream(name) is .Some(_) { return .Utility }",
+      "replace": " { return .Utility }",
+      "check": ["test", "shell", "-k", "a report covers each command a run reaches, with its verdicts"]
+    }
+  ]
+}
