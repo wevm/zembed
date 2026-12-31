@@ -152,13 +152,42 @@ jobs:
           path: programs.tar
           retention-days: 1
 
+  # The C runtime of the extensions takes half of a module's build, which has 7 minutes with its cases.
+  capi-objects:
+    name: Linux · C API objects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          blood: 'false'
+          zig: capi-wasm
+
+      - name: Compile objects
+        run: |
+          tools/copy.sh "$RUNNER_TEMP/tree"
+          tools/pyext/apply.sh "$RUNNER_TEMP/tree" tests/python/capi/ext -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
+          tar -cf objects.tar .zig-cache
+
+      - name: Upload objects
+        uses: actions/upload-artifact@v4
+        with:
+          name: capi-objects
+          path: objects.tar
+          retention-days: 1
+
   # The Linux suites outside Verify, one per job: the committed fuzz corpora and the recordings of
   # v0.46.1, every Intl parity case, the Wasm hosts, the libraries of each image, the size budgets, and the C
   # API bridge: in process, with its runtime, then end to end through a native core's C ABI and a wasm
   # core's TypeScript SDK.
   linux:
     name: Linux · ${{ matrix.name }}
-    needs: [outputs, core, programs]
+    needs: [outputs, core, programs, capi-objects]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     strategy:
@@ -191,6 +220,16 @@ jobs:
         with:
           names: ${{ matrix.outputs }}
           programs: 'true'
+
+      - name: Download objects
+        if: matrix.group == 'test:capi:wasm'
+        uses: actions/download-artifact@v4
+        with:
+          name: capi-objects
+
+      - name: Unpack objects
+        if: matrix.group == 'test:capi:wasm'
+        run: tar -xf objects.tar
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
