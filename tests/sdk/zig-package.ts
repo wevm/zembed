@@ -23,14 +23,15 @@ const run = (file: string, args: readonly string[], cwd = '.') =>
 
 // The release's library, under the name that build.zig derives from the target and image.
 const [, , tag = 'v0.0.0', archives] = process.argv
+const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+const triple = `${arch}-${process.platform === 'darwin' ? 'apple-darwin' : 'unknown-linux-gnu'}`
+const asset = `zembedcore-${tag}-${triple}-esnext.tar.gz`
 fs.mkdirSync(release)
-if (archives) fs.cpSync(archives, release, { recursive: true })
+// The consumer links this machine's library alone, and Zig takes 7 s for each one it pins.
+if (archives) fs.copyFileSync(path.join(archives, asset), path.join(release, asset))
 else {
-  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-  const triple = `${arch}-${process.platform === 'darwin' ? 'apple-darwin' : 'unknown-linux-gnu'}`
   fs.copyFileSync(programs.library({ sqlite: false }), path.join(temp.path, 'libzembedcore.a'))
-  const asset = path.join(release, `zembedcore-${tag}-${triple}-esnext.tar.gz`)
-  run('tar', ['-czf', asset, '-C', temp.path, 'libzembedcore.a'])
+  run('tar', ['-czf', path.join(release, asset), '-C', temp.path, 'libzembedcore.a'])
 }
 
 // The release commit pins the libraries in build.zig.zon, and GitHub packs that commit.
