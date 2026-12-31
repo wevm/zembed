@@ -1,0 +1,139 @@
+// Ports tests/labs/fuel_lab.zig at e9cc2e9a: conformance of the run protocol's fuel
+// (`cell.run_protocol`) with the executable model in specs/javascript/018-cells/lean/Fuel.lean. The
+// theorem `sliced_matches_unsliced` proves that a sliced run ends as an unsliced one. The lab
+// enumerates programs of up to 5 steps over an instruction and matches of 1 to 3 units, every
+// budget up to 6 and every slice up to 4, and drives each through `step` on an engine model. Lean
+// answers the same cases, and each result must equal both Lean's unsliced and sliced results. This
+// follows AWS's differential testing of Cedar against its Lean model (arXiv 2407.01688).
+//
+// The engine model is the fuel rule of `js.run` and `js.strings`: an instruction polls, and stops
+// the run before it runs when the fuel is spent. A match spends `k` units, from the overdraft past
+// the fuel, and stops the run with nothing left when the two hold less.
+namespace js_sim
+
+const MOST_STEPS: u32 = 5
+const MOST_BUDGET: u64 = 6
+const MOST_SLICE: u64 = 4
+const CASES_PATH: str = "/tmp/zembed-fuel-cases.txt"
+
+/// How a run ends, in the words of Fuel.lean: done with the budget left, or failed with that many
+/// steps not yet run.
+@derive(Copy, Eq)
+enum Ending { Done(u64), Failed(u64) }
+
+fn Ending.word(e: Ending) -> str {
+    match e {
+        .Done(left) => "d$left",
+        .Failed(n) => "f$n",
+    }
+}
+
+/// The engine's part of a run: the steps, where the first 0 is an instruction and `k` above 0 a
+/// match of `k` units, and the fuel it holds.
+struct Engine { steps: Vec<u64>, pc: u64 = 0, fuel: u64 = 0, over: u64 = 0 }
+
+/// Runs steps until the program or the fuel ends.
+fn Engine.go(mut e: Engine) -> cell.run_protocol.Outcome {
+    while e.pc < e.steps.len() {
+        let k = e.steps[e.pc]
+        if k == 0 {
+            if e.fuel == 0 { return .OutOfFuel }
+            e.fuel -= 1
+        } else {
+            if e.fuel + e.over < k {
+                e.fuel = 0
+                e.over = 0
+                return .OutOfFuel
+            }
+            e.over -= k.saturating_sub(e.fuel)
+            e.fuel = e.fuel.saturating_sub(k)
+        }
+        e.pc += 1
+    }
+    .Value
+}
+
+/// Runs `steps` with `budget` in slices of `slice`, or 0 for none, through the run protocol.
+fn ending(steps: Vec<u64>, budget: u64, slice: u64) -> Ending {
+    let state = cell.run_protocol.State { slice }
+    let plan = cell.run_protocol.step(mut state, .Start(budget))
+    let e = Engine { steps: steps.clone() }
+    // Each pause takes at least one unit into the slice, so the runs are bounded.
+    for _ in 0..4 * (MOST_BUDGET + MOST_STEPS.to_u64()) + 4 {
+        match plan {
+            .Run { stage, fuel } => {
+                if fuel is .Some(f) {
+                    e.fuel = f.fuel
+                    e.over = f.overdraft
+                }
+                let jobs = stage == .Jobs
+                let outcome = if jobs { cell.run_protocol.Outcome.Value } else { e.go() }
+                plan = cell.run_protocol.step(mut state, .Ran { outcome, left: e.fuel + e.over, settled: if jobs { .Fulfilled } else { .Pending } })
+            },
+            .Stop(stop) => match stop.phase {
+                .Paused => { plan = cell.run_protocol.step(mut state, .Proceed(e.fuel + e.over)) },
+                .Done => { return .Done(e.fuel + e.over) },
+                .Failed => {
+                    assert stop.reason == .Budget
+                    return .Failed(e.steps.len() - e.pc)
+                },
+                _ => { assert false },
+            },
+            .Write | .Refused => { assert false },
+        }
+    }
+    assert false
+    .Failed(0)
+}
+
+struct Lab { cases: Vec<str> = [], expected: Vec<str> = [] }
+
+fn enumerate() -> Lab {
+    let lab = Lab {}
+    for len in 0..=MOST_STEPS {
+        for code in 0..1u32 << (2 * len) {
+            let steps: Vec<u64> = []
+            let words = ""
+            let rest = code
+            for _ in 0..len {
+                let k = rest % 4
+                steps.push(k.to_u64())
+                words.push(if k == 0 { " i" } else { " $k" })
+                rest /= 4
+            }
+            for budget in 0..=MOST_BUDGET {
+                let whole = ending(steps, budget, 0).word()
+                for slice in 0..=MOST_SLICE {
+                    lab.cases.push("$slice $budget$words")
+                    let sliced = if slice == 0 { "-" } else { ending(steps, budget, slice).word() }
+                    lab.expected.push("$whole $sliced")
+                }
+            }
+        }
+    }
+    lab
+}
+
+/// Compares every case with Lean's answers and returns the program's exit code.
+fn fuel_lab(lean: str, model: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let lab = enumerate()
+    std.sys.Fs.write(CASES_PATH, std.bytes.of_str(std.text.join(lab.cases, "\n")))?
+    let command = std.sys.command(lean)
+    for word in ["--run", model.clone(), CASES_PATH] { std.sys.arg(mut command, word) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(command)
+    let .Some(output) = ran else {
+        std.sys.Stdio.eprintln("fuel lab: $lean failed")
+        return 1
+    }
+    let answers = std.text.from_utf8_lossy(output.stdout)
+    let lines = answers.lines()
+    let wrong: u64 = 0
+    for i in 0..lab.cases.len() {
+        let got = if i < lines.len() { lines[i].clone() } else { "" }
+        if got == lab.expected[i] { continue }
+        wrong += 1
+        if wrong <= 10 { std.sys.Stdio.eprintln("case ${lab.cases[i]}: blood ${lab.expected[i]}, lean $got") }
+    }
+    std.sys.Stdio.eprintln("fuel lab: ${lab.cases.len()} cases, $wrong mismatches")
+    if wrong == 0 { 0 } else { 1 }
+}

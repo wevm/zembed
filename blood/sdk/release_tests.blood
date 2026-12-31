@@ -1,0 +1,184 @@
+// Resumes or refuses each checkpoint under tests/checkpoints, as specs/core/010-versioning promises
+// (tests/checkpoints/check.zig). Each folder holds what one release wrote: `v<spec>` for a spec
+// version, and `zcp4` for the format before versions. A fixture's header decides its outcome:
+// another format, spec version or engine must refuse with that reason, and any other fixture must
+// resume and end with the result that its scenario states by hand. The folder of the current spec
+// version must hold every scenario: `ZEMBED_CHECKPOINTS_WRITE=1 blood test sdk/release_tests.blood`
+// writes them, for a new spec version alone.
+namespace sdk
+
+/// A run that stops at one host call, the reply the resumed run receives, and its value.
+struct Scenario { name: str, language: Interpreter, source: str, reply: str, result: str }
+
+priv fn scenarios() -> Vec<Scenario> {
+    [
+        Scenario {
+            name: "js-cell",
+            language: .Js,
+            source: "const subtotal = 48\nreturn subtotal + await tools.freight('Lisbon')",
+            reply: "7",
+            result: "55",
+        },
+        // The failure branch runs after the restore, and the file it reads predates the wait.
+        Scenario {
+            name: "shell",
+            language: .Sh,
+            source: "echo delayed > status; freight Lisbon || cat status",
+            reply: r#"{"status":1,"stderr":"late\n"}"#,
+            result: r#"{"exitCode":0,"stderr":"late\n","stdout":"delayed\n"}"#,
+        },
+        Scenario {
+            name: "python",
+            language: .Py,
+            source: "print(48 + int(tools.quote(\"Lisbon\")))",
+            reply: "\"7\"",
+            result: r#"{"exitCode":0,"stderr":"","stdout":"55\n"}"#,
+        },
+        // The checkpoint carries the private volume, which the restoring runtime installs.
+        Scenario {
+            name: "files",
+            language: .Js,
+            source: "await tools.fs.writeFile('order.txt', 'draft')
+const quote = await tools.freight('Lisbon')
+await tools.fs.appendFile('order.txt', ` $${quote}`)
+return await tools.fs.readFile('order.txt', 'utf8')",
+            reply: "7",
+            result: "\"draft 7\"",
+        },
+    ]
+}
+
+/// A checkpoint binds the grants it ran under, fuel among them. The fixtures ran at 10 billion units.
+const RELEASE_TOOLS: str = r#"{"tools":[{"type":"javascript"},{"type":"fs"},{"type":"sh"},{"type":"py"}],"limits":{"fuel":10000000000}}"#
+const RELEASES: str = "../tests/checkpoints"
+
+/// The refusal that the header of `bytes` requires of this build, in the order the spec checks it.
+priv fn expected(image: cell.Image, bytes: [u8]) -> Option<str> {
+    assert bytes.len() >= 16 && bytes.starts_with("ZCP")
+    if bytes[3] != '5' { return .Some("Error.IncompatibleFormat") }
+    if std.bytes.load_u32_le(bytes, 4) != 11 { return .Some("Error.IncompatibleSpecVersion") }
+    let recorded = std.bytes.load_u64_le(bytes, 8)
+    if recorded != 0 && recorded != image.fingerprint() { .Some("Error.IncompatibleFingerprint") } else { .None }
+}
+
+/// Answers the one call that `m` waits on, and returns the value the run ends with.
+priv fn finish_release(image: cell.Image, mut m: Machine, reply: str) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    if settle_all(image, mut m)? == .Done { return b"no wait".to_vec() }
+    let calls = m.pending_calls()
+    if calls.len() != 1 { return b"another wait".to_vec() }
+    if !m.pass.events.is_empty() { return b"a repeated event".to_vec() }
+    m.resolve_call(calls[0].id, reply, .None)?
+    if settle_all(image, mut m)? != .Done { return b"an extra wait".to_vec() }
+    m.take_outcome().value ?? b"no value".to_vec()
+}
+
+/// The error a restore refuses `bytes` with, or the value that the resumed run ends with.
+priv fn outcome_of(image: cell.Image, s: Scenario, bytes: [u8]) -> str needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(RELEASE_TOOLS)?
+    let restored = try rt.restore_checkpoint(rt.root(), s.language, image, bytes, [])
+    rt.release()
+    match move restored {
+        .Err(e) => "$e",
+        .Ok(m) => {
+            let value = try finish_release(image, mut m, s.reply)
+            m.release()
+            std.text.from_utf8_lossy(value?)
+        },
+    }
+}
+
+priv fn scenario_of(all: Vec<Scenario>, file: str) -> Option<u64> {
+    for i in 0..all.len() { if "${all[i].name}.zcp" == file { return .Some(i) } }
+    .None
+}
+
+/// A checkpoint that a release wrote.
+struct Fixture { folder: str, name: str, bytes: Vec<u8> }
+
+priv fn fixtures() -> Vec<Fixture> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Fixture> = []
+    for folder in std.sys.Fs.list(RELEASES)? {
+        if folder.kind != .Dir { continue }
+        for file in std.sys.Fs.list("$RELEASES/${folder.name}")? {
+            out.push(Fixture { folder: folder.name.clone(), name: file.name.clone(), bytes: std.sys.Fs.read("$RELEASES/${folder.name}/${file.name}")? })
+        }
+    }
+    out
+}
+
+/// Appends a line for each fixture to `want` and `got`: its path, and its refusal or value.
+priv fn thaw_releases(image: cell.Image, found: Vec<Fixture>, mut want: str, mut got: str) needs { Host, files.Host } fails { Error } {
+    let all = scenarios()
+    let held: u64 = 0
+    for f in found {
+        let i = scenario_of(all, f.name) ?? { fail .NotFound }
+        let path = "${f.folder}/${f.name}"
+        want.push("$path ${expected(image, f.bytes) ?? all[i].result}\n")
+        got.push("$path ${outcome_of(image, all[i], f.bytes)?}\n")
+        if f.folder == "v$SPEC_VERSION" { held += 1 }
+    }
+    assert held == all.len()
+}
+
+test "each release's checkpoints resume, or refuse with the reason their header names" {
+    let found = provide { std.sys.SystemFs } { fixtures()? }
+    assert found.len() == 48
+    let want = ""
+    let got = ""
+    provide { realm.Linked } { provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try thaw_releases(image, found, mut want, mut got) } }
+        remotes.release_mutex()
+        done?
+    } }
+    std.test.assert_eq_str("releases", got, want)
+}
+
+/// This build's checkpoint of a scenario at its host call.
+priv fn written_release(image: cell.Image, s: Scenario) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let options = parse_spawn("{\"id\":\"m\"}")?
+    let rt = move loop_runtime(RELEASE_TOOLS)?
+    let made = if s.language == .Js {
+        move try rt.spawn(rt.root(), image, s.source, move options.cell, .None)
+    } else {
+        move try rt.spawn_script(rt.root(), s.language, ScriptRequest { source: std.bytes.of_str(s.source) }, move options.cell, image)
+    }
+    rt.release()
+    let m = manual_machine(move made?)
+    let settled = try settle_all(image, mut m)
+    let out: Vec<u8> = []
+    let saved = try m.checkpoint(image, mut out)
+    m.release()
+    let _ = settled?
+    saved?
+    out
+}
+
+priv fn write_releases(image: cell.Image, mut out: Vec<Vec<u8>>, mut got: str) needs { Host, files.Host } fails { Error } {
+    for s in scenarios() {
+        let bytes = written_release(image, s)?
+        got.push("${s.name} ${outcome_of(image, s, bytes)?}\n")
+        out.push(bytes)
+    }
+}
+
+test "this build resumes the checkpoints it writes" {
+    let out: Vec<Vec<u8>> = []
+    let got = ""
+    provide { realm.Linked } { provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try write_releases(image, mut out, mut got) } }
+        remotes.release_mutex()
+        done?
+    } }
+    let all = scenarios()
+    let want = ""
+    for s in all { want.push("${s.name} ${s.result}\n") }
+    std.test.assert_eq_str("releases", got, want)
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        if std.sys.Env.var_non_empty("ZEMBED_CHECKPOINTS_WRITE").is_none() { return }
+        let folder = "$RELEASES/v$SPEC_VERSION"
+        std.sys.Fs.make_dir_all(folder)?
+        for i in 0..all.len() { std.sys.Fs.write_atomic("$folder/${all[i].name}.zcp", out[i])? }
+    }
+}

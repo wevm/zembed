@@ -1,0 +1,72 @@
+// Ports `std.Random.DefaultPrng` of Zig 0.17.1 (lib/std/Random.zig, Random/Xoshiro256.zig and
+// Random/SplitMix64.zig), so a seed draws the program and the schedule it drew in Zig.
+namespace js_sim
+
+/// Xoshiro256++ seeded through SplitMix64.
+@derive(Copy)
+struct Rng { a: u64, b: u64, c: u64, d: u64 }
+
+@overflow(wrap)
+fn split_mix(seed: u64, step: u64) -> u64 {
+    let z = seed + step * 0x9E37_79B9_7F4A_7C15
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+fn Rng.new(seed: u64) -> Rng {
+    Rng { a: split_mix(seed, 1), b: split_mix(seed, 2), c: split_mix(seed, 3), d: split_mix(seed, 4) }
+}
+
+@overflow(wrap)
+fn Rng.next(mut r: Rng) -> u64 {
+    let out = (r.a + r.d).rotate_left(23) + r.a
+    let t = r.b << 17
+    r.c ^= r.a
+    r.d ^= r.b
+    r.b ^= r.c
+    r.a ^= r.d
+    r.c ^= t
+    r.d = r.d.rotate_left(45)
+    out
+}
+
+/// A number below `n`, as `uintLessThan(u32, n)` draws it.
+fn Rng.below(mut r: Rng, n: u32) -> u32 {
+    assert n > 0
+    let bound = n.to_u64()
+    let m = (r.next() & 0xFFFF_FFFF) * bound
+    if m & 0xFFFF_FFFF < bound {
+        let least = (0x1_0000_0000 - bound) % bound
+        while m & 0xFFFF_FFFF < least { m = (r.next() & 0xFFFF_FFFF) * bound }
+    }
+    (m >> 32).to_u32()
+}
+
+/// A number below `n`, as `uintLessThan(u64, n)` draws it.
+fn Rng.below_wide(mut r: Rng, n: u64) -> u64 {
+    assert n > 0
+    let x = r.next()
+    if x.wrapping_mul(n) < n {
+        let least = 0u64.wrapping_sub(n) % n
+        while x.wrapping_mul(n) < least { x = r.next() }
+    }
+    x.mul_hi(n)
+}
+
+fn Rng.boolean(mut r: Rng) -> bool { r.next() & 1 != 0 }
+
+/// A number below `n`, as `uintLessThan(u5, n)` draws it: from the low five bits of a draw.
+fn Rng.below_small(mut r: Rng, n: u32) -> u32 {
+    assert n > 0
+    assert n < 32
+    let m = (r.next() & 31).to_u32() * n
+    if m & 31 < n {
+        let least = (32 - n) % n
+        while m & 31 < least { m = (r.next() & 31).to_u32() * n }
+    }
+    m >> 5
+}
+
+/// A number of 32 bits, as `int(u32)` draws it. Narrower numbers are its low bits.
+fn Rng.word(mut r: Rng) -> u32 { (r.next() & 0xFFFF_FFFF).to_u32() }

@@ -1,0 +1,348 @@
+// Runs test262 (tools/test262.zig): it selects the tests, runs them in child processes, and compares
+// the failures with a list.
+//
+// The suite follows `oracle.lock`. The skip rules come from `tests/test262.toml` at
+// earendil-works/djs `21eda41a` (MIT or Apache-2.0, notice in `LICENSE-djs`).
+//
+// Each test runs in strict script code unless marked `noStrict` or `raw`, or as a module. With
+// `all`, an unflagged script must also pass as a classic script, and nothing is skipped. A crash fails
+// one test, as do 20 s without a result, and a new worker takes the rest of the share.
+//
+// `tests/test262/zembed-failures.txt` lists every failing test with its first error line. The run
+// fails when a test outside the list fails, a listed test passes, or a listed test fails otherwise
+// than the list records, as the `run-test262` of quickjs-ng does. A timeout depends on the machine, so
+// a test listed or failing as `timed out` may fail either way.
+namespace conform.suite
+
+const SKIP_FLAGS: [str; 3] = ["noStrict", "CanBlockIsFalse", "CanBlockIsTrue"]
+const SKIP_PATHS: [str; 10] = [
+    "intl402/", "annexB/", "staging/", "built-ins/Temporal/", "built-ins/SharedArrayBuffer/", "built-ins/Atomics/",
+    "built-ins/ShadowRealm/", "built-ins/AbstractModuleSource/", "language/comments/hashbang/use-strict.js",
+    "language/eval-code/direct/",
+]
+/// A trailing `*` matches any rest.
+const SKIP_FEATURES: [str; 19] = [
+    "Intl-*", "Intl.*", "intl-normative-optional", "Temporal", "SharedArrayBuffer", "Atomics*", "ShadowRealm",
+    "tail-call-optimization", "IsHTMLDDA", "cross-realm", "caller", "legacy-regexp", "__getter__", "__setter__",
+    "import-defer", "import-text", "import-bytes", "source-phase-imports*", "host-gc-required",
+]
+/// Text that marks a test skipped outside comments when no identifier character precedes it: a direct
+/// eval, conservatively, and the realm tests without the `cross-realm` tag.
+const SKIP_SCANS: [str; 2] = ["$$262.createRealm(", "eval("]
+
+/// The digests of the selected paths, which `pin.blood` writes.
+const MANIFEST: str = "tests/test262/selection.sha256"
+/// How long the driver waits for one worker before it looks at the next.
+const TICK_NS: u64 = 25_000_000
+const STALL_NS: u64 = 20_000_000_000
+const CRASHED: str = "crashed the engine"
+const TIMED_OUT: str = "timed out"
+
+struct Options {
+    root: str = ""
+    expected: str = ""
+    all: bool = false
+    update: bool = false
+    only: str = ""
+    jobs: u64 = 4
+    shard: u64 = 0
+    shards: u64 = 1
+}
+
+enum Fault {
+    Io(std.sys.IoError)
+    Usage
+    /// The selected paths do not have the digest of `MANIFEST`.
+    ActiveTestsChanged
+    /// An update needs the whole active run.
+    PartialUpdate
+    Pin(str)
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } { std.sys.Fs.read(path) catch { e => { fail .Io(e) } } }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Fault } { std.text.from_utf8_lossy(read(path)?) }
+
+fn number(text: str) -> u64 fails { Fault } { std.text.parse_u64(text) catch { _ => { fail .Usage } } }
+
+fn options_of(args: [str]) -> Options fails { Fault } {
+    if args.len() < 2 { fail .Usage }
+    let options = Options { root: args[0].clone(), expected: args[1].clone() }
+    let at: u64 = 2
+    while at < args.len() {
+        let name = args[at].clone()
+        at += 1
+        if name == "--all" { options.all = true; continue }
+        if name == "--update" { options.update = true; continue }
+        if at == args.len() { fail .Usage }
+        let value = args[at].clone()
+        at += 1
+        match name {
+            "--only" => { options.only = value },
+            "--jobs" => { options.jobs = number(value)? },
+            "--shard" => {
+                let parts = value.split("/")
+                if parts.len() != 2 { fail .Usage }
+                options.shard = number(parts[0])?
+                options.shards = number(parts[1])?
+            },
+            _ => { fail .Usage },
+        }
+    }
+    if options.jobs == 0 || options.shard >= options.shards { fail .Usage }
+    options
+}
+
+/// The features each harness file implies, from `harness/features.yml`.
+fn implied_features(root: str) -> Map<str, Vec<str>> needs { std.sys.Fs } fails { Fault } {
+    let out: Map<str, Vec<str>> = Map.new()
+    for line in read_text("$root/harness/features.yml")?.split("\n") {
+        let bytes: [u8] = line
+        let colon = std.bytes.find(bytes, 0, bytes.len(), ":")
+        if colon == bytes.len() || line.starts_with("#") { continue }
+        out.insert(line[0..colon].trim(), conform.test262.inline_list(line[colon + 1..]))
+    }
+    out
+}
+
+fn glob_match(glob: str, name: str) -> bool {
+    if glob.ends_with("*") { name.starts_with(glob[0..glob.len() - 1]) } else { glob == name }
+}
+
+fn skips(features: Vec<str>) -> bool {
+    for f in features {
+        for glob in SKIP_FEATURES { if glob_match(glob, f) { return true } }
+    }
+    false
+}
+
+/// Whether `needle` occurs in `text` outside comments with no identifier character before it.
+fn scan_code(text: [u8], needle: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..]
+        if rest.starts_with("//") {
+            at = std.bytes.find(text, at, text.len(), "\n")
+            continue
+        }
+        if rest.starts_with("/*") {
+            at = std.bytes.find(text, at + 2, text.len(), "*/")
+            if at == text.len() { return false }
+            at += 2
+            continue
+        }
+        if rest.starts_with(needle) {
+            let before: u8 = if at == 0 { ' ' } else { text[at - 1] }
+            if !(std.text.is_ascii_alnum(before) || before == '_' || before == '$') { return true }
+        }
+        at += 1
+    }
+    false
+}
+
+/// Whether the rules of djs skip the test at `name` with source `text`.
+fn skipped(name: str, text: [u8], implied: Map<str, Vec<str>>) -> bool {
+    let meta = conform.test262.parse_meta(text)
+    for flag in SKIP_FLAGS { if meta.has(flag) { return true } }
+    for prefix in SKIP_PATHS { if name.starts_with(prefix) { return true } }
+    if skips(meta.features) { return true }
+    for file in meta.includes {
+        if implied.get_view(file) is .Some(features) && skips(features) { return true }
+    }
+    for needle in SKIP_SCANS { if scan_code(text, needle) { return true } }
+    false
+}
+
+/// Every test that runs, by its path below `test/`, sorted by bytes.
+fn select(options: Options) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let implied = implied_features(options.root)?
+    let base = "${options.root}/test/"
+    let out: Vec<str> = []
+    for entry in std.fs_ops.walk_dir("${options.root}/test") catch { e => { fail .Io(e) } } {
+        if entry.is_dir || !entry.path.ends_with(".js") || entry.path.contains("_FIXTURE") { continue }
+        assert entry.path.starts_with(base)
+        let name = entry.path[base.len()..].clone()
+        if !name.starts_with(options.only) { continue }
+        if !options.all && skipped(name, read(entry.path)?, implied) { continue }
+        out.push(name)
+    }
+    out.sort()
+    out
+}
+
+/// The line of `MANIFEST` for the paths. It covers them before the shards, since an equal count can
+/// hide a missing test.
+fn selection(paths: Vec<str>, all: bool) -> str {
+    let text: Vec<u8> = []
+    for path in paths {
+        text.push_bytes(path)
+        text.push('\n')
+    }
+    "${std.enc.hex_str(std.crypto.sha256(text))}  ${if all { "all" } else { "active" }}\n"
+}
+
+/// One worker's part of the tests: those from `next` to `end` have no result yet.
+struct Share { next: u64, end: u64, child: Vec<conform.child.Child> = [], heard: u64 = 0 }
+
+fn Share.start(mut s: Share, options: Options, tests: Vec<str>) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    assert s.child.is_empty() && s.next < s.end
+    let program = std.sys.Process.self_path() catch { e => { fail .Io(e) } }
+    let args: Vec<str> = ["--worker", options.root.clone(), "-", "-"]
+    if options.all { args.push("--all") }
+    let names: Vec<u8> = []
+    for i in s.next..s.end {
+        names.push_bytes(tests[i])
+        names.push('\n')
+    }
+    let child = match move try conform.child.start(program, args) {
+        .Ok(started) => move started,
+        .Err(e) => { fail .Io(e) },
+    }
+    // A worker that dies at once breaks this pipe, and its output's end says so below.
+    let _ = try child.write(names)
+    child.process.close_stdin()
+    s.child.push(move child)
+    s.heard = std.sys.Clock.now()
+}
+
+/// Takes the results that have come and starts a new worker after one that ended early.
+fn Share.poll(mut s: Share, options: Options, tests: Vec<str>, mut results: Vec<Vec<u8>>) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let failure = ""
+    while failure.is_empty() {
+        match s.child[0].line(TICK_NS) catch { e => { fail .Io(e) } } {
+            .Text(line) => {
+                s.heard = std.sys.Clock.now()
+                // A blank line says that a second realm starts.
+                if line.is_empty() { continue }
+                assert s.next < s.end
+                assert line == b"+" || line[..2] == b"- "
+                results[s.next] = if line == b"+" { [] } else { line[2..].to_vec() }
+                s.next += 1
+            },
+            .End => { failure = CRASHED },
+            .Late => {
+                if std.sys.Clock.now() - s.heard < STALL_NS { return }
+                failure = TIMED_OUT
+            },
+        }
+    }
+    if move s.child.try_pop() is .Some(child) { conform.child.stop(move child) }
+    if s.next == s.end { return }
+    results[s.next] = std.bytes.of_str(failure)
+    s.next += 1
+    if s.next < s.end { s.start(options, tests)? }
+}
+
+/// Starts a worker for each share and takes results until every worker has ended.
+fn run_shares(mut shares: Vec<Share>, options: Options, tests: Vec<str>, mut results: Vec<Vec<u8>>) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    for i in 0..shares.len() { if shares[i].next < shares[i].end { shares[i].start(options, tests)? } }
+    let live = true
+    while live {
+        live = false
+        for i in 0..shares.len() {
+            if shares[i].child.is_empty() { continue }
+            live = true
+            shares[i].poll(options, tests, mut results)?
+        }
+    }
+}
+
+/// The failure of each test, empty for a pass.
+fn run_workers(options: Options, tests: Vec<str>) -> Vec<Vec<u8>> needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let results: Vec<Vec<u8>> = [std.bytes.of_str("not run") for _ in 0..tests.len()]
+    let per = (tests.len() + options.jobs - 1) / options.jobs
+    let shares: Vec<Share> = []
+    for k in 0..options.jobs { shares.push(Share { next: std.num.min(k * per, tests.len()), end: std.num.min((k + 1) * per, tests.len()) }) }
+    let ran = try run_shares(mut shares, options, tests, mut results)
+    for share in move shares {
+        let Share { child, .. } = move share
+        conform.child.stop_all(move child)
+    }
+    ran?
+    results
+}
+
+/// A line for each test whose outcome differs from the list `text`.
+fn compare(text: str, tests: Vec<str>, results: Vec<Vec<u8>>) -> Vec<str> {
+    let listed: Map<str, str> = Map.new()
+    for line in text.split("\n") {
+        let bytes: [u8] = line
+        let colon = std.bytes.find(bytes, 0, bytes.len(), ": ")
+        if colon < bytes.len() { listed.insert(line[0..colon].clone(), line[colon + 2..].clone()) }
+    }
+    let out: Vec<str> = []
+    for i in 0..tests.len() {
+        let got = std.text.from_utf8_lossy(results[i])
+        let want: Option<str> = try listed.get(tests[i])
+        if want is .None && got.is_empty() { continue }
+        out.push(match want {
+            .None => "new failure: ${tests[i]}: $got",
+            .Some(message) => {
+                if got.is_empty() {
+                    "now passes: ${tests[i]}"
+                } else if message == got || message == TIMED_OUT || got == TIMED_OUT {
+                    continue
+                } else {
+                    "changed failure: ${tests[i]}: $got, listed as $message"
+                }
+            },
+        })
+    }
+    out
+}
+
+/// Runs the tests that `args` select and returns the program's exit code.
+fn drive(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let options = options_of(args)?
+    let selected = select(options)?
+    if options.only.is_empty() && !read_text(MANIFEST)?.contains(selection(selected, options.all)) { fail .ActiveTestsChanged }
+    if options.update && (options.all || options.shards != 1 || !options.only.is_empty()) { fail .PartialUpdate }
+    let tests: Vec<str> = []
+    for i in 0..selected.len() { if i % options.shards == options.shard { tests.push(selected[i].clone()) } }
+    std.sys.Stdio.eprintln("test262: ${tests.len()} tests")
+    let results = run_workers(options, tests)?
+    let failed: u64 = 0
+    let failures: Vec<u8> = []
+    for i in 0..tests.len() {
+        if results[i].is_empty() { continue }
+        failed += 1
+        failures.push_bytes("${tests[i]}: ")
+        failures.push_bytes(results[i])
+        failures.push('\n')
+    }
+    std.sys.Stdio.eprintln("test262: ${tests.len() - failed} pass, $failed fail")
+    if options.all {
+        std.sys.Stdio.write_err_bytes(failures) catch { e => { fail .Io(e) } }
+        return if failed == 0 { 0 } else { 1 }
+    }
+    if options.update {
+        std.sys.Fs.write_atomic(options.expected, failures) catch { e => { fail .Io(e) } }
+        return 0
+    }
+    let differences = compare(read_text(options.expected)?, tests, results)
+    for line in differences { std.sys.Stdio.eprintln(line) }
+    if differences.is_empty() { 0 } else { 1 }
+}
+
+/// Runs the suite and returns the program's exit code.
+pub fn run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } { ended(try drive(args)) }
+
+/// The exit code of a command, after it reports a fault.
+fn ended(done: Result<u8, Fault>) -> u8 needs { std.sys.Stdio } {
+    let fault = match done {
+        .Ok(code) => return code,
+        .Err(e) => e.clone(),
+    }
+    match fault {
+        .Usage => {
+            std.sys.Stdio.eprintln("usage: conform suite ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N]")
+            std.sys.Stdio.eprintln("       conform pin compare OUTPUT | record ROOT [OUTPUT] | apply REVISION ACTIVE ALL")
+            return 2
+        },
+        .Io(e) => std.sys.Stdio.eprintln("conform: $e"),
+        .ActiveTestsChanged => std.sys.Stdio.eprintln("conform: the selected tests differ from $MANIFEST"),
+        .PartialUpdate => std.sys.Stdio.eprintln("conform: an update needs the whole active run"),
+        .Pin(what) => std.sys.Stdio.eprintln("conform: $what"),
+    }
+    1
+}

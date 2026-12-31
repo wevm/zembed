@@ -1,0 +1,67 @@
+// What decides whether a suite runs a case and whether it passes: the skip rules of test262, the
+// comparison with a list of failures, the split of a case file, and the tolerance for libm.
+namespace conform.suite_tests
+
+fn skipped(name: str, text: str) -> bool {
+    let implied: Map<str, Vec<str>> = Map.new()
+    implied.insert("atomicsHelper.js", ["Atomics"])
+    conform.suite.skipped(name, text, implied)
+}
+
+test "a test is skipped for a path, a flag, a feature, a harness file or a direct eval" {
+    assert !skipped("language/a.js", "/*---\nflags: [onlyStrict]\nfeatures: [BigInt]\n---*/ f()")
+    assert skipped("annexB/a.js", "f()")
+    assert skipped("language/a.js", "/*---\nflags: [noStrict]\n---*/")
+    assert skipped("language/a.js", "/*---\nfeatures:\n  - BigInt\n  - Intl.Locale-info\n---*/")
+    assert skipped("language/a.js", "/*---\nincludes: [atomicsHelper.js]\n---*/")
+    assert skipped("language/a.js", "x = eval('1')")
+    // A comment and a longer name hold no direct eval.
+    assert !skipped("language/a.js", "// eval(1)\n/* eval(2) */ indirect_eval(3); $$eval(4)")
+}
+
+/// Compares the failures of `a.js`, `b.js` and `c.js` with a list of the first two.
+fn same(a: str, b: str, c: str) -> bool {
+    conform.suite.compare("a.js: TypeError: x\nb.js: timed out\n", ["a.js", "b.js", "c.js"], [std.bytes.of_str(a), std.bytes.of_str(b), std.bytes.of_str(c)]).is_empty()
+}
+
+test "only a listed failure with the listed first line passes" {
+    assert same("TypeError: x", "timed out", "")
+    // A timeout depends on the machine.
+    assert same("timed out", "RangeError: y", "")
+    assert !same("TypeError: z", "timed out", "")
+    assert !same("", "timed out", "")
+    assert !same("TypeError: x", "timed out", "SyntaxError: new")
+}
+
+test "a case file splits at its names and joins the header to each first line" {
+    let cases: Vec<conform.jsdiff.Case> = []
+    conform.jsdiff.split("const a = 1\nconst b = 2\n//@ one\ntext(a)\n//@ two \n//= 2 \n//= x\ntext(b)", mut cases)
+    assert cases.len() == 2
+    assert cases[0].name == "one" && cases[0].source == "const a = 1 const b = 2; text(a)\n"
+    assert cases[0].expect.is_none()
+    assert cases[1].name == "two" && cases[1].source.ends_with("text(b)")
+    assert cases[1].expect == .Some("2\nx")
+}
+
+test "a Math reply may differ by one ulp, and only where glibc errs" {
+    let want = "{\"text\":\"1.4422495703074083\"}"
+    let near = "{\"text\":\"1.4422495703074085\"}"
+    let far = "{\"text\":\"1.4422495703074088\"}"
+    assert conform.jsdiff.reply_matches("text(Math.cbrt(3))", want, near)
+    assert !conform.jsdiff.reply_matches("text(Math.cbrt(3))", want, far)
+    assert !conform.jsdiff.reply_matches("text(Math.cbrt(3) + Math.sin(0))", want, near)
+    assert !conform.jsdiff.reply_matches("text(3 ** (1 / 3))", want, near)
+}
+
+fn bare(reply: str) -> str { std.text.from_utf8_lossy(conform.jsdiff.without_value(std.bytes.of_str(reply))) }
+
+test "only a final value leaves a reply" {
+    assert bare(r#"{"status":1,"report":{"output":[],"value":"\"a\\\"\""}}"#) == r#"{"status":1,"report":{"output":[]}}"#
+    assert bare(r#"{"report":{"stored":[{"key":"k","value":"1"}]}}"#) == r#"{"report":{"stored":[{"key":"k","value":"1"}]}}"#
+}
+
+test "a pin holds lowercase digits" {
+    assert conform.pin.revision("# x\ntest262    https://x   7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd   none")? == "7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd"
+    assert (try conform.pin.check_hex("7AB7", 4)).is_err()
+    assert (try conform.pin.check_hex("7ab", 4)).is_err()
+}

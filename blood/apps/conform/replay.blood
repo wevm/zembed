@@ -305,9 +305,12 @@ fn Settings.apply(s: Settings, mut c: cell.Cell) {
     c.vm.heap.inject = s.inject
     c.vm.heap.inject_odds = s.odds
     c.vm.heap.inject_left = s.left
-    c.vm.collect_after = s.collect_after
+    c.vm.set_collect_after(s.collect_after)
     c.vm.verify_heap = s.verify
-    if s.marks != 0xFFFF_FFFF { c.vm.marks.truncate(js.gc.mark_words(c.vm.heap.len().to_u64(), s.marks)) }
+    if s.marks != 0xFFFF_FFFF {
+        c.vm.ready_marks()
+        c.vm.marks.truncate(js.gc.mark_words(c.vm.heap.len().to_u64(), s.marks))
+    }
     if !s.roots.is_empty() { plant(mut c.vm, s.roots) }
 }
 

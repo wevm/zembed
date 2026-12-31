@@ -1,0 +1,63 @@
+// Runs the Intl cases of `tests/intl` on a `zembed-cell` whose realm is `node-intl`. Node v26.15.1
+// printed each expected text, which tests/intl/record.mjs recorded as a SHA-256.
+//
+// `departures.txt` names the cases that zembed formats otherwise. The run fails when a listed case
+// matches Node or another case differs.
+namespace conform.intl
+
+/// One case formats thousands of values.
+const FUEL: str = "10000000000"
+
+struct Case { id: str, sha256: str, src: str }
+
+/// The cases of `parity.jsonl`, whose first line names the version of Node.
+fn read_cases(folder: str) -> Vec<Case> needs { std.sys.Fs } fails { conform.suite.Fault } {
+    let out: Vec<Case> = []
+    let lines = conform.suite.read_text("$folder/parity.jsonl")?.split("\n")
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(lines[i])
+        let .Some(item) = parsed else { fail .Pin("line ${i + 1} of parity.jsonl is not JSON") }
+        let case = Case { id: conform.jsdiff.text_of(item, "id"), sha256: conform.jsdiff.text_of(item, "sha256"), src: conform.jsdiff.text_of(item, "src") }
+        if case.id.is_empty() || case.src.is_empty() || case.sha256.len() != 64 { fail .Pin("line ${i + 1} of parity.jsonl lacks a field") }
+        out.push(case)
+    }
+    out
+}
+
+fn drive(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { conform.suite.Fault } {
+    if args.len() != 2 && args.len() != 4 { fail .Usage }
+    if args.len() == 4 && args[2] != "--every" { fail .Usage }
+    let every = if args.len() == 4 { conform.suite.number(args[3])? } else { 1 }
+    if every == 0 { fail .Usage }
+    let cases = read_cases(args[1])?
+    let departures = conform.suite.read_text("${args[1]}/departures.txt")?
+    let s = conform.jsdiff.Side { program: args[0].clone(), args: ["--max-checks", FUEL] }
+    let ran: u64 = 0
+    let failed: u64 = 0
+    for i in 0..cases.len() {
+        if i % every != 0 { continue }
+        ran += 1
+        let id = cases[i].id.clone()
+        let text: Option<str> = match try s.send(conform.jsdiff.start_line(i, cases[i].src)) {
+            .Ok(reply) => conform.jsdiff.output_text(reply),
+            .Err(.Lost(why) | .Differs(why)) => {
+                std.sys.Stdio.eprintln("$id: $why")
+                s.stop()
+                .None
+            },
+        }
+        let same = text is .Some(t) && std.enc.hex_str(std.crypto.sha256(t)) == cases[i].sha256
+        let listed = conform.jsdiff.departure(departures, id).is_some()
+        // A case without a text did not run, which no departure excuses.
+        if text.is_some() && same != listed { continue }
+        failed += 1
+        std.sys.Stdio.eprintln("FAIL $id: ${if text.is_none() { "printed no text" } else if same { "listed but matches Node" } else { "differs from Node" }}")
+    }
+    conform.jsdiff.end(move s)
+    std.sys.Stdio.eprintln("intl: $ran of ${cases.len()} cases, $failed failed")
+    if failed == 0 && ran > 0 { 0 } else { 1 }
+}
+
+/// Runs the cases and returns the program's exit code.
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } { conform.suite.ended(try drive(args)) }

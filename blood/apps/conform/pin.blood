@@ -1,0 +1,86 @@
+// Moves the pinned revision of test262 (tools/test262.zig, `--upstream`, `--pin` and `--apply`).
+namespace conform.pin
+
+const LOCK: str = "oracle.lock"
+const UPSTREAM: str = "https://github.com/tc39/test262.git"
+
+fn check_hex(value: str, len: u64) fails { conform.suite.Fault } {
+    let good = value.len() == len
+    for b in std.bytes.of_str(value) { good = good && ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) }
+    if !good { fail .Pin("$value is not $len lowercase hex digits") }
+}
+
+/// The revision that the lock's `test262` row holds in its third column.
+fn revision(lock: str) -> str fails { conform.suite.Fault } {
+    for line in lock.replace("\t", " ").split("\n") {
+        let words = [w.clone() for w in line.split(" ") if !w.is_empty()]
+        if words.is_empty() || words[0] != "test262" { continue }
+        if words.len() < 3 { break }
+        check_hex(words[2], 40)?
+        return words[2].clone()
+    }
+    fail .Pin("$LOCK has no test262 row")
+}
+
+/// Writes `revision=SHA` to `output` when upstream's head differs from the pin.
+fn compare(output: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { conform.suite.Fault } {
+    let current = revision(conform.suite.read_text(LOCK)?)?
+    let command = std.sys.command("git")
+    for word in ["ls-remote", "--exit-code", UPSTREAM, "HEAD"] { std.sys.arg(mut command, word) }
+    let ran = std.sys.Process.run_status(command) catch { e => { fail .Io(e) } }
+    if !(ran.status is .Code { code: 0 }) { fail .Pin("git cannot read $UPSTREAM") }
+    let latest = ran.stdout.split("\t")[0].clone()
+    check_hex(latest, 40)?
+    std.sys.Stdio.eprintln("Test262: $current -> $latest")
+    if latest != current { write(output, "revision=$latest\n")? }
+}
+
+/// Writes the digest of each selection to the manifest, and `KEY=DIGEST` lines to `output`.
+fn record(root: str, output: str) needs { std.sys.Fs } fails { conform.suite.Fault } {
+    let lines = ""
+    let outputs = ""
+    for all in [false, true] {
+        let paths = conform.suite.select(conform.suite.Options { root: root.clone(), all })?
+        if paths.is_empty() { fail .Pin("$root holds no test") }
+        let line = conform.suite.selection(paths, all)
+        lines.push(line)
+        outputs.push("${if all { "all" } else { "active" }}=${line[0..64]}\n")
+    }
+    if !output.is_empty() { write(output, outputs)? }
+    write(conform.suite.MANIFEST, lines)?
+}
+
+/// Writes a new pin. The job that may write receives only these values from the job that ran the tests.
+fn apply(sha: str, active: str, all: str) needs { std.sys.Fs } fails { conform.suite.Fault } {
+    check_hex(sha, 40)?
+    check_hex(active, 64)?
+    check_hex(all, 64)?
+    let lock = conform.suite.read_text(LOCK)?
+    let old = revision(lock)?
+    let lines: Vec<str> = []
+    for line in lock.split("\n") {
+        lines.push(if line.starts_with("test262 ") || line.starts_with("test262\t") { line.replace(old, sha) } else { line.clone() })
+    }
+    write(conform.suite.MANIFEST, "$active  active\n$all  all\n")?
+    write(LOCK, std.text.join(lines, "\n"))?
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { conform.suite.Fault } {
+    std.sys.Fs.write_atomic(path, text) catch { e => { fail .Io(e) } }
+}
+
+fn command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { conform.suite.Fault } {
+    let mode = if args.is_empty() { "" } else { args[0].clone() }
+    if mode == "compare" && args.len() == 2 {
+        compare(args[1])?
+    } else if mode == "record" && (args.len() == 2 || args.len() == 3) {
+        record(args[1], if args.len() == 3 { args[2].clone() } else { "" })?
+    } else if mode == "apply" && args.len() == 4 {
+        apply(args[1], args[2], args[3])?
+    } else {
+        fail .Usage
+    }
+    0
+}
+
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } { conform.suite.ended(try command(args)) }

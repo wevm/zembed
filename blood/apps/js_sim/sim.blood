@@ -1,0 +1,456 @@
+// Ports tests/sim/zembed.zig at e9cc2e9a: a deterministic simulation of Code Mode cells, one seed
+// per run. `gen.blood` draws the cell of each even seed. Each odd seed takes a case of `tests/js`,
+// the corpus of `conform jsdiff`, read from the working directory or the one above it.
+//
+// The simulation runs the cell once without slices or a budget. Half the seeds then draw a budget
+// at, beside or below the fuel that run spent, and run it again. That run is the reference, which
+// the simulation repeats under several schedules. A schedule runs the cell in fuel slices of a
+// drawn size. At each pause or wait it may write a snapshot, close the cell and thaw a new one, as
+// a host that a crash killed would. It may also force a collection with the heap check on. Half
+// the schedules run on a small heap, which collects at other steps, and a quarter fail allocations
+// at random though the heap has room (`Heap.inject`), so the engine collects and retries at every
+// allocation a full heap could stop. A quarter mark with a mark stack of at most 512 words, which
+// overflows into the collector's pending bits. The host settles each nested call as `conform
+// --jsdiff` does: `tools.fail` fails with its input and any other call resolves to it.
+//
+// Checks:
+// - Equal runs. Every schedule sees the reference's completions byte for byte: the same states,
+//   reports and errors, including a budget failure at the same step. A schedule on a small heap or
+//   with injected failures is skipped when either run reports running out of memory, since how far
+//   a cell gets before that depends on the heap's size.
+// - Equal fuel. A schedule that ends done spent what the reference spent.
+// - Fixed point. A thawed cell writes the snapshot it was thawed from, byte for byte.
+// - Heap. Each forced collection passes `js.gc.verify`.
+// - No phantom budget. A run without a budget never fails on one.
+// - Slices. A cell whose runs spent many slices' worth of fuel on polled steps paused at least
+//   once. A match or a BigInt operation cannot stop midway, so its fuel does not count.
+// - Refusals. A cell refuses a settlement unless it waits, and a proceed unless it is paused, and
+//   either refusal changes nothing.
+//
+// A seed draws the cells and the schedules it drew in Zig, so the totals of a range agree.
+namespace js_sim
+
+/// Schedules each seed runs against its reference.
+const SCHEDULES: u64 = 3
+/// Completions plus pauses one run may take before the simulation calls it stuck.
+const MAX_STEPS: u64 = 200_000
+/// Snapshots and forced collections one run may take, so a long cell in tiny slices stays fast.
+const MAX_CHAOS: u64 = 48
+/// Fuel the prelude may spend past a slice in the cells the simulation runs, with room to spare.
+const SLACK: u64 = 1024
+/// Pauses after which a run doubles its slice, as a host may change its slice at any stop.
+const WIDEN_EVERY: u64 = 512
+/// Injected allocation failures one run may meet. Each costs a full collection, and seed 1857,
+/// which allocates 600,000 objects on a small heap at high odds, took 823 s without the cap.
+const MAX_INJECTED: u32 = 1024
+const DEFAULT_MEMORY: u64 = 67_108_864
+const UNLIMITED: u64 = std.u64.MAX
+
+/// What a check found.
+struct Broken { what: str }
+
+/// The reports depend on the seed alone, so the clocks stand still. The host commits heap pages, as
+/// on Linux, though committing them does nothing here.
+layer Still: cell.Host needs { std.sys.Random } {
+    fn wall_ms() -> f64 { 1_700_000_000_000.0 }
+    fn monotonic_ms() -> f64 { 1_700_000_000_000.0 }
+    fn seed() -> u64 {
+        let drawn: Option<Vec<u8>> = try std.sys.Random.bytes(8)
+        let .Some(bytes) = drawn else { return 0 }
+        std.bytes.load_u64_le(bytes, 0)
+    }
+    fn commits() -> bool { true }
+}
+
+@derive(Copy)
+struct Plan {
+    language: cell.Language = .Js
+    budget: u64
+    slice: u64 = 0
+    /// Out of 8, the chance of a snapshot and thaw at each stop.
+    thaw_odds: u32 = 0
+    /// Out of 8, the chance of a forced collection at each stop.
+    gc_odds: u32 = 0
+    /// The heap's size, which decides when collections run.
+    memory: u64 = DEFAULT_MEMORY
+    /// Out of 4096, the chance that an allocation fails though the heap has room, so the engine
+    /// collects and retries the instruction (`Heap.inject`).
+    inject_odds: u32 = 0
+    /// The collector's mark stack in words, or none for the cell's own. A short stack overflows,
+    /// so marking traces the cells it could not queue from their pending bits.
+    mark_stack: Option<u32> = .None
+}
+
+fn Plan.limits(plan: Plan) -> cell.Limits {
+    // A fixed seed, so runs of one cell under different plans draw the same numbers.
+    cell.Limits { slice: plan.slice, memory_bytes: plan.memory, seed: 1 }
+}
+
+@derive(Copy)
+struct Totals { pauses: u64 = 0, thaws: u64 = 0, collections: u64 = 0, waits: u64 = 0, out_of_memory: u64 = 0 }
+
+struct Run {
+    /// One line per completion: its state and report.
+    lines: Vec<Vec<u8>> = []
+    totals: Totals = Totals {}
+    /// The fuel a run that ended done spent, or 0 for another end.
+    spent: u64 = 0
+    /// The part of `spent` that natives which cannot stop midway spent (`Vm.fuel_charged`).
+    charged: u64 = 0
+}
+
+struct Call { id: u32, json: Vec<u8>, failed: bool }
+
+fn state_name(s: cell.State) -> str {
+    match s {
+        .Waiting => "waiting",
+        .Done => "done",
+        .Failed => "failed",
+        .Paused => "paused",
+    }
+}
+
+/// Runs the seeds from `first` on and returns the program's exit code.
+fn simulate(image: cell.Image, first: u64, seeds: u64, trace: bool) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let corpus: Option<Vec<Vec<u8>>> = try read_corpus()
+    let .Some(cases) = corpus else {
+        std.sys.Stdio.eprintln("js_sim: no tests/js in this folder or the one above")
+        return 1
+    }
+    let code: u8 = 0
+    provide { Still } {
+        if (try fixed_checks(image)) is .Err(broken) {
+            std.sys.Stdio.eprintln("js_sim: ${broken.what}")
+            return 1
+        }
+        let totals = Totals {}
+        for seed in first..first + seeds {
+            if (try run_seed(image, seed, cases, trace, mut totals)) is .Err(broken) {
+                std.sys.Stdio.eprintln("js_sim: seed $seed failed: ${broken.what}")
+                return 1
+            }
+        }
+        std.sys.Stdio.eprintln("js_sim: $seeds seeds from $first over ${cases.len()} corpus cases, 0 failures, ${totals.pauses} pauses, ${totals.thaws} thaws, ${totals.collections} collections, ${totals.waits} waits, ${totals.out_of_memory} runs out of memory on a small heap")
+    }
+    code
+}
+
+fn run_seed(image: cell.Image, seed: u64, corpus: Vec<Vec<u8>>, trace: bool, mut totals: Totals) needs { cell.Host, std.sys.Stdio } fails { Broken } {
+    typed_stops(image, seed)?
+    let source: Vec<u8> = if seed % 2 == 1 && !corpus.is_empty() {
+        corpus[seed / 2 % corpus.len()].clone()
+    } else {
+        std.bytes.of_str(generated(seed))
+    }
+    let rng = Rng.new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1))
+    if trace { std.sys.Stdio.eprintln("seed $seed:\n${std.text.from_utf8_lossy(source)}") }
+    let free = run(image, source, Plan { budget: UNLIMITED }, mut rng)?
+    // Without a budget no run may fail on one, so a bug in the fuel's accounting that every
+    // schedule shares, the reference included, still shows.
+    for line in free.lines {
+        if holds(line, "step budget") { fail Broken { what: "a run without a budget failed on one" } }
+    }
+    // Half the seeds run on a budget near what the free run spent, on both sides of it.
+    let budget = if rng.boolean() { UNLIMITED } else { budget_near(mut rng, free.spent) }
+    if trace { std.sys.Stdio.eprintln("spent ${free.spent}, budget $budget") }
+    let (free_spent, free_charged, free_waits) = (free.spent, free.charged, free.totals.waits)
+    let reference = if budget == UNLIMITED { free } else { run(image, source, Plan { budget }, mut rng)? }
+    assert reference.totals.pauses == 0
+    if trace { for line in reference.lines { std.sys.Stdio.eprintln("  ref ${std.text.from_utf8_lossy(line)}") } }
+    for k in 0..SCHEDULES {
+        let plan = schedule(mut rng, budget)
+        let got = run(image, source, plan, mut rng)?
+        if trace {
+            std.sys.Stdio.eprintln("  schedule $k: slice ${plan.slice}, thaw ${plan.thaw_odds}/8, gc ${plan.gc_odds}/8, heap ${plan.memory}, inject ${plan.inject_odds}/4096, ${got.totals.pauses} pauses")
+        }
+        totals.pauses += got.totals.pauses
+        totals.thaws += got.totals.thaws
+        totals.collections += got.totals.collections
+        totals.waits += got.totals.waits
+        if compare(reference.lines, got.lines, plan)? {
+            totals.out_of_memory += 1
+            continue
+        }
+        // Fuel depends on the cell alone, not on its slices, thaws or collections.
+        if got.spent != reference.spent {
+            fail Broken { what: "spent ${got.spent}, want ${reference.spent}, slice ${plan.slice}" }
+        }
+        // A cell whose runs spent many slices' worth on polled steps paused, as only the prelude
+        // and a native that cannot stop midway run past a slice. The free run has no thaw, so its
+        // count of charged fuel is whole.
+        assert free_charged <= free_spent
+        let polled = free_spent - free_charged
+        let most = plan.slice * (free_waits + 1) * 2 + SLACK
+        if std.num.min(polled, budget) > most && got.totals.pauses == 0 {
+            fail Broken { what: "spent $polled on polls in slices of ${plan.slice} without a pause" }
+        }
+    }
+}
+
+/// A budget at or one unit beside `spent`, or anywhere below it, or a random one when the run
+/// spent nothing the simulation can read.
+fn budget_near(mut rng: Rng, spent: u64) -> u64 {
+    if spent < 2 { return 100 + rng.below_wide(40_000) }
+    match rng.below(4) {
+        0 => spent - 1,
+        1 => spent,
+        2 => spent + 1,
+        _ => 1 + rng.below_wide(spent),
+    }
+}
+
+fn schedule(mut rng: Rng, budget: u64) -> Plan {
+    let slice = match rng.below(4) {
+        0 => 1 + rng.below_wide(8),
+        1 => 1 + rng.below_wide(200),
+        2 => 1 + rng.below_wide(5_000),
+        _ => 1 + rng.below_wide(100_000),
+    }
+    let thaw_odds = rng.below(9)
+    let gc_odds = rng.below(5)
+    // Half the schedules run on a small heap, which collects at other steps.
+    let memory = if rng.boolean() { DEFAULT_MEMORY } else { (1 + rng.below_wide(8)) << 20 }
+    // A quarter of the schedules fail allocations at random, which reaches each collect-and-retry
+    // path that a full heap reaches only by chance. The odds run from 1 to 1024 in 4096, spread
+    // evenly over their logarithm, since a retry meets no injected failure and so every rate
+    // finishes.
+    let inject_odds = if rng.below(4) == 0 { 1u32 << rng.below_small(11) } else { 0 }
+    // A quarter of the schedules, those whose slice is a multiple of 4, mark with a stack of 64 to
+    // 512 words, without a draw that would change the other seeds' schedules.
+    let mark_stack: Option<u32> = if slice % 4 == 0 { .Some(64u32 << (slice / 4 % 4).to_u32()) } else { .None }
+    Plan { budget, slice, thaw_odds, gc_odds, memory, inject_odds, mark_stack }
+}
+
+/// Runs a typed cell in slices beside its plain twin. A draw of its own keeps the schedules of the
+/// corpus stable.
+fn typed_stops(image: cell.Image, seed: u64) needs { cell.Host } fails { Broken } {
+    let rng = Rng.new(seed)
+    let plain = "const f=x=>x; let n=0; for(let i=0;i<3;i++)n+=await tools.echo(f(i)); text(n)"
+    let typed = "const f=<T>(x:T):T=>x; let n:number=0; for(let i:number=0;i<3;i++)n+=await tools.echo(f<number>(i)) as number; text(n!)"
+    let want = run(image, plain, Plan { budget: 100_000 }, mut rng)?
+    let slice = 1 + rng.below_wide(128)
+    let plan = Plan { language: .Ts, budget: 100_000, slice, thaw_odds: 4, gc_odds: 4 }
+    let got = run(image, typed, plan, mut rng)?
+    if want.totals.waits != 3 || want.spent == 0 || want.spent != got.spent {
+        fail Broken { what: "a typed cell spent ${got.spent}, its plain twin ${want.spent}" }
+    }
+    let _ = compare(want.lines, got.lines, plan)?
+}
+
+/// Whether the comparison was skipped, since one of two runs on other heaps ran out of memory.
+fn compare(want: Vec<Vec<u8>>, got: Vec<Vec<u8>>, plan: Plan) -> bool fails { Broken } {
+    assert !want.is_empty()
+    // A cell that ran out of memory anywhere, even in a `try`, depends on the heap's size, and so
+    // does the fuel it spent, so a smaller heap needs no equal run. An injected failure during a
+    // retry runs out of memory too.
+    let heap_bound = plan.memory < DEFAULT_MEMORY || plan.inject_odds > 0
+    if heap_bound && (ran_out(want) || ran_out(got)) { return true }
+    for i in 0..std.num.min(want.len(), got.len()) {
+        if want[i] == got[i] { continue }
+        fail Broken { what: "completion $i differs with slice ${plan.slice}:\n  want ${std.text.from_utf8_lossy(want[i])}\n  got  ${std.text.from_utf8_lossy(got[i])}" }
+    }
+    if want.len() != got.len() { fail Broken { what: "${got.len()} completions, want ${want.len()}, slice ${plan.slice}" } }
+    false
+}
+
+/// Whether `text` holds `what`.
+fn holds(text: [u8], what: str) -> bool { std.bytes.find(text, 0, text.len(), what) < text.len() }
+
+fn ran_out(lines: Vec<Vec<u8>>) -> bool {
+    for line in lines { if holds(line, "out of memory") { return true } }
+    false
+}
+
+/// Runs `source` under `plan`, settling calls as they come, and returns its completions.
+fn run(image: cell.Image, source: [u8], plan: Plan, mut rng: Rng) -> Run needs { cell.Host } fails { Broken } {
+    let out = Run {}
+    let c = opened(image, plan.limits())?
+    c.vm.fuel = plan.budget
+    c.vm.heap.inject = if plan.inject_odds > 0 { rng.next() | 1 } else { 0 }
+    c.vm.heap.inject_odds = plan.inject_odds
+    c.vm.heap.inject_left = MAX_INJECTED
+    c.vm.verify_heap = true
+    shrink_marks(mut c, plan.mark_stack)
+    let state = c.start_with_language(image, cell.EMPTY_CONTEXT, source, plan.language)
+    let queue: Vec<Call> = []
+    let settled: u64 = 0
+    for _ in 0..MAX_STEPS {
+        if state != .Paused {
+            let line = std.bytes.of_str("${state_name(state)} ")
+            line.push_bytes(c.report())
+            out.lines.push(line)
+        }
+        if state == .Done {
+            out.spent = plan.budget - c.vm.fuel.saturating_add(c.vm.fuel_overdraft)
+            out.charged = c.vm.fuel_charged
+        }
+        refusals(mut c, state, mut rng)?
+        if state == .Done || state == .Failed { return out }
+        // The report goes with the cell a thaw closes, so its calls are read first.
+        if state == .Waiting { queue_calls(c.report(), mut queue)? }
+        chaos(mut c, image, plan, mut rng, mut out.totals)?
+        if state == .Paused {
+            out.totals.pauses += 1
+            if out.totals.pauses % WIDEN_EVERY == 0 { c.run.slice = c.run.slice.saturating_mul(2) }
+            state = ran(try c.proceed())?
+            continue
+        }
+        out.totals.waits += 1
+        if settled == queue.len() { fail Broken { what: "a cell waits on no call" } }
+        state = ran(try c.resolve(queue[settled].id, queue[settled].json, queue[settled].failed))?
+        settled += 1
+    }
+    fail Broken { what: "a run is stuck" }
+}
+
+fn opened(image: cell.Image, limits: cell.Limits) -> cell.Cell needs { cell.Host } fails { Broken } {
+    match try cell.Cell.open(limits, image) {
+        .Ok(c) => c,
+        .Err(e) => { fail Broken { what: "a cell did not open: $e" } },
+    }
+}
+
+/// The state a host call left, which the simulation makes only where the cell allows it.
+fn ran(move result: Result<cell.State, cell.Error>) -> cell.State fails { Broken } {
+    match result {
+        .Ok(state) => state,
+        .Err(e) => { fail Broken { what: "a call the cell must take: $e" } },
+    }
+}
+
+/// At a stop, maybe: each host call the stop does not allow, which the cell must refuse without
+/// running anything. A paused cell takes no settlement, and only a paused one proceeds.
+fn refusals(mut c: cell.Cell, state: cell.State, mut rng: Rng) needs { cell.Host } fails { Broken } {
+    if rng.below(4) != 0 { return }
+    let before = c.run
+    if state != .Paused && !((try c.proceed()) is .Err(.NotPaused)) { fail Broken { what: "a stopped cell proceeded" } }
+    if state != .Waiting && !((try c.resolve(1, "null", false)) is .Err(.UnknownCall)) {
+        fail Broken { what: "a cell that waits on nothing took a settlement" }
+    }
+    if c.run != before { fail Broken { what: "a refusal changed the run" } }
+}
+
+/// At a stop: maybe a forced collection, and maybe a snapshot that a new cell thaws, after which
+/// the old cell is gone.
+fn chaos(mut c: cell.Cell, image: cell.Image, plan: Plan, mut rng: Rng, mut totals: Totals) needs { cell.Host } fails { Broken } {
+    if totals.thaws + totals.collections >= MAX_CHAOS { return }
+    if rng.below(8) < plan.gc_odds {
+        js.gc.collect(mut c.vm)
+        if !js.gc.verify(mut c.vm) { fail Broken { what: "a collection left a broken heap" } }
+        totals.collections += 1
+    }
+    if rng.below(8) >= plan.thaw_odds { return }
+    let bytes = written(mut c, image)?
+    let thawed = thaw(image, plan.limits(), bytes)?
+    // A thaw builds a new heap, which keeps the run's injected failures going.
+    thawed.vm.heap.inject = c.vm.heap.inject
+    thawed.vm.heap.inject_odds = c.vm.heap.inject_odds
+    thawed.vm.heap.inject_left = c.vm.heap.inject_left
+    thawed.vm.verify_heap = true
+    shrink_marks(mut thawed, plan.mark_stack)
+    let again = written(mut thawed, image)?
+    if again != bytes {
+        fail Broken { what: "a thawed cell writes another snapshot (${bytes.len()} bytes, then ${again.len()})" }
+    }
+    c = thawed
+    totals.thaws += 1
+}
+
+fn written(mut c: cell.Cell, image: cell.Image) -> Vec<u8> fails { Broken } {
+    let bytes: Vec<u8> = []
+    if (try c.snapshot(image, mut bytes)) is .Err(e) { fail Broken { what: "a stopped cell wrote no snapshot: $e" } }
+    bytes
+}
+
+fn thaw(image: cell.Image, limits: cell.Limits, bytes: [u8]) -> cell.Cell needs { cell.Host } fails { Broken } {
+    match try cell.Cell.thaw(limits, image, bytes) {
+        .Ok(c) => c,
+        .Err(e) => { fail Broken { what: "a snapshot did not thaw: $e" } },
+    }
+}
+
+/// Leaves the collector `stack` words of mark stack past its bitmap and offset table.
+fn shrink_marks(mut c: cell.Cell, stack: Option<u32>) {
+    let .Some(words) = stack else { return }
+    c.vm.ready_marks()
+    let keep = js.gc.mark_words(c.vm.heap.bytes.len(), words)
+    assert keep <= c.vm.marks.len()
+    c.vm.marks.truncate(keep)
+}
+
+/// Appends a settlement for each call a waiting report names.
+fn queue_calls(report: [u8], mut queue: Vec<Call>) fails { Broken } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(report)
+    let .Some(root) = parsed else { fail Broken { what: "a report is not JSON" } }
+    let .Some(calls) = root.get_view("calls") else { return }
+    for i in 0..calls.len() {
+        let .Some(item) = calls.at_view(i) else { break }
+        let id = number_of(item, "id")
+        let tool = text_of(item, "tool")
+        assert id > 0
+        queue.push(Call { id: id.to_u32(), json: std.bytes.of_str(text_of(item, "input")), failed: tool == "fail" })
+    }
+}
+
+fn number_of(item: std.json.Value, key: str) -> u64 {
+    let .Some(v) = item.get_view(key) else { return 0 }
+    v.as_u64() ?? 0
+}
+
+fn text_of(item: std.json.Value, key: str) -> str {
+    let .Some(v) = item.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+/// The cases of each `.js` file in `tests/js`, as `conform jsdiff` splits them: each `//@ NAME`
+/// line starts a case, and the file's first lines join each case's first line.
+fn read_corpus() -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = if std.sys.Fs.exists("tests/js")? { "tests/js" } else { "../tests/js" }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? { if entry.name.ends_with(".js") { names.push(entry.name.clone()) } }
+    names.sort()
+    let out: Vec<Vec<u8>> = []
+    for name in names { split_cases(std.sys.Fs.read("$folder/$name")?, mut out) }
+    out
+}
+
+fn split_cases(text: [u8], mut out: Vec<Vec<u8>>) {
+    let header: Option<Vec<u8>> = .None
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != '\n' { end += 1 }
+        let next = std.num.min(end + 1, text.len())
+        if end - at >= 4 && std.bytes.starts_with(text[at..end], "//@ ") {
+            match header {
+                .Some(h) => out.push(joined(h, text[start..at])),
+                .None => { header = .Some(trimmed(text[..at])) },
+            }
+            start = next
+        }
+        at = end + 1
+    }
+    if header is .Some(h) { out.push(joined(h, text[start..])) }
+}
+
+fn trimmed(text: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && is_space(text[from]) { from += 1 }
+    while to > from && is_space(text[to - 1]) { to -= 1 }
+    text[from..to].to_vec()
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\r' || b == '\n' }
+
+/// `body` after the lines of `header` in one line, so a case keeps its line numbers.
+fn joined(header: [u8], body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !header.is_empty() {
+        for b in header { out.push(if b == '\n' { ' ' } else { b }) }
+        out.push_bytes("; ")
+    }
+    out.push_bytes(body)
+    out
+}

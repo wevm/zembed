@@ -1,0 +1,41 @@
+// The generator draws what tools/jsgen.zig drew, so a seed names the same cell in both engines'
+// recordings.
+namespace js_sim
+
+/// Hashes the cells of the 400 seeds that CI simulates, as `js_sim gen 0 400` prints them.
+priv fn gate(first: u64) -> u64 {
+    let all = std.bytes.Bytes.new()
+    for seed in 0..400u64 { all.push_str("//@ $seed\n${generated(first + seed)}\n") }
+    js.wyhash.hash(all, 0)
+}
+
+test "the gate seeds draw the cells they drew in Zig" {
+    // Printed by a Zig program over tools/jsgen.zig at e9cc2e9a: 913,547 bytes.
+    assert gate(0) == 7_887_209_587_636_705_306
+}
+
+test "another seed moves the hash" { assert gate(1) != gate(0) }
+
+test "the wide and narrow draws are those of std.Random" {
+    // Xoshiro256++ at seed 0, from its test in lib/std/Random/Xoshiro256.zig of Zig 0.17.1.
+    let r = Rng.new(0)
+    let first: [u64; 6] = [
+        0x5317_5D61_490B_23DF, 0x61DA_6F3D_C380_D507, 0x5C0F_DF91_EC9A_7BFC, 0x02EE_BF8C_3BBE_5E1A,
+        0x7ECA_04EB_AF4A_5EEA, 0x0543_C377_57F0_8D9A,
+    ]
+    for x in first { assert r.next() == x }
+}
+
+test "every draw stays below its bound and reaches each value" (seed: u64) {
+    let r = Rng.new(seed)
+    let seen: [bool; 11] = [false; 11]
+    for _ in 0..400 {
+        let small = r.below_small(11)
+        assert small < 11
+        seen[small.to_u64()] = true
+        assert r.below(7) < 7
+        assert r.below_wide(1_000_003) < 1_000_003
+        assert r.below(0xFFFF_FFFF) < 0xFFFF_FFFF
+    }
+    for s in seen { assert s }
+}

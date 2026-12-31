@@ -1,0 +1,842 @@
+// Ports tools/jsgen.zig at e9cc2e9a: a seeded generator of Code Mode cells. Each cell is a list of
+// top-level statements over a few `let` bindings, built from literals, operators, closures,
+// bounded loops, `try` and calls of builtins, so it ends and reads no clock or entropy. Every
+// statement appends what it computes to an output list, which the cell prints as one text at its
+// end, so a difference anywhere shows in the report.
+//
+// A seed gives the bytes it gave in Zig, so the draws keep Zig's order. The cells avoid behavior
+// where quickjs-ng, the generator's first oracle, departed from the engine.
+namespace js_sim
+
+const HEADER: str = "const __o = []; const out = (x) => { __o.push(typeof x === 'string' ? x : (() => { try { return JSON.stringify(x) ?? String(x) } catch (e) { return String(x) } })()) }"
+const FOOTER: str = "text(__o.join('\\n'))"
+
+const MAX_DEPTH: u32 = 4
+const VARS: u32 = 5
+const LABELS: [str; 3] = ["a", "b", "c"]
+
+struct Gen {
+    rng: Rng
+    out: str = ""
+    depth: u32 = 0
+    /// How many of `v0` to `v4` are declared so far.
+    declared: u32 = 0
+    loop_depth: u32 = 0
+    /// The labels of the loops that enclose the statement `completion_jump` writes: the loop at
+    /// depth d has label `LABELS[d]` when bit d is set.
+    open_labels: u32 = 0
+}
+
+/// The source of the generated cell of `seed`.
+fn generated(seed: u64) -> str {
+    let g = Gen { rng: Rng.new(seed) }
+    let n = 3 + g.rng.below(10)
+    g.w("$HEADER\n")
+    for _ in 0..n {
+        g.statement()
+        g.w("\n")
+    }
+    g.w(FOOTER)
+    g.out
+}
+
+fn Gen.below(mut g: Gen, n: u32) -> u32 { g.rng.below(n) }
+
+fn Gen.coin(mut g: Gen) -> bool { g.rng.below(2) == 0 }
+
+/// A number from `-down` to `n - 1 - down`.
+fn Gen.around(mut g: Gen, n: u32, down: i64) -> i64 { g.rng.below(n).to_i64() - down }
+
+fn Gen.w(mut g: Gen, s: str) { g.out.push(s) }
+
+/// Writes one of `options`.
+fn Gen.pick(mut g: Gen, options: [str]) {
+    let i = g.below(options.len().to_u32())
+    g.w(options[i.to_u64()])
+}
+
+fn Gen.either(mut g: Gen, a: str, b: str) { if g.coin() { g.w(a) } else { g.w(b) } }
+
+/// Writes `before`, an expression and `after`.
+fn Gen.expr_in(mut g: Gen, before: str, after: str) {
+    g.w(before)
+    g.expr()
+    g.w(after)
+}
+
+fn Gen.statement(mut g: Gen) {
+    if g.declared < VARS && g.below(3) == 0 {
+        g.w("let v${g.declared} = ")
+        g.declared += 1
+        g.expr()
+        return
+    }
+    match g.below(27) {
+        0 | 1 | 2 => g.expr_in("out(", ")"),
+        3 => {
+            if g.declared == 0 {
+                g.w("out(1)")
+                return
+            }
+            let i = g.below(g.declared)
+            g.expr_in("v$i = ", "")
+        },
+        4 => g.if_statement(),
+        5 => g.loop_statement(),
+        6 => g.try_statement(),
+        7 => g.for_of(),
+        8 => {
+            g.w("out(((a, b) => { ")
+            g.body()
+            g.expr_in(" return ", " })(")
+            g.expr_in("", ", ")
+            g.expr_in("", "))")
+        },
+        10 => g.class_block(),
+        11 => g.accessors(),
+        12 => g.collections(),
+        13 => g.destructuring(),
+        14 => g.async_tools(),
+        15 => g.control(),
+        16 => g.counter(),
+        17 => g.string_building(),
+        18 => g.ctor_function(),
+        19 => g.generators(),
+        20 => g.iterables(),
+        21 => g.symbols(),
+        22 => g.properties(),
+        23 => g.completions(),
+        24 => g.async_iteration(),
+        25 => g.bigints(),
+        26 => g.typed_arrays(),
+        _ => g.expr_in("out(String(", "))"),
+    }
+}
+
+/// One to three statements that only append to the output.
+fn Gen.body(mut g: Gen) {
+    let n = 1 + g.below(3)
+    for _ in 0..n { g.expr_in("out(", "); ") }
+}
+
+/// A class with fields, a private field, a getter, methods, statics, and maybe a base.
+fn Gen.class_block(mut g: Gen) {
+    let derived = g.coin()
+    g.w("out((() => { ")
+    if derived {
+        g.w("class B { constructor(x) { this.base = x } who() { return 'B' + this.base } static s() { return 'sB' } } ")
+    }
+    g.w("class K")
+    if derived { g.w(" extends B") }
+    g.expr_in(" { f = ", "; #p = ")
+    g.expr_in("", "; static n = ")
+    g.expr()
+    let made = g.coin()
+    if derived && made { g.expr_in("; constructor(x) { super(x); this.made = ", " }") }
+    if !derived && made { g.w("; constructor(x) { this.x = x }") }
+    g.expr_in(" get g() { return [this.f, this.#p] } set g(v) { this.#p = v } m(a) { return ", " } ")
+    if derived { g.w("who() { return super.who() + 'K' } static s() { return super.s() + 'K' } ") }
+    g.w("toString() { return 'K!' + this.f } } const o = new K(")
+    g.expr_in("", "); o.g = ")
+    g.expr_in("", "; return [o.g, o.m(")
+    g.expr_in("", "), JSON.stringify(o), String(o), `$${o}`, o + '', Object.keys(o), K.n, o instanceof K, typeof K")
+    if derived { g.w(", o.who(), K.s(), o instanceof B, o.base") }
+    g.w("] })())")
+}
+
+/// An object literal with a getter and setter, read and written through every path.
+fn Gen.accessors(mut g: Gen) {
+    g.expr_in("out((() => { const o = { _v: ", ", get v() { return this._v }, set v(x) { this._v = x }, k: ")
+    g.expr_in("", " }; o.v = ")
+    g.expr_in("", "; const c = { ...o }; return [o.v, o['v'], JSON.stringify(o), c.v, Object.values(o), ")
+    g.w("Object.entries(o), Object.assign({}, o).v, Object.keys(o)] })())")
+}
+
+fn Gen.collections(mut g: Gen) {
+    g.expr_in("out((() => { const m = new Map([[", ", ")
+    g.expr_in("", "], ['k', 1]]); m.set(")
+    g.expr_in("", ", 2); const s = new Set([")
+    g.expr_in("", ", ")
+    g.expr_in("", ", 'k']); s.add(")
+    g.expr_in("", "); m.delete('k'); return [m.size, [...m.keys()], [...m.values()], [...m], ")
+    g.w("s.size, [...s], s.has('k'), m.has('k'), Array.from(s, (x) => typeof x)] })())")
+}
+
+/// A generator driven by `next`, `return`, `throw`, spread, and `yield*`, with `finally`.
+fn Gen.generators(mut g: Gen) {
+    g.w("out((() => { const log = []; function* inner(a) { try { const x = yield a; ")
+    g.expr_in("yield [x, ", "]; return 'r' } finally { log.push('fin') } } function* gen(a) { const r = yield* inner(a); ")
+    g.expr_in("yield r; yield* [", ", 'z'] } const it = gen(")
+    g.expr_in("", "); const steps = [it.next(), it.next(")
+    g.expr_in("", ")]; steps.push(")
+    g.pick([
+        "it.return(5)",
+        "(() => { try { return it.throw(new Error('t')) } catch (e) { return e.message } })()",
+        "it.next(9)",
+        "[...it]",
+    ])
+    g.w("); steps.push(it.next()); return [steps, log, [...gen(1)]] })())")
+}
+
+/// A user iterable whose loop breaks, returns, or throws, logging `next` and `return`.
+fn Gen.iterables(mut g: Gen) {
+    let n = g.below(5)
+    g.w("out((() => { const log = []; const it = { [Symbol.iterator]() { let i = 0; return { ")
+    g.w("next() { log.push('n' + i); return { value: i++, done: i > $n } }, ")
+    g.w("return() { log.push('r'); return {} } } } }; const got = []; try { for (const v of it) { ")
+    g.pick(["if (v == 1) break; ", "if (v == 2) throw new Error('x'); ", "", "got.push(...it); "])
+    g.w("got.push(v) } } catch (e) { got.push(e.message) } const [a, b] = it; return [got, a, b, log, Array.from(it), ")
+    g.expr_in("new Set(it).size, Object.fromEntries([[", ", 1]])] })())")
+}
+
+fn Gen.symbols(mut g: Gen) {
+    g.w("out((() => { const s = Symbol(")
+    g.string_literal()
+    g.expr_in("); const o = { [s]: ", ", k: 1 }; return [typeof s, String(s), s.description, o[s], Object.keys(o), JSON.stringify(o), ")
+    g.w("Object.getOwnPropertySymbols(o).length, s === Symbol.for('k'), Symbol.keyFor(Symbol.for('k')), ")
+    g.w("Object.prototype.toString.call({ [Symbol.toStringTag]: 'T' })] })())")
+}
+
+/// Property attributes and locks, with the error of each refused change.
+fn Gen.properties(mut g: Gen) {
+    let locks: [str; 3] = ["freeze", "seal", "preventExtensions"]
+    let lock = locks[g.below(3).to_u64()]
+    g.w("out((() => { const r = []; const t = (f) => { try { r.push(f()) } catch (e) { r.push(e.message) } }; ")
+    g.expr_in("const o = { a: ", " }; Object.defineProperty(o, 'b', { value: ")
+    g.expr_in("", ", enumerable: ")
+    g.either("true", "false")
+    g.w(" }); const a = [1, 2]; Object.$lock(o); Object.$lock(a); ")
+    g.w("t(() => { o.a = 3; return o.a }); t(() => { o.c = 1; return o.c }); t(() => delete o.a); t(() => a.push(1)); ")
+    g.w("t(() => a.pop()); t(() => { a[0] = 9; return a }); t(() => Object.defineProperty(o, 'b', { value: 7 }).b); ")
+    g.w("t(() => [Object.isFrozen(o), Object.isSealed(o), Object.isExtensible(o)]); ")
+    g.w("t(() => Object.getOwnPropertyDescriptors(o)); t(() => Reflect.ownKeys(o)); ")
+    g.w("t(() => Reflect.set(o, 'a', 4)); return r })())")
+}
+
+fn Gen.destructuring(mut g: Gen) {
+    g.expr_in("out((() => { const { a, b = ", ", ...r } = ")
+    g.object()
+    g.expr_in(" ?? {}; const [x, , y = ", ", ...z] = ")
+    g.array()
+    g.w("; return [a, b, r, x, y, z] })())")
+}
+
+fn Gen.async_tools(mut g: Gen) {
+    match g.below(4) {
+        0 => {
+            g.w("out(await tools.echo(")
+            g.json()
+            g.w("))")
+        },
+        1 => {
+            g.w("out(await Promise.all([tools.echo(")
+            g.json()
+            g.w("), tools.echo(")
+            g.json()
+            g.expr_in("), ", "]))")
+        },
+        2 => {
+            g.w("try { await tools.fail(")
+            g.json()
+            g.w(") } catch (e) { out(e instanceof Error ? e.message : e) }")
+        },
+        _ => {
+            g.expr_in("out(await (async (x) => { const y = await tools.echo(x); await null; return [y, ", "] })(")
+            g.json()
+            g.w("))")
+        },
+    }
+}
+
+/// A typed array, DataView or ArrayBuffer built from edge values and changed by a few methods,
+/// printed element by element with -0 marked, or the error a step throws.
+fn Gen.typed_arrays(mut g: Gen) {
+    let kinds: [str; 12] = [
+        "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array",
+        "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+    ]
+    let k = g.below(12)
+    let big = k >= 10
+    g.w("try { const show = (a) => Array.from(a, (x) => Object.is(x, -0) ? '-0' : String(x)).join(); ")
+    g.w("const a = new ${kinds[k.to_u64()]}([")
+    let n = g.below(7)
+    for i in 0..n {
+        if i > 0 { g.w(", ") }
+        g.typed_leaf(big)
+    }
+    g.w("]); ")
+    let steps = 1 + g.below(4)
+    for _ in 0..steps { g.typed_step(big, k >= 7 && k <= 9, k == 0) }
+    g.w("out(show(a)) } catch (e) { out(e.name + ': ' + e.message) }")
+}
+
+fn Gen.typed_leaf(mut g: Gen, big: bool) {
+    if big {
+        g.pick([
+            "0n", "-1n", "1n", "(2n ** 63n)", "-(2n ** 63n)", "(2n ** 64n - 1n)", "(2n ** 64n + 5n)",
+            "-(2n ** 65n + 3n)", "'12'", "true",
+        ])
+        return
+    }
+    g.pick([
+        "0", "-0", "1.5", "2.5", "-1.5", "255.5", "300", "-129", "65536", "1e10", "-1e10", "NaN", "Infinity",
+        "-Infinity", "0.1", "65520", "1e-8", "'7'", "'x'", "true", "null", "undefined", "2 ** 31",
+        "-(2 ** 31) - 1", "2 ** 53 + 2", "5e-324",
+    ])
+}
+
+const INDEXES: [str; 10] = ["0", "1", "-1", "5", "'1.5'", "'-0'", "-0", "2", "'2'", "NaN"]
+
+/// One read or change of the typed array `a`. A float kind's NaN bits are implementation-defined:
+/// zembed keeps one canonical NaN, where quickjs-ng keeps the sign, so its bytes are never viewed.
+fn Gen.typed_step(mut g: Gen, big: bool, float: bool, int8: bool) {
+    match g.below(if float { 9 } else { 12 }) {
+        0 => {
+            g.w("a[")
+            g.pick(INDEXES)
+            g.w("] = ")
+            g.typed_leaf(big)
+            g.w("; ")
+        },
+        1 => {
+            g.w("out(String(a[")
+            g.pick(INDEXES)
+            g.w("])); ")
+        },
+        2 => {
+            g.w("a.fill(")
+            g.typed_leaf(big)
+            let from = g.around(6, 2)
+            let to = g.around(8, 2)
+            g.w(", $from, $to); ")
+        },
+        3 => {
+            let from = g.around(6, 3)
+            let to = g.around(8, 3)
+            g.w("out(show(a.slice($from, $to))); ")
+        },
+        4 => {
+            let from = g.around(5, 2)
+            g.w("out(show(a.subarray($from).fill(a[0] ?? 0))); ")
+        },
+        5 => g.either("a.sort(); ", "a.reverse(); "),
+        6 => {
+            let to = g.below(4)
+            let from = g.around(5, 2)
+            g.w("a.copyWithin($to, $from); ")
+        },
+        7 => {
+            g.w("a.set([")
+            g.typed_leaf(big)
+            g.w("], ")
+            g.pick(["0", "1", "3"])
+            g.w("); ")
+        },
+        // The reverse scan of an Int8Array compares each byte with a 16-bit copy of the value, so
+        // `lastIndexOf(-1)` returns -1 (`js_typed_array_indexOf`, `scan8`, in quickjs-ng 0.18.0
+        // `quickjs.c`). An Int8Array searches through Array.prototype.
+        8 => {
+            let i = g.below(3)
+            let last = if int8 { "Array.prototype.lastIndexOf.call(a, a[0])" } else { "a.lastIndexOf(a[0])" }
+            g.w("out([a.indexOf(a[$i]), a.includes(a[1]), $last, a.length, a.byteLength].join()); ")
+        },
+        9 => {
+            let from = g.below(3)
+            g.w("out(show(new Uint8Array(a.buffer, $from))); ")
+        },
+        10 => {
+            g.w("out(String(new DataView(a.buffer).")
+            g.pick(["getInt8", "getUint16", "getInt32", "getFloat32", "getFloat64", "getBigInt64", "getFloat16", "getUint32"])
+            let at = g.below(9)
+            g.w("($at, ")
+            g.either("true", "false")
+            g.w("))); ")
+        },
+        _ => g.w("out(new Uint8Array(a.buffer).toBase64() + ' ' + new Uint8Array(a.buffer).toHex()); "),
+    }
+}
+
+/// BigInt arithmetic, a comparison, or a conversion, whose error prints when it throws.
+/// Comparisons with a number stay within 2^40, where quickjs-ng 0.18 compares exactly.
+fn Gen.bigints(mut g: Gen) {
+    g.w("try { out(")
+    match g.below(6) {
+        0 => {
+            g.w("String(")
+            g.big_expr(0)
+            g.w(")")
+        },
+        1 => {
+            g.big_expr(1)
+            g.pick([" < ", " <= ", " > ", " >= ", " == ", " === ", " != "])
+            g.big_expr(1)
+        },
+        2 => {
+            let x = g.around(2000, 1000)
+            g.w("${x}n")
+            g.pick([" < ", " > ", " == ", " != "])
+            g.pick(["0", "-1", "999.5", "-1000.25", "1e12", "'12'", "'x'", "true", "NaN", "Infinity", "null"])
+        },
+        3 => {
+            g.w("(")
+            g.big_expr(1)
+            let radix = 2 + g.below(35)
+            g.w(").toString($radix)")
+        },
+        4 => {
+            g.w("BigInt.as")
+            g.either("Int", "Uint")
+            let bits = g.below(140)
+            g.w("N($bits, ")
+            g.big_expr(1)
+            g.w(")")
+        },
+        _ => {
+            g.w("typeof (")
+            g.big_expr(2)
+            g.w(") + Number(")
+            g.big_expr(2)
+            g.w(")")
+        },
+    }
+    g.w(") } catch (e) { out(e.name + ': ' + e.message) }")
+}
+
+fn Gen.big_expr(mut g: Gen, depth: u32) {
+    if depth >= 3 || g.below(3) == 0 {
+        g.big_leaf()
+        return
+    }
+    match g.below(5) {
+        0 => {
+            g.either("-(", "~(")
+            g.big_expr(depth + 1)
+            g.w(")")
+        },
+        1 => {
+            g.w("(")
+            g.big_expr(depth + 1)
+            g.either(" << ", " >> ")
+            let by = g.around(270, 70)
+            g.w("${by}n)")
+        },
+        2 => {
+            g.w("(")
+            g.big_expr(depth + 1)
+            let power = g.below(40)
+            g.w(" ** ${power}n)")
+        },
+        _ => {
+            g.w("(")
+            g.big_expr(depth + 1)
+            g.pick([" + ", " - ", " * ", " / ", " % ", " & ", " | ", " ^ "])
+            g.big_expr(depth + 1)
+            g.w(")")
+        },
+    }
+}
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+fn Gen.big_leaf(mut g: Gen) {
+    match g.below(6) {
+        0 => {
+            let x = g.around(41, 20)
+            g.w("${x}n")
+        },
+        1 => g.pick([
+            "(2n ** 63n - 1n)", "-(2n ** 63n)", "(2n ** 64n)", "-(2n ** 64n - 1n)", "(2n ** 32n)", "0n", "-0n",
+            "(10n ** 30n)",
+        ]),
+        2 => {
+            g.either("0x", "-0x")
+            let n = 1 + g.below(60)
+            for _ in 0..n { g.pick(HEX) }
+            g.w("n")
+        },
+        3 => {
+            let x = g.around(1 << 30, 1 << 29)
+            g.w("BigInt($x)")
+        },
+        4 => {
+            g.w("BigInt('")
+            if g.coin() { g.w("-") }
+            let n = 1 + g.below(40)
+            for _ in 0..n { g.pick(HEX[..10]) }
+            g.w("')")
+        },
+        _ => {
+            let x = g.below(1 << 31)
+            g.w("${x}n")
+        },
+    }
+}
+
+/// A value that survives the round trip through a tool's JSON input.
+fn Gen.json(mut g: Gen) {
+    g.pick([
+        "1", "0", "-2.5", "'s'", "''", "null", "true", "[1, 'a']", "{ a: 1, b: [null] }", "'日本'", "1e21", "[]", "{}",
+    ])
+}
+
+fn Gen.control(mut g: Gen) {
+    match g.below(4) {
+        0 => {
+            let n = g.below(5)
+            g.expr_in("{ let n = 0; while (n < $n) { n++; out(n + ", ") } }")
+        },
+        1 => {
+            let n = g.below(4)
+            g.w("{ let n = 0; do { out(n); n++ } while (n < $n) }")
+        },
+        2 => g.expr_in("switch (", ") { case 1: out('one'); case 'a': out('a'); break; case null: out('null'); break; default: out('default') }"),
+        _ => {
+            g.w("{ outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { ")
+            g.w("if (j === 1) continue outer; if (i === 2) break outer; out([i, j]) } } }")
+        },
+    }
+}
+
+/// Nested loops and try blocks inside an async function, left by `break`, `continue`, `return` and
+/// `throw` at seeded points, so each completion runs every `finally` and closes every iterator it
+/// leaves in order.
+fn Gen.completions(mut g: Gen) {
+    g.w("out(await (async () => { const log = []; const it = (n) => ({ i: 0, ")
+    g.w("[Symbol.iterator]() { return this }, next() { return { value: this.i, done: this.i++ >= n } }, ")
+    g.w("return() { log.push('close' + n); return {} } }); try { ")
+    g.completion_block(0)
+    g.w(" } catch (e) { log.push('caught ' + e) } return log })())")
+}
+
+fn Gen.completion_block(mut g: Gen, d: u32) {
+    if d >= 3 || g.below(4) == 0 {
+        g.completion_jump()
+        return
+    }
+    let n = 1 + g.below(3)
+    let kind = g.below(5)
+    let saved = g.open_labels
+    let label = LABELS[d.to_u64()]
+    if kind < 3 { g.open_labels |= 1 << d }
+    match kind {
+        0 => g.w("$label: for (const x$d of it($n)) { log.push('x$d=' + x$d); "),
+        1 => g.w("$label: for await (const x$d of it($n)) { log.push('a$d=' + x$d); "),
+        2 => g.w("$label: for (let x$d = 0; x$d < $n; x$d++) { log.push('i$d=' + x$d); "),
+        _ => g.w("try { log.push('try'); "),
+    }
+    g.completion_block(d + 1)
+    if kind == 3 {
+        g.w(" } finally { log.push('finally'); ")
+        if g.below(4) == 0 { g.completion_jump() }
+    }
+    if kind == 4 {
+        g.w(" } catch (e) { log.push('catch ' + e); ")
+        if g.below(3) == 0 { g.completion_jump() }
+    }
+    g.w(" }")
+    g.open_labels = saved
+}
+
+fn Gen.completion_jump(mut g: Gen) {
+    g.w("log.push('jump'); ")
+    match g.below(7) {
+        0 => g.w("if (log.length > 3) break; "),
+        1 => g.w("if (log.length % 2) continue; "),
+        2 => g.w("if (log.length > 4) return log; "),
+        3 => g.w("if (log.length > 5) throw 'boom'; "),
+        4 | 5 => {
+            let i = g.below(3)
+            if g.open_labels & (1 << i) == 0 { return }
+            g.w("if (log.length > 2) ")
+            g.either("break", "continue")
+            g.w(" ${LABELS[i.to_u64()]}; ")
+        },
+        _ => g.w("await null; "),
+    }
+}
+
+/// Async generators and `for await`: values, awaits, `yield*`, early exits, and requests that
+/// queue.
+fn Gen.async_iteration(mut g: Gen) {
+    g.w("out(await (async () => { const log = []; async function* gen(n) { try { for (let i = 0; i < n; i++) { ")
+    if g.coin() { g.w("await null; ") }
+    g.w("const r = yield i; if (r !== undefined) log.push('got ' + r) } ")
+    if g.coin() { g.w("yield* [10, 11]; ") }
+    if g.below(3) == 0 { g.w("throw 'end'; ") }
+    g.w("return 'done' } finally { log.push('fin') } } ")
+    match g.below(3) {
+        0 => {
+            let n = g.below(4)
+            let last = g.below(3)
+            g.w("for await (const v of gen($n)) { log.push(v); if (v === $last) break } ")
+        },
+        // Version 0.18.0 of quickjs-ng never settles a `return()` after requests queued on a
+        // generator that completes, so the queued requests here are all `next()`. It also never
+        // settles requests queued on a generator that completes at its first `next()`, where djs
+        // and node do, so the generator yields at least once.
+        1 => {
+            let n = 1 + g.below(3)
+            g.w("const it = gen($n); log.push(await Promise.all([it.next(), it.next('x'), it.next()])) ")
+        },
+        _ => {
+            let n = g.below(4)
+            g.w("const it = gen($n); log.push(await it.next(), await it.throw('t').catch((e) => 'rej ' + e), await it.next()) ")
+        },
+    }
+    g.w("; return log })().catch((e) => 'outer ' + e))")
+}
+
+fn Gen.counter(mut g: Gen) {
+    g.w("out((() => { const make = (n) => { let c = n; return { inc: () => ++c, get: () => c } }; const a = make(")
+    g.number()
+    g.expr_in("); a.inc(); a.inc(); const b = make(", "); b.inc(); return [a.get(), b.get(), typeof a.inc] })())")
+}
+
+fn Gen.string_building(mut g: Gen) {
+    let n = g.below(6)
+    g.expr_in("out((() => { let s = ''; for (let i = 0; i < $n; i++) s += String(", ") + i; return [s, s.length, s.replace(/[0-9]+/g, '#'), /a|b/.test(s), ")
+    g.w("s.split('').reverse().join(''), (s.match(/\\d/g) ?? []).length] })())")
+}
+
+fn Gen.ctor_function(mut g: Gen) {
+    g.w("out((() => { function P(x) { this.x = x } P.prototype.get = function () { return this.x }; const p = new P(")
+    g.expr_in("", "); return [p.get(), p instanceof P, Object.keys(p), JSON.stringify(p), Object.getPrototypeOf(p) === P.prototype] })())")
+}
+
+fn Gen.if_statement(mut g: Gen) {
+    g.expr_in("if (", ") { ")
+    g.body()
+    g.w("} else { ")
+    g.body()
+    g.w("}")
+}
+
+fn Gen.loop_statement(mut g: Gen) {
+    if g.loop_depth >= 2 {
+        g.w("out(0)")
+        return
+    }
+    let i = if g.loop_depth == 0 { "i" } else { "j" }
+    g.loop_depth += 1
+    let n = g.below(5)
+    g.w("for (let $i = 0; $i < $n; $i++) { ")
+    if g.below(4) == 0 { g.w("if ($i === 2) continue; ") }
+    if g.below(5) == 0 { g.w("if ($i === 3) break; ") }
+    g.expr_in("out($i + ':' + ", "); }")
+    g.loop_depth -= 1
+}
+
+fn Gen.for_of(mut g: Gen) {
+    g.w("for (const x of ")
+    match g.below(3) {
+        0 => g.array(),
+        1 => g.string_literal(),
+        _ => g.w("[1, 'a', null, [2], { k: 3 }]"),
+    }
+    g.expr_in(") { out(x); out(", ") }")
+}
+
+fn Gen.try_statement(mut g: Gen) {
+    g.w("try { ")
+    match g.below(4) {
+        0 => g.expr_in("throw ", ""),
+        1 => g.w("null.x"),
+        2 => {
+            g.w("JSON.parse(")
+            g.string_literal()
+            g.w(")")
+        },
+        _ => g.expr_in("out(", ")"),
+    }
+    g.w(" } catch (e) { out(e instanceof Error ? e.name + ': ' + e.message : e) }")
+    if g.coin() { g.w(" finally { out('finally') }") }
+}
+
+fn Gen.expr(mut g: Gen) {
+    if g.depth >= MAX_DEPTH {
+        g.leaf()
+        return
+    }
+    g.depth += 1
+    match g.below(16) {
+        0 | 1 | 2 => g.leaf(),
+        3 | 4 | 5 => g.binary(),
+        6 => {
+            g.w("(")
+            g.pick(["-", "+", "!", "~", "typeof ", "void "])
+            g.expr_in("", ")")
+        },
+        7 => {
+            g.expr_in("(", " ? ")
+            g.expr_in("", " : ")
+            g.expr_in("", ")")
+        },
+        8 => g.array(),
+        9 => g.object(),
+        10 | 11 => g.method(),
+        12 => {
+            g.expr_in("(", ")")
+            g.pick([".length", "[0]", "[1]", ".a", "?.a", "?.[0]", "['b']", ".k"])
+        },
+        // Parentheses, since quickjs-ng 0.18.0 reads a `/` right after a template inside a
+        // pattern's default as a regular expression and rejects the cell.
+        13 => {
+            g.expr_in("(`t$${", "}-$${")
+            g.expr_in("", "}`)")
+        },
+        14 => g.global(),
+        _ => {
+            g.expr_in("((x) => ", ")(")
+            g.expr_in("", ")")
+        },
+    }
+    g.depth -= 1
+}
+
+fn Gen.leaf(mut g: Gen) {
+    match g.below(8) {
+        0 | 1 => g.number(),
+        2 | 3 => g.string_literal(),
+        4 => g.pick(["true", "false", "null", "undefined"]),
+        _ => {
+            if g.declared == 0 {
+                g.number()
+                return
+            }
+            let i = g.below(g.declared)
+            g.w("v$i")
+        },
+    }
+}
+
+fn Gen.number(mut g: Gen) {
+    if g.below(3) == 0 {
+        let x = g.below(1000)
+        g.w("$x")
+        return
+    }
+    g.pick([
+        "0", "-0", "1", "-1", "2", "3", "7", "10", "255", "0.5", "0.1", "1.5", "-2.5", "1e21", "1e-7", "123.456",
+        "NaN", "Infinity", "-Infinity", "2147483647", "4294967296", "0x1f", "0b101", "0o17", "9007199254740993",
+        "1_000", "100", "65",
+    ])
+}
+
+fn Gen.string_literal(mut g: Gen) {
+    g.pick([
+        "''", "'a'", "'abc'", "'Hello World'", "'  pad  '", "'1'", "'10'", "'-3.5'", "'0x10'", "'é'", "'日本語'",
+        "'😀x'", "'a,b,c'", "'\\n\\t'", "'\"q\"'", "'{\"a\":1}'", "'[1,2]'", "'null'", "'true'", "'a-b_c'", "'AbC'",
+        "'\\u00ff'", "'x'.repeat(3)",
+    ])
+}
+
+const OPERATORS: [str; 26] = [
+    "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>", "==", "===", "!=", "!==", "<", ">", "<=", ">=",
+    "&&", "||", "??", "+", "+", "in",
+]
+
+fn Gen.binary(mut g: Gen) {
+    let op = OPERATORS[g.below(26).to_u64()]
+    g.w("(")
+    if op == "in" {
+        g.string_literal()
+        g.w(" in ")
+        g.object()
+        g.w(")")
+        return
+    }
+    g.expr_in("", " $op ")
+    g.expr_in("", ")")
+}
+
+fn Gen.array(mut g: Gen) {
+    g.w("[")
+    let n = g.below(5)
+    for i in 0..n {
+        if i > 0 { g.w(", ") }
+        if g.below(8) == 0 { g.w("...") }
+        g.expr()
+    }
+    g.w("]")
+}
+
+fn Gen.object(mut g: Gen) {
+    g.w("({")
+    let n = g.below(4)
+    for i in 0..n {
+        if i > 0 { g.w(", ") }
+        g.pick(["a", "b", "length", "'x y'", "1", "0", "__proto__x", "k"])
+        g.expr_in(": ", "")
+    }
+    g.w("})")
+}
+
+fn Gen.global(mut g: Gen) {
+    g.pick([
+        "Math.max", "Math.min", "Math.floor", "Math.round", "Math.abs", "Math.trunc", "Math.sign", "Math.ceil",
+        "Math.sqrt", "Number", "String", "Boolean", "parseInt", "parseFloat", "isNaN", "Number.isInteger",
+        "Array.isArray", "Object.keys", "Object.values", "JSON.stringify", "Array.from", "Object.entries",
+        "isFinite", "Number.isSafeInteger",
+    ])
+    g.expr_in("(", "")
+    if g.below(3) == 0 { g.expr_in(", ", "") }
+    g.w(")")
+}
+
+fn Gen.method(mut g: Gen) {
+    match g.below(5) {
+        0 | 1 => {
+            g.expr_in("String(", ").")
+            g.pick([
+                "slice", "indexOf", "includes", "split", "toUpperCase", "trim", "padStart", "at", "charAt", "replace",
+                "startsWith", "repeat", "concat", "substring", "endsWith", "lastIndexOf", "toLowerCase", "charCodeAt",
+                "padEnd", "replaceAll", "trimEnd", "search", "match", "codePointAt",
+            ])
+            g.arguments()
+        },
+        2 => {
+            g.array()
+            g.w(".")
+            g.pick([
+                "slice", "indexOf", "includes", "join", "concat", "at", "reverse", "flat", "fill", "push", "pop",
+                "shift", "unshift", "splice", "lastIndexOf", "keys", "sort",
+            ])
+            g.arguments()
+        },
+        3 => {
+            g.array()
+            g.w(".")
+            g.pick(["map", "filter", "some", "every", "find", "findIndex", "flatMap", "reduce", "forEach"])
+            g.expr_in("((x, i) => ", ")")
+        },
+        _ => g.number_method(),
+    }
+}
+
+/// A radix string follows V8, not quickjs-ng, by design (`js.number`), and the two agree only on
+/// integers below 2^53, where both digits are exact.
+fn Gen.number_method(mut g: Gen) {
+    let names: [str; 4] = ["toFixed", "toString", "toPrecision", "toExponential"]
+    let name = names[g.below(4).to_u64()]
+    let digits = g.coin()
+    if digits && name == "toString" {
+        g.expr_in("Number(Math.trunc(", ") % 9007199254740992).$name(")
+    } else {
+        g.expr_in("Number(", ").$name(")
+    }
+    if digits {
+        let n = g.below(22)
+        g.w("$n")
+    }
+    g.w(")")
+}
+
+fn Gen.arguments(mut g: Gen) {
+    g.w("(")
+    let n = g.below(3)
+    for i in 0..n {
+        if i > 0 { g.w(", ") }
+        g.expr()
+    }
+    g.w(")")
+}

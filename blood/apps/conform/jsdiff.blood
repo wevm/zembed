@@ -1,0 +1,396 @@
+// Runs the cells of `tests/js` on the program `zembed-cell` and compares every completion line, byte
+// for byte, with the replies recorded for the case (tools/jsdiff.zig).
+//
+// A case file holds cells, each after a line `//@ NAME`. The lines before the first case go on the
+// first line of every case. Each nested call settles as a host would: a call to `tools.fail` fails
+// with its input, and any other call resolves to its input.
+//
+// `NAME.out` beside `NAME.js` holds the replies of quickjs-ng at `a71d444b`, recorded while it was the
+// live oracle. Each entry starts with `//@ NAME HASH`, where HASH is the first 16 hex digits of the
+// SHA-256 of the case's source, then one reply per line. A case without an entry, an entry of another
+// source and an entry without a case each fail, so a new or edited case needs replies written by hand
+// from ECMA-262 or djs, never from the engine.
+//
+// A case with `//= LINE` comments needs no entry: the texts it prints must equal those lines, which
+// record the output of djs.
+//
+// With `--departures FILE`, each line `NAME reason` names a case where the engine departs from its
+// replies on purpose. Such a case must still differ, so the list cannot go stale.
+namespace conform.jsdiff
+
+const MAX_ROUNDS: u64 = 64
+/// The longest wait for one reply.
+const REPLY_NS: u64 = 60_000_000_000
+const WAITING: str = "{\"status\":0"
+
+/// The Math functions where glibc, which the recorded replies came through, is not correctly rounded
+/// and the engine is. Its `cbrt` errs on about half of all inputs, and its `atan`, `asin`, `acos` and
+/// `atan2` on about 1 in 2,000.
+const ULP_FUNCTIONS: [str; 4] = ["Math.cbrt", "Math.atan", "Math.asin", "Math.acos"]
+
+/// `expect` holds the case's `//= ` lines.
+struct Case { name: str, source: str, expect: Option<str> = .None }
+
+/// The replies recorded for one case. `used` marks an entry that a case read.
+struct Recorded { name: str, hash: str, replies: Vec<Vec<u8>> = [], used: bool = false }
+
+struct Options {
+    program: str = ""
+    only: str = ""
+    max_checks: str = ""
+    departures: str = ""
+    cases: Vec<Case> = []
+    recorded: Vec<Recorded> = []
+}
+
+/// Splits a case file at its `//@ NAME` lines.
+fn split(text: str, mut cases: Vec<Case>) {
+    let header = ""
+    let name: Option<str> = .None
+    let body = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min(std.bytes.find(text, at, text.len(), "\n") + 1, text.len())
+        let line = text[at..end].clone()
+        at = end
+        if !line.starts_with("//@ ") {
+            body.push(line)
+            continue
+        }
+        match name {
+            .None => { header = body.trim().replace("\n", " ") },
+            .Some(n) => cases.push(case_of(n, header, body)),
+        }
+        name = .Some(line[4..].trim())
+        body = ""
+    }
+    if name is .Some(n) { cases.push(case_of(n, header, body)) }
+}
+
+fn case_of(name: str, header: str, body: str) -> Case {
+    let expected = [line[4..].trim_end().clone() for line in body.split("\n") if line.starts_with("//= ")]
+    Case {
+        name: name.clone(),
+        source: if header.is_empty() { body.clone() } else { "$header; $body" },
+        expect: if expected.is_empty() { .None } else { .Some(std.text.join(expected, "\n")) },
+    }
+}
+
+/// Splits an `.out` file at its `//@ NAME HASH` lines. Only comments come before the first.
+fn split_recorded(text: str, mut out: Vec<Recorded>) fails { conform.suite.Fault } {
+    let first = out.len()
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        if line.starts_with("//@ ") {
+            let words = line.split(" ")
+            if words.len() < 3 { fail .Pin("a recorded entry has no hash: $line") }
+            out.push(Recorded { name: words[1].clone(), hash: words[2].clone() })
+        } else if out.len() > first {
+            let last = out.len() - 1
+            out[last].replies.push(std.bytes.of_str(line))
+        } else if !line.starts_with("#") {
+            fail .Pin("a recorded reply comes before the first entry")
+        }
+    }
+}
+
+/// Reads the cases of a file, or of each `.js` file in a directory, in name order.
+fn load(path: str, mut options: Options) needs { std.sys.Fs } fails { conform.suite.Fault } {
+    let files: Vec<str> = []
+    if path.ends_with(".js") {
+        files.push(path.clone())
+    } else {
+        for entry in std.sys.Fs.list(path) catch { e => { fail .Io(e) } } {
+            if entry.name.ends_with(".js") { files.push("$path/${entry.name}") }
+        }
+        files.sort()
+    }
+    if files.is_empty() { fail .Pin("$path holds no case") }
+    for file in files {
+        split(conform.suite.read_text(file)?, mut options.cases)
+        let replies = "${file[0..file.len() - 3]}.out"
+        if std.sys.Fs.exists(replies) catch { e => { fail .Io(e) } } {
+            split_recorded(conform.suite.read_text(replies)?, mut options.recorded)?
+        }
+    }
+}
+
+fn options_of(args: [str]) -> Options needs { std.sys.Fs } fails { conform.suite.Fault } {
+    if args.len() < 2 { fail .Usage }
+    let options = Options { program: args[0].clone() }
+    let at: u64 = 1
+    while at < args.len() {
+        let word = args[at].clone()
+        at += 1
+        if !word.starts_with("--") {
+            load(word, mut options)?
+            continue
+        }
+        if at == args.len() { fail .Usage }
+        match word {
+            "--only" => { options.only = args[at].clone() },
+            "--max-checks" => { options.max_checks = args[at].clone() },
+            "--departures" => { options.departures = conform.suite.read_text(args[at])? },
+            _ => { fail .Usage },
+        }
+        at += 1
+    }
+    options
+}
+
+/// The reason `list` gives for `name`, or none when no line names it.
+fn departure(list: str, name: str) -> Option<str> {
+    for line in list.split("\n") {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let words = line.split(" ")
+        if words[0] == name { return .Some(line[name.len()..].trim()) }
+    }
+    .None
+}
+
+/// The program under test, and the case it runs.
+struct Side { program: str, args: Vec<str>, child: Vec<conform.child.Child> = [] }
+
+/// Why a case fails.
+enum Miss {
+    Differs(str)
+    /// The program ended or did not answer. A fresh one runs the rest.
+    Lost(str)
+}
+
+fn lost(e: std.sys.IoError) -> Miss { .Lost("$e") }
+
+fn Side.write(mut s: Side, line: [u8]) needs { std.sys.Process } fails { Miss } {
+    if s.child.is_empty() {
+        match move try conform.child.start(s.program, s.args) {
+            .Ok(child) => s.child.push(move child),
+            .Err(e) => { fail lost(e) },
+        }
+    }
+    let whole = line.to_vec()
+    whole.push('\n')
+    s.child[0].write(whole) catch { e => { fail lost(e) } }
+}
+
+/// Sends one request and returns its completion.
+fn Side.send(mut s: Side, line: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Miss } {
+    s.write(line)?
+    match s.child[0].line(REPLY_NS) catch { e => { fail lost(e) } } {
+        .Text(reply) => reply,
+        .End => { fail .Lost("the program ended") },
+        .Late => { fail .Lost("no reply in time") },
+    }
+}
+
+fn Side.stop(mut s: Side) needs { std.sys.Process } {
+    if move s.child.try_pop() is .Some(child) { conform.child.stop(move child) }
+}
+
+fn end(move s: Side) needs { std.sys.Process } {
+    let Side { child, .. } = move s
+    conform.child.stop_all(move child)
+}
+
+/// Ends the case with `why`, and drops its cell when `reply` says that it waits.
+fn Side.miss(mut s: Side, n: u64, reply: [u8], why: str) needs { std.sys.Process } fails { Miss } {
+    if reply.starts_with(WAITING) { s.write("{\"drop\":\"c$n\"}")? }
+    fail .Differs(why.clone())
+}
+
+fn start_line(n: u64, source: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, source)
+    std.bytes.of_str("{\"id\":\"c$n\",\"source\":${std.text.from_utf8_lossy(out.view_of())}}")
+}
+
+/// The texts a completed reply printed, joined by newlines, or none for another reply.
+fn output_text(reply: [u8]) -> Option<str> {
+    if reply.starts_with(WAITING) { return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(reply)
+    let .Some(root) = parsed else { return .None }
+    let .Some(report) = root.get_view("report") else { return .None }
+    let .Some(output) = report.get_view("output") else { return .None }
+    let texts: Vec<str> = []
+    for i in 0..output.len() {
+        let .Some(item) = output.at_view(i) else { return .None }
+        let .Some(text) = item.get_view("text") else { return .None }
+        texts.push(text.as_str() ?? "")
+    }
+    .Some(std.text.join(texts, "\n"))
+}
+
+fn text_of(item: std.json.Value, key: str) -> str {
+    let .Some(v) = item.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+/// The requests that settle the calls a waiting completion names.
+fn settlements(reply: [u8], n: u64, mut out: Vec<Vec<u8>>) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(reply)
+    let .Some(root) = parsed else { return }
+    let .Some(report) = root.get_view("report") else { return }
+    let .Some(calls) = report.get_view("calls") else { return }
+    for i in 0..calls.len() {
+        let .Some(call) = calls.at_view(i) else { return }
+        let id = if call.get_view("id") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+        assert id > 0
+        out.push(std.bytes.of_str("{\"id\":\"c$n\",\"call\":$id,\"value\":${text_of(call, "input")},\"failed\":${text_of(call, "tool") == "fail"}}"))
+    }
+}
+
+/// The reply without the report's `value`, which the recorded replies predate. A finished cell reports
+/// it as the last key, one JSON string, so the reply ends `"}}` after it. The SDK suites check values.
+fn without_value(move reply: Vec<u8>) -> Vec<u8> {
+    let key = ",\"value\":\""
+    let .Some(start) = std.bytes.rfind(reply, key) else { return reply }
+    let at = start + key.len()
+    while at < reply.len() && reply[at] != '"' { at += if reply[at] == '\\' { 2 } else { 1 } }
+    if at >= reply.len() || reply[at + 1..] != b"}}" { return reply }
+    reply.truncate(start)
+    reply.push_bytes("}}")
+    reply
+}
+
+/// Whether two replies match: equal bytes, or, for a cell whose every `Math.` names one of
+/// `ULP_FUNCTIONS`, equal bytes apart from numbers that differ by at most 1 ulp.
+fn reply_matches(source: str, want: [u8], got: [u8]) -> bool {
+    if want == got { return true }
+    let text: [u8] = source
+    let at = std.bytes.find(text, 0, text.len(), "Math.")
+    if at == text.len() { return false }
+    while at < text.len() {
+        let known = false
+        for f in ULP_FUNCTIONS { known = known || text[at..].starts_with(f) }
+        if !known { return false }
+        at = std.bytes.find(text, at + 1, text.len(), "Math.")
+    }
+    within_ulp(want, got)
+}
+
+fn number_end(s: [u8], start: u64) -> u64 {
+    let end = start
+    while end < s.len() && (std.text.is_ascii_digit(s[end]) || s[end] == '.' || s[end] == 'e' || s[end] == '-' || s[end] == '+') { end += 1 }
+    end
+}
+
+/// Whether `a` and `b` are equal outside their numbers, and each pair of numbers that differs holds
+/// two finite doubles of one sign, adjacent in the order of their bits.
+fn within_ulp(a: [u8], b: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] && !std.text.is_ascii_digit(a[i]) {
+            i += 1
+            j += 1
+            continue
+        }
+        // A number starts at its first digit, or at a sign that only one text has.
+        if !std.text.is_ascii_digit(a[i]) && a[i] != '-' { return false }
+        let a_end = number_end(a, i)
+        let b_end = number_end(b, j)
+        let x: Option<f64> = try std.num.parse_f64_bytes(a[i..a_end])
+        let y: Option<f64> = try std.num.parse_f64_bytes(b[j..b_end])
+        let .Some(x) = x else { return false }
+        let .Some(y) = y else { return false }
+        if !adjacent(x, y) { return false }
+        i = a_end
+        j = b_end
+    }
+    i == a.len() && j == b.len()
+}
+
+fn adjacent(x: f64, y: f64) -> bool {
+    if x == y { return true }
+    let a = x.to_bits()
+    let b = y.to_bits()
+    x.is_finite() && y.is_finite() && a >> 63 == b >> 63 && std.num.max(a, b) - std.num.min(a, b) == 1
+}
+
+fn shown(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Runs a cell that must print `expect` without a call.
+fn expect_case(mut s: Side, source: str, expect: str, n: u64) needs { std.sys.Process } fails { Miss } {
+    let got = s.send(start_line(n, source))?
+    if output_text(got) is .Some(text) && text == expect { return }
+    s.miss(n, got, "\n  want $expect\n  got  ${shown(got)}")?
+}
+
+/// Runs a cell and settles each call as the recorded replies name it.
+fn replay(mut s: Side, source: str, replies: Vec<Vec<u8>>, n: u64) needs { std.sys.Process } fails { Miss } {
+    if replies.is_empty() || replies.len() > MAX_ROUNDS { fail .Differs("${replies.len()} recorded replies") }
+    let lines: Vec<Vec<u8>> = [start_line(n, source)]
+    for round in 0..replies.len() {
+        if round == lines.len() { s.miss(n, WAITING, "waits after its last recorded call")? }
+        let got = without_value(s.send(lines[round])?)
+        let waiting = std.bytes.starts_with(got, WAITING)
+        let want: [u8] = replies[round]
+        if !reply_matches(source, want, got) {
+            s.miss(n, got, "round $round\n  want ${shown(want)}\n  got  ${shown(got)}")?
+        }
+        if !waiting {
+            if round + 1 != replies.len() { fail .Differs("completes before its last recorded reply") }
+            return
+        }
+        settlements(want, n, mut lines)
+    }
+    s.miss(n, WAITING, "waits after its last recorded reply")?
+}
+
+fn run_case(mut s: Side, case: Case, mut recorded: Vec<Recorded>, entry: Option<u64>, n: u64) needs { std.sys.Process } fails { Miss } {
+    if case.expect is .Some(expect) { return expect_case(mut s, case.source, expect, n)? }
+    let .Some(i) = entry else { fail .Differs("no recorded replies for this source in its .out file") }
+    replay(mut s, case.source, recorded[i].replies, n)?
+}
+
+/// The unread entry of the same name and source, marked read. A case with `//= ` lines has none.
+fn entry_of(mut recorded: Vec<Recorded>, case: Case) -> Option<u64> {
+    if case.expect is .Some(_) { return .None }
+    let hash = std.enc.hex_str(std.crypto.sha256(case.source))[0..16].clone()
+    for i in 0..recorded.len() {
+        if recorded[i].used || recorded[i].name != case.name || recorded[i].hash != hash { continue }
+        recorded[i].used = true
+        return .Some(i)
+    }
+    .None
+}
+
+fn drive(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { conform.suite.Fault } {
+    let o = options_of(args)?
+    let s = Side { program: o.program.clone(), args: if o.max_checks.is_empty() { [] } else { ["--max-checks", o.max_checks.clone()] } }
+    let failed: u64 = 0
+    let ran: u64 = 0
+    for n in 0..o.cases.len() {
+        let case = o.cases[n].clone()
+        let entry = entry_of(mut o.recorded, case)
+        if !o.only.is_empty() && o.only != case.name { continue }
+        ran += 1
+        let miss: Option<Miss> = match try run_case(mut s, case, mut o.recorded, entry, n) {
+            .Ok(_) => .None,
+            .Err(why) => .Some(why),
+        }
+        if miss is .Some(.Lost(_)) { s.stop() }
+        if departure(o.departures, case.name) is .Some(reason) && !(miss is .Some(.Lost(_))) {
+            if miss.is_some() {
+                std.sys.Stdio.eprintln("departs ${case.name}: $reason")
+            } else {
+                std.sys.Stdio.eprintln("FAIL ${case.name}: matches its replies, so drop it from the departures")
+                failed += 1
+            }
+            continue
+        }
+        let .Some(.Differs(why) | .Lost(why)) = miss else { continue }
+        std.sys.Stdio.eprintln("FAIL ${case.name}: $why")
+        failed += 1
+    }
+    end(move s)
+    for r in o.recorded {
+        if r.used { continue }
+        std.sys.Stdio.eprintln("FAIL ${r.name}: recorded replies with no case of that source")
+        failed += 1
+    }
+    std.sys.Stdio.eprintln("jsdiff: $ran cases, $failed failed")
+    if failed == 0 && ran > 0 { 0 } else { 1 }
+}
+
+/// Runs the cases and returns the program's exit code.
+pub fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } { conform.suite.ended(try drive(args)) }

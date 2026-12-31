@@ -1,0 +1,266 @@
+// Ports the checks of tests/sim/zembed.zig at e9cc2e9a that run before the seeds. Each one drives
+// a cell into a stop, a collection or a retry that the drawn schedules reach only by chance.
+namespace js_sim
+
+fn fixed_checks(image: cell.Image) needs { cell.Host } fails { Broken } {
+    distinct_seeds(image)?
+    retry_fuel(image)?
+    retry_class_call(image)?
+    retry_await(image)?
+    loop_fuel(image)?
+    recycled_calls(image)?
+    rotating_heap(image)?
+    buffer_resume(image)?
+    element_prototypes(image)?
+}
+
+fn require(holds: bool, what: str) fails { Broken } {
+    if !holds { fail Broken { what: what.clone() } }
+}
+
+fn begin(mut c: cell.Cell, image: cell.Image, source: str) -> cell.State needs { cell.Host } {
+    c.start(image, cell.EMPTY_CONTEXT, source)
+}
+
+/// Two fresh cells without a seed draw different `Math.random` sequences, so ids that cells make
+/// from it do not collide.
+fn distinct_seeds(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let texts: Vec<Vec<u8>> = []
+    for _ in 0..2 {
+        let c = opened(image, cell.Limits {})?
+        require(begin(mut c, image, "text(String(Math.random()))") == .Done, "a fresh cell did not end")?
+        texts.push(c.report().to_vec())
+    }
+    require(texts[0] != texts[1], "two fresh cells drew one sequence")?
+}
+
+/// A global match spends fuel before it allocates the next result. A small heap forces a retry
+/// whichever schedule the corpus order assigns to each regexp case.
+fn retry_fuel(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let source = "const s = 'ab'.repeat(512)\nlet n = 0\nfor (let i = 0; i < 40; i++) n += s.match(/b/g).length\ntext(n)"
+    let remaining: u64 = 0
+    for memory in [DEFAULT_MEMORY, 1 << 20] {
+        let c = opened(image, cell.Limits { memory_bytes: memory, seed: 1 })?
+        // Only a full heap collects, not a loop's back edge. The control must finish without a
+        // collection on the same source.
+        c.vm.set_collect_after(std.u32.MAX)
+        let before = c.vm.collections
+        require(begin(mut c, image, source) == .Done, "the matches did not end")?
+        require(c.vm.fuel_charged != 0, "a match charged no fuel")?
+        if memory == DEFAULT_MEMORY {
+            require(c.vm.collections == before, "the control collected")?
+            remaining = c.vm.fuel
+            continue
+        }
+        require(c.vm.collections > before, "a full heap did not collect")?
+        require(c.vm.fuel == remaining, "a retried match spent its fuel twice")?
+    }
+}
+
+/// A class call enters the frame for its error stack. A collection runs while the engine builds
+/// that error, even when the corpus order changes the seeded schedules.
+fn retry_class_call(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let c = opened(image, cell.Limits { seed: 1, slice: 1 })?
+    let state = begin(mut c, image, "class A {}\nfunction tick() {}\ntick()\nA()")
+    let before = c.vm.collections
+    for _ in 0..64 {
+        if state != .Paused { break }
+        c.vm.heap.inject = 1
+        c.vm.heap.inject_odds = 4096
+        c.vm.heap.inject_left = 1
+        state = ran(try c.proceed())?
+    }
+    require(state == .Failed, "a class call did not throw")?
+    require(holds(c.report(), "class constructors must be invoked with 'new'"), "a class call threw another error")?
+    require(c.vm.collections > before, "the class call met no collection")?
+    require(c.vm.heap.inject_left == 0, "no allocation of the class call failed")?
+}
+
+/// A collection between thenable adoption and frame suspension must not repeat `then`.
+fn retry_await(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let c = opened(image, cell.Limits { seed: 1 })?
+    c.vm.heap.inject = 1993
+    c.vm.heap.inject_odds = 512
+    c.vm.heap.inject_left = 64
+    let source = "let calls = 0\nconst t = { then(resolve) { calls++; resolve() } }\nfor (let i = 0; i < 32; i++) await t\ntext(calls)"
+    require(begin(mut c, image, source) == .Done, "the awaits did not end")?
+    require(holds(c.report(), "\"text\":\"32\""), "an await called `then` twice")?
+}
+
+const LOOPS: str = r#"const xs = [], m = new Map(), stack = []
+let count = 0, sum = 3
+for (let i = 0; i < 189; i++) xs.push({n: i * 2 + 1})
+for (let i = 0; i < 381; i++) {
+  m.set(i, {x: i + 1})
+  if (m.delete(i - 20)) count++
+}
+for (let i = 0; i < 173; i++) { stack.push(i, i * 2); sum += stack.pop() - stack.pop() }
+const keys = ['a', 'b'], rules = {a: x => x > 2 && x < 8, b: s => s.length > 0}
+for (let i = 0; i < 191; i++) {
+  const obj = {a: i % 10, b: i % 3 ? 't' : ''}
+  if (keys.every(k => rules[k](obj[k]))) sum++
+}
+function* items() { for (let i = 0; i < 211; i++) yield {x: i, y: i * 4} }
+for (const item of items()) sum += item.y - item.x
+const a = xs.map(o => o.n).filter(x => x % 7).map(x => x * 5).sort((a,b) => a-b)
+text([sum, count, m.get(380).x, a[91], a.reduce((a,b) => a+b, 0)].join(':'))
+function checksum(start, end, m) {
+  let s = 17, j = start
+  for (; j < end; j++) s = (s + j * j) % m
+  return s + ':' + j
+}
+let scaled = 7
+for (let j = 11; j <= 730; j++) scaled += j * 19
+text([checksum(9, 703, 97), checksum(95000001, 95000500, 101), scaled].join(':'))
+function scan(values, s) {
+  for (let j = 3; j < values.length; j++) s += values[j]
+  return s
+}
+const values = Array(503).fill(3)
+Object.defineProperty(values, 411, { get() { values[412] = -5; return 9 } })
+const bytes = new Uint8Array(8317).fill(255)
+text([scan(values, 0), scan(bytes, 0), scan(bytes, 2 ** 53)].join(':'))
+let pos = 3, total = 2 ** 53, stride = 17
+for (; pos < bytes.length; pos += stride) total += bytes[pos]
+const view = bytes.subarray(6), value = 259.5
+let j = 4
+for (; j < view.length; j += stride) view[j] = 1 + value
+text([pos, total, j, scan(bytes, 0)].join(':'))"#
+
+/// One poll per slice forces ordinary dispatch through each call and branch. The report and the
+/// fuel must equal those of runs that can keep whole iterations in registers.
+fn loop_fuel(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let reference: Vec<u8> = []
+    let fuel: u64 = 0
+    for slice in [1u64, 0, 503] {
+        let c = opened(image, cell.Limits { seed: 1, slice })?
+        let state = begin(mut c, image, LOOPS)
+        for _ in 0..100_000 {
+            if state != .Paused { break }
+            state = ran(try c.proceed())?
+        }
+        require(state == .Done, "the loops did not end")?
+        let remaining = c.vm.fuel.saturating_add(c.vm.fuel_overdraft)
+        if slice == 1 {
+            fuel = remaining
+            reference = c.report().to_vec()
+            continue
+        }
+        if remaining != fuel || c.report() != reference {
+            fail Broken { what: "slice $slice: $remaining ${std.text.from_utf8_lossy(c.report())}, expected $fuel ${std.text.from_utf8_lossy(reference)}" }
+        }
+    }
+}
+
+const RECYCLED: str = r#"if ('leaked' in []) throw Error('shared prototype')
+Array.prototype.leaked = true
+let sum = load('x')
+for (let i = 3; i >= -1; i--) sum += i
+const rows = []
+for (let i = 1; i <= 120; i++) rows.push({x:i, label:'p'+i})
+for (const r of rows) sum += r.x + r.label.length
+for (let i = 1; i <= 3; i++) sum += (await tools.echo({i})).n
+store('answer', sum)"#
+
+/// A repeated module starts with fresh prototypes, call ids and the current context. A single poll
+/// per slice and a whole run must charge each call the same fuel.
+fn recycled_calls(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let fuel: u64 = 0
+    let trees = cell.budget.Trees.new()
+    for slice in [1u64, 0] {
+        let c = opened(image, cell.Limits { slice })?
+        for round in 0..4 {
+            if round != 0 && (try c.recycle(mut trees, image)) is .Err(_) { fail Broken { what: "a cell did not recycle" } }
+            let held = if round == 3 { 9u32 } else { 1 }
+            let context = "{\"stored\":[{\"key\":\"x\",\"value\":\"$held\"}],\"room\":100}"
+            let state = c.start(image, context, RECYCLED)
+            let id: u32 = 0
+            for _ in 0..4096 {
+                if state == .Paused {
+                    state = ran(try c.proceed())?
+                    continue
+                }
+                if state != .Waiting { break }
+                id += 1
+                state = ran(try c.resolve(id, "{\"n\":7,\"n\":-2}", false))?
+            }
+            require(state == .Done && id == 3, "a recycled cell did not end after three calls")?
+            // 5 + 7260 + 120 prefix characters + 252 digits + 3 * (-2) = 7631.
+            require(holds(c.report(), if round == 3 { "7640" } else { "7632" }), "a recycled cell kept its context")?
+            let remaining = c.vm.fuel.saturating_add(c.vm.fuel_overdraft)
+            if slice == 1 && round == 0 { fuel = remaining }
+            require(remaining == fuel, "a recycled cell spent other fuel")?
+        }
+    }
+}
+
+const BUFFERS: str = r#"let last
+for (let i = 0; i < 32; i++) {
+  const next = new Uint8Array((1 + i % 8) << 20)
+  for (let j = 0; j < next.length; j += 4096) next[j] = i + 1
+  if (i && last[last.length - 4096] !== i) throw Error('lost buffer')
+  last = next
+}"#
+
+const BATCHES: str = r#"const ring = []
+for (let k = 0; k < 24; k++) {
+  const rows = []
+  for (let i = 0; i < 5000; i++) rows.push({i, k, label: 'item' + i})
+  if (k >= 4 && ring[k % 4][4999].k !== k - 4) throw Error('lost row')
+  ring[k % 4] = rows
+}"#
+
+/// The host commits pages through the highest allocation, even after a collection. Two buffers of
+/// at most 8 MiB may take 20 MiB, and five batches of rows, which hold about 2.7 MB, 7 MiB: a
+/// window still filling must not take the fastest growth.
+fn rotating_heap(image: cell.Image) needs { cell.Host } fails { Broken } {
+    for (source, mib) in [(BUFFERS, 20u32), (BATCHES, 7)] {
+        let c = opened(image, cell.Limits {})?
+        require(begin(mut c, image, source) == .Done, "the rotation did not end")?
+        // One collection per allocation on the first ramp and four per ramp after it.
+        if mib == 20 && c.vm.collections > 8 + 3 * 4 { fail Broken { what: "${c.vm.collections} collections for 32 buffers" } }
+        require(c.vm.populated != 0, "the heap committed no pages")?
+        let held = c.vm.populated - c.vm.pinned
+        if held > mib << 20 { fail Broken { what: "a rotation of $mib MiB committed $held bytes" } }
+    }
+}
+
+const ALIASES: str = r#"let last
+for (let i = 1; i <= 9; i++) {
+  const next = new Uint8Array((1 << 20) + 3)
+  if (next[0] || next[4096] || next.at(-1)) throw Error('dirty store')
+  next.fill(i)
+  if (i === 6) await tools.echo(i)
+  if (i > 1 && last.at(-1) !== i - 1) throw Error('lost alias')
+  if (next[4096] !== i) throw Error('lost store')
+  last = next.subarray(1)
+}"#
+
+/// Stops with two live views and unused space between them. A snapshot compacts that space.
+fn buffer_resume(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let c = opened(image, cell.Limits {})?
+    c.vm.verify_heap = true
+    require(begin(mut c, image, ALIASES) == .Waiting, "the aliases did not wait")?
+    require(c.vm.buffer_gap != 0 && js.gc.verify(mut c.vm), "the stop left no gap between two buffers")?
+    let bytes = written(mut c, image)?
+    let thawed = thaw(image, cell.Limits {}, bytes)?
+    require(c.vm.buffer_gap == 0 && thawed.vm.buffer_gap == 0, "a snapshot kept the gap")?
+    require(ran(try c.resolve(1, "6", false))? == .Done, "the writer did not end")?
+    require(ran(try thawed.resolve(1, "6", false))? == .Done, "the thawed cell did not end")?
+    require(c.vm.fuel == thawed.vm.fuel, "the thawed cell spent other fuel")?
+}
+
+const PROTOTYPES: str = r#"const rows = [{ y: 1 }]
+Object.setPrototypeOf(rows[0], { x: 41 })
+for (let i = 0; i < 8; i++) rows.push({ __proto__: { x: 42 + i }, y: i })
+await tools.echo(1)
+if (!rows.every((row, i) => row.x === 41 + i)) throw Error('lost prototype')"#
+
+/// Collects while array elements alone hold their prototypes. The seeds reach no such graph.
+fn element_prototypes(image: cell.Image) needs { cell.Host } fails { Broken } {
+    let c = opened(image, cell.Limits {})?
+    require(begin(mut c, image, PROTOTYPES) == .Waiting, "the rows did not wait")?
+    js.gc.collect(mut c.vm)
+    require(js.gc.verify(mut c.vm), "the collection left a broken heap")?
+    require(ran(try c.resolve(1, "1", false))? == .Done, "an element lost its prototype")?
+}

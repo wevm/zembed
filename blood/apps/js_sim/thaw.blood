@@ -1,0 +1,312 @@
+// Ports tests/thaw_fuzz.zig and src/snapshot_fuzz.zig at e9cc2e9a: forged checkpoints. A cell's
+// snapshot ends in an unkeyed Wyhash, so anyone can edit it and write a fresh sum. Each seed edits
+// two real snapshots and repairs their sums.
+//
+// - The cell of the first waits on a nested call with a pending promise. A forgery is refused, or
+//   the cell it thaws settles each call and runs every slice to a stop. The edits are those of
+//   blood/tools/replay/forge.zig, so a range of seeds opens the snapshots it opened in Zig.
+// - The cell of the second paused inside two calls. A forgery is refused, or its heap passes the
+//   heap check, also after a collection. The run does not go on, since its bytecode is the
+//   writer's own.
+//
+// A forged program may stop on one of the engine's assertions, as in Zig: the checks of `js.snapshot`
+// refuse what the fuzzers found and prove no more (its header says so). A child process runs the
+// seeds, so such a stop ends one seed. `thaw` names each and goes on, and fails on any other end.
+namespace js_sim
+
+const THAW_LIMITS: cell.Limits = cell.Limits { memory_bytes: 4_194_304, max_checks: 200_000, slice: 20_000, seed: 1 }
+/// The seed of the checksum at the end of an engine snapshot (`js.snapshot`).
+const CHECKSUM_SEED: u64 = 0x7A6A73
+/// The bytes of a cell snapshot before its engine snapshot: the slice, phase and stage.
+const PREFIX: u64 = 10
+
+const WAITING: str = r#"const order = { items: [1, 'two', { three: 3 }], tags: new Set(['a']), at: new Map([[1, /b+/g]]) };
+const ready = new Promise((r) => { globalThis.settle = r });
+ready.then((x) => order.items.push(x));
+function* count() { try { yield 1; yield 2 } finally { order.tags.add('b') } }
+const gen = count(), bytes = new Uint8Array([1, 2, 3]);
+gen.next();
+class Box { #v = 1; get v() { return this.#v } }
+const box = new Box(), big = 2n ** 70n;
+const n = await tools.first(order.items.length);
+settle(n);
+text(String(await ready) + order.items.length + await tools.second(n));
+text([...gen].length + box.v + String(big) + bytes.join() + 'abb'.replace(order.at.get(1), ''));"#
+
+const PAUSED: str = r#"globalThis.o = { a: [1, 'two', { three: 3 }], s: new Set([1]) };
+globalThis.wide = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10 };
+globalThis.p = new Promise((r) => { globalThis.r = r }); p.then((x) => x + 1);
+Promise.resolve(4).then((x) => x * 2);
+function f(n) { let t = 0; for (let i = 0; i < n; i++) t += g(i); return t }
+function g(i) { return String(i).length + /a+b/.exec('aab').index }
+f(1e9)"#
+
+/// Runs the seeds from `first` on in child processes and returns the program's exit code.
+fn thaws(first: u64, seeds: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let program = std.sys.Process.self_path()?
+    let end = first + seeds
+    let next = first
+    let waiting: u64 = 0
+    let paused: u64 = 0
+    let stops: u64 = 0
+    while next < end {
+        let command = std.sys.command(program)
+        for word in ["thaw-range", "$next", "${end - next}"] { std.sys.arg(mut command, word) }
+        let output = std.sys.Process.run_status(command)?
+        let lines = output.stdout.lines()
+        // Each line names a seed that ended and whether each of its forgeries opened.
+        for line in lines {
+            let words = line.split(" ")
+            if words[1] == "1" { waiting += 1 }
+            if words[2] == "1" { paused += 1 }
+        }
+        next += lines.len()
+        if output.status is .Code { code: 0 } { break }
+        if !output.stderr.contains("blood trap:") {
+            std.sys.Stdio.eprintln("js_sim: seed $next failed: ${output.stderr}")
+            return 1
+        }
+        std.sys.Stdio.eprintln("seed $next stops on ${output.stderr.lines()[0]}")
+        stops += 1
+        next += 1
+    }
+    std.sys.Stdio.eprintln("js_sim: $seeds seeds from $first, $waiting waiting and $paused paused forgeries opened, $stops stopped on an assertion")
+    0
+}
+
+/// Runs the seeds from `first` on in this process, and writes a line for each.
+fn forge(image: cell.Image, first: u64, seeds: u64) -> u8 needs { std.sys.Random, std.sys.Stdio } {
+    let code: u8 = 0
+    provide { Still } {
+        if (try forge_all(image, first, seeds)) is .Err(broken) {
+            std.sys.Stdio.eprintln("js_sim: ${broken.what}")
+            code = 1
+        }
+    }
+    code
+}
+
+fn forge_all(image: cell.Image, first: u64, seeds: u64) needs { cell.Host, std.sys.Stdio } fails { Broken } {
+    let waiting = stopped(image, WAITING, .Waiting)?
+    let paused = stopped(image, PAUSED, .Paused)?
+    let c = thaw(image, THAW_LIMITS, waiting)?
+    require(drive(mut c) == .Done, "the unedited snapshot did not finish")?
+    refuses_roots(image, waiting)?
+    refuses_cells(image, paused)?
+    for seed in first..first + seeds {
+        let opened = 0u32
+        let read = 0u32
+        let rng = Rng.new(seed)
+        let edited = waiting.clone()
+        for _ in 0..1 + rng.below(4) { edit(mut rng, mut edited) }
+        seal(mut edited)
+        if (try cell.Cell.thaw(THAW_LIMITS, image, edited)) is .Ok(run) {
+            let _ = drive(mut run)
+            opened = 1
+        }
+        let other = paused.clone()
+        for _ in 0..1 + rng.below(8) { edit_or_cut(mut rng, mut other) }
+        seal(mut other)
+        if (try cell.Cell.thaw(THAW_LIMITS, image, other)) is .Ok(held) {
+            require(sound(mut held), "seed $seed read a broken heap")?
+            js.gc.collect(mut held.vm)
+            require(sound(mut held), "seed $seed collected a broken heap")?
+            read = 1
+        }
+        try std.sys.Stdio.write_out("$seed $opened $read\n")
+    }
+}
+
+/// The snapshot of a cell that `source` leaves in `state`.
+fn stopped(image: cell.Image, source: str, state: cell.State) -> Vec<u8> needs { cell.Host } fails { Broken } {
+    let c = opened(image, THAW_LIMITS)?
+    require(begin(mut c, image, source) == state, "a cell to forge did not stop")?
+    require(state != .Paused || c.vm.fp >= 2, "the paused cell is in no call")?
+    written(mut c, image)?
+}
+
+fn sound(mut c: cell.Cell) -> bool { js.gc.verify(mut c.vm) && c.vm.heap.top <= c.vm.heap.limit }
+
+/// Settles any call the cell waits on and continues each slice, for a bounded number of stops.
+fn drive(mut c: cell.Cell) -> cell.State needs { cell.Host } {
+    let state: cell.State = .Waiting
+    for _ in 0..64 {
+        let next: Option<cell.State> = match state {
+            .Done | .Failed => .None,
+            .Paused => try c.proceed(),
+            .Waiting => settle_any(mut c),
+        }
+        let .Some(s) = next else { return state }
+        state = s
+    }
+    state
+}
+
+fn settle_any(mut c: cell.Cell) -> Option<cell.State> needs { cell.Host } {
+    for id in 1u32..5 { if (try c.resolve(id, "20", false)) is .Ok(state) { return .Some(state) } }
+    .None
+}
+
+/// Writes a fresh checksum over the engine's part of the snapshot.
+fn seal(mut bytes: Vec<u8>) {
+    let end = bytes.len() - 8
+    let sum = js.wyhash.hash(bytes[PREFIX..end], CHECKSUM_SEED)
+    bytes.put_u64_le(end, sum)
+}
+
+/// One edit inside the engine snapshot: a byte, a little-endian word, or a step.
+fn edit(mut rng: Rng, mut bytes: Vec<u8>) {
+    let end = bytes.len() - 8
+    let at = PREFIX + rng.below((end - PREFIX).to_u32()).to_u64()
+    match rng.below(4) {
+        0 => bytes[at] = (rng.word() & 255).to_u8(),
+        1 => if at + 4 <= end { bytes.put_u32_le(at, telling_word(mut rng)) },
+        2 => bytes[at] = bytes[at].wrapping_add(1),
+        _ => bytes[at] = bytes[at].wrapping_sub(1),
+    }
+}
+
+fn telling_word(mut rng: Rng) -> u32 {
+    let words: [u32; 6] = [0, 1, 0xFFFF_FFFF, 0x8000_0000, 16, rng.word()]
+    words[rng.below(6).to_u64()]
+}
+
+/// `edit`, or one time in five a cut that ends the snapshot early.
+fn edit_or_cut(mut rng: Rng, mut bytes: Vec<u8>) {
+    let room = bytes.len() - PREFIX - 8
+    if room == 0 { return }
+    if rng.below(5) == 0 { bytes.truncate(PREFIX + rng.below(room.to_u32()).to_u64() + 8) } else { edit(mut rng, mut bytes) }
+}
+
+@derive(Copy, Show)
+enum Root { JobLen, JobTag, Prelude, Slots, SlowPaths, Prototype, Record }
+
+const ROOTS: [Root; 7] = [.JobLen, .JobTag, .Prelude, .Slots, .SlowPaths, .Prototype, .Record]
+
+/// Breaks one root that the cell or the engine reads without a check.
+fn break_root(mut vm: js.Vm, root: Root) {
+    match root {
+        // A count past the queue's cell.
+        .JobLen => { vm.job_len = 0xFFFF_FFF0 },
+        // A queued job with an unknown tag, in a queue cell of its own.
+        .JobTag => {
+            vm.jobs = vm.realm.performance
+            vm.job_len = 1
+        },
+        // `__zc`, whose methods the cell calls.
+        .Prelude => { vm.extra_roots[1] = js.Value.of_u32(1) },
+        // The prelude's slot array, which the cell indexes.
+        .Slots => { vm.extra_roots[3] = js.Value.of_u32(2) },
+        // The slow paths' object, read as an object by every native that falls back.
+        .SlowPaths => { vm.realm.js = vm.realm.str_empty },
+        // A prototype that names a string cell.
+        .Prototype => { vm.realm.array = vm.realm.str_return },
+        // A realm record that names an object, which the engine reads as raw slots.
+        .Record => { vm.realm.primary = vm.realm.global },
+    }
+}
+
+fn refuses_roots(image: cell.Image, snapshot: [u8]) needs { cell.Host } fails { Broken } {
+    for root in ROOTS {
+        let c = thaw(image, THAW_LIMITS, snapshot)?
+        break_root(mut c.vm, root)
+        refused(mut c, image, "$root")?
+    }
+}
+
+/// Writes `c` with its own checksum, which a thaw must refuse.
+fn refused(mut c: cell.Cell, image: cell.Image, what: str) needs { cell.Host } fails { Broken } {
+    let bytes = written(mut c, image)?
+    if !((try cell.Cell.thaw(THAW_LIMITS, image, bytes)) is .Err(.InvalidSnapshot)) { fail Broken { what: "a snapshot with a broken $what thawed" } }
+}
+
+@derive(Copy, Eq, Show)
+enum Flaw {
+    /// A value with no known tag.
+    Tag
+    /// An object value that names no cell.
+    NullObject
+    /// An object class past the last.
+    Class
+    /// A Set with more live entries than entries, which marking subtracts.
+    SetCount
+    /// An inline table whose count runs past its object's cell.
+    InlineCount
+    /// A props cell's count and room past the cell's end.
+    PropsCount
+    /// A realm root into an object's payload, where a byte reads as a traced mark.
+    Interior
+    /// A resume point past the bytecode.
+    Pc
+    /// A register map that disagrees with the bytecode.
+    Registers
+    /// An opcode past the last.
+    Opcode
+}
+
+const FLAWS: [Flaw; 10] =
+    [.Tag, .NullObject, .Class, .SetCount, .InlineCount, .PropsCount, .Interior, .Pc, .Registers, .Opcode]
+
+fn refuses_cells(image: cell.Image, snapshot: [u8]) needs { cell.Host } fails { Broken } {
+    for flaw in FLAWS {
+        let c = thaw(image, THAW_LIMITS, snapshot)?
+        require(break_cell(mut c.vm, flaw), "the paused cell has no cell for $flaw")?
+        refused(mut c, image, "$flaw")?
+    }
+}
+
+/// Writes one flaw into the first cell past the realm that can hold it, or into the running
+/// frame's code. Returns false when there is none.
+fn break_cell(mut vm: js.Vm, flaw: Flaw) -> bool {
+    if flaw == .Pc || flaw == .Registers || flaw == .Opcode {
+        let frame = vm.fp.to_u64() - 1
+        let code = vm.heap.code(vm.frames[frame].code).code
+        let len = vm.heap.cell_len(code)
+        let from = code.to_u64() + 16
+        match flaw {
+            .Pc => { vm.frames[frame].pc = len },
+            .Registers => { vm.heap.bytes[from + len.to_u64()] ^= 1 },
+            _ => { vm.heap.bytes[from] = 255 },
+        }
+        return true
+    }
+    let at = vm.pinned
+    while at < vm.heap.top {
+        let h = vm.heap.header(at)
+        let next = at + h.size
+        if h.kind == js.KIND_RAW && h.flags == js.RAW_VALUES && h.size > 16 && (flaw == .Tag || flaw == .NullObject) {
+            vm.heap.put_u64(at + 16, if flaw == .Tag { 0xFFF9_00FF_0000_0010 } else { 0xFFF9_0005_0000_0000 })
+            return true
+        }
+        if h.kind == js.KIND_OBJECT && break_object(mut vm, at, flaw) { return true }
+        at = next
+    }
+    false
+}
+
+fn break_object(mut vm: js.Vm, at: u32, flaw: Flaw) -> bool {
+    let o = vm.heap.obj(at)
+    let inline_table = o.props == at + js.INLINE_PROPS
+    match flaw {
+        .Class => { vm.heap.bytes[at.to_u64() + 16] = 255 },
+        .SetCount => {
+            if o.class != .Set { return false }
+            vm.heap.set_c(at, o.b + 1)
+        },
+        .InlineCount => {
+            if !inline_table { return false }
+            vm.heap.set_count(at, 0x0FFF_FFFF)
+        },
+        .PropsCount => {
+            if o.props == 0 || inline_table { return false }
+            vm.heap.set_cap(at, 0xFFFF)
+            vm.heap.set_count(at, 0xFFFF)
+        },
+        .Interior => {
+            vm.heap.bytes[at.to_u64() + 18] = 2
+            vm.realm.syntax_error = at + 16
+        },
+        _ => { return false },
+    }
+    true
+}

@@ -2,6 +2,6 @@
 Package {
     name: "conform"
     entry: "conform.main"
-    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
     deps: [Dep { name: "js" }, Dep { name: "cell" }, Dep { name: "python" }, Dep { name: "realm", allow_ffi: true }]
 }
