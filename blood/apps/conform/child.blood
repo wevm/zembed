@@ -1,0 +1,58 @@
+// A program that a suite starts and reads line by line.
+namespace conform.child
+
+/// The program's lines on its standard output. The caller ends each child with `stop`.
+struct Child { process: std.sys.PipeChild, input: std.bytes.Bytes, at: u64 = 0 }
+
+/// What a wait for a line found.
+enum Line {
+    Text(Vec<u8>)
+    /// The program closed its output.
+    End
+    Late
+}
+
+fn start(program: str, args: [str]) -> Child needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    for word in args { std.sys.arg(mut command, word) }
+    command.stderr = .Inherit
+    Child { process: move std.sys.spawn_stdin(command)?, input: std.bytes.Bytes.new() }
+}
+
+/// The next line without its newline, waiting at most `ns` for more bytes. A line that the program
+/// did not finish is no line.
+fn Child.line(mut c: Child, ns: u64) -> Line needs { std.sys.Process } fails { std.sys.IoError } {
+    let seen = c.at
+    loop {
+        let len = c.input.len()
+        let end = std.bytes.find(c.input.view_of(), seen, len, "\n")
+        if end < len {
+            let text = c.input.view_of()[c.at..end].to_vec()
+            c.at = end + 1
+            if c.at == len {
+                c.input.clear()
+                c.at = 0
+            }
+            return .Text(text)
+        }
+        seen = len
+        match try c.process.read_within(mut c.input, ns) {
+            .Ok(0) => return .End,
+            .Ok(_) => {},
+            .Err(e) => {
+                if e.kind == .TimedOut { return .Late }
+                fail e.clone()
+            },
+        }
+    }
+}
+
+fn Child.write(mut c: Child, bytes: [u8]) needs { std.sys.Process } fails { std.sys.IoError } { c.process.write_all(bytes)? }
+
+/// Kills the program and forgets what it has not sent.
+fn stop(move c: Child) needs { std.sys.Process } {
+    let Child { process, .. } = move c
+    std.sys.PipeChild.abort(move process)
+}
+
+fn stop_all(move children: Vec<Child>) needs { std.sys.Process } { for c in move children { stop(move c) } }

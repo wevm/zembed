@@ -1,16 +1,17 @@
-// `conform` runs the suites of the Zig engine on the Blood engine, so both answer to one list of
-// expected results. The Zig tools keep the lists, the selection and the shards.
+// `conform` runs the recorded suites of the JavaScript engine, from the repository's root.
 //
-// conform --worker ROOT LIST OUT [--all]   the worker of tools/test262.zig
+// conform suite ROOT EXPECTED [OPTION...]  test262 at ROOT against a list of failures (`suite.blood`)
+// conform pin compare|record|apply ...     the pinned revision of test262 (`pin.blood`)
+// conform jsdiff CELL CASES... [OPTION...] the recorded replies of tests/js (`jsdiff.blood`)
+// conform intl CELL tests/intl [--every N] the texts of Node for Intl, every Nth case (`intl.blood`)
+//
+// conform --worker ROOT LIST OUT [--all]   one share of test262, which `suite` starts
 // conform --test ROOT TEST [--all]         one test262 test, by its path under `test/`
 // conform --jsmod CASES                    the module graphs of tests/js/modules.txt
 //
 // conform --replay                         the operations of blood/tools/replay/record.zig on stdin
 //
 // conform --python                         a Python program for tools/pyregr.zig, over the standard streams
-//
-// `tools/test262.zig` starts its workers as `argv[0]`, so `exec -a CONFORM test262 ROOT LIST`
-// drives this program with the Zig runner.
 namespace conform
 
 /// The system's clocks and entropy.
@@ -25,7 +26,7 @@ layer SystemHost: cell.Host needs { std.sys.Clock, std.sys.Random } {
     }
 }
 
-fn run(stored: [u8]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+fn run(stored: [u8]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     let all = args.len() > 0 && args[args.len() - 1] == "--all"
     let image = cell.Image {
@@ -33,6 +34,15 @@ fn run(stored: [u8]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         linked: stored,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
+    }
+    if args.len() > 1 {
+        match args[0] {
+            "suite" => { return conform.suite.run(args[1..]) },
+            "pin" => { return conform.pin.run(args[1..]) },
+            "jsdiff" => { return conform.jsdiff.run(args[1..]) },
+            "intl" => { return conform.intl.run(args[1..]) },
+            _ => {},
+        }
     }
     if args.len() == 1 && args[0] == "--replay" { return conform.replay.run(image) }
     if args.len() == 1 && args[0] == "--python" { return conform.pyregr.run() }
@@ -48,11 +58,11 @@ fn run(stored: [u8]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.s
         }
         if args.len() == 2 && args[0] == "--jsmod" { return conform.graphs.run(image, args[1])? }
     }
-    std.sys.Stdio.eprintln("usage: conform --worker ROOT LIST OUT [--all] | --test ROOT TEST [--all] | --jsmod CASES | --replay | --python")
+    std.sys.Stdio.eprintln("usage: conform suite | pin | jsdiff | intl | --worker ROOT LIST OUT [--all] | --test ROOT TEST [--all] | --jsmod CASES | --replay | --python")
     2
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let ran: Result<u8, std.sys.IoError> = .Ok(0)
     provide { realm.Linked } { realm.Linked.image { stored => ran = try run(stored) } }
     match ran {

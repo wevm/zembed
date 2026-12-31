@@ -1,5 +1,5 @@
-// Ports the worker of tools/test262.zig: one test262 test in a recycled cell, and its verdict. The
-// Zig runner selects the tests, starts this worker, and compares its verdicts with the list.
+// Ports the worker of tools/test262.zig: one test262 test in a recycled cell, and its verdict.
+// `suite.blood` selects the tests, starts the workers, and compares their verdicts with the list.
 namespace conform.test262
 
 /// The fuel one test may spend: cells count calls and jumps.
@@ -48,6 +48,7 @@ const PRELUDE: str = "(function () {
 struct Meta {
     flags: Vec<str> = []
     includes: Vec<str> = []
+    features: Vec<str> = []
     phase: str = ""
     kind: str = ""
 }
@@ -55,7 +56,7 @@ struct Meta {
 fn Meta.has(m: Meta, flag: str) -> bool { m.flags.contains(flag) }
 
 @derive(Copy, Eq)
-enum List { None, Flags, Includes }
+enum List { None, Flags, Includes, Features }
 
 /// The value after `NAME:` at the start of `line`.
 fn field(line: str, name: str) -> Option<str> {
@@ -93,11 +94,12 @@ fn Meta.set(mut m: Meta, list: List, move items: Vec<str>) {
     match list {
         .Flags => { m.flags = items },
         .Includes => { m.includes = items },
+        .Features => { m.features = items },
         .None => {},
     }
 }
 
-/// Reads the flags, includes and negative expectation of a test's frontmatter.
+/// Reads a test's frontmatter.
 fn parse_meta(text: [u8]) -> Meta {
     let meta = Meta {}
     let start = std.bytes.find(text, 0, text.len(), "/*---")
@@ -126,6 +128,9 @@ fn parse_meta(text: [u8]) -> Meta {
         }
         if field(line, "includes") is .Some(rest) {
             if rest.trim().is_empty() { list = .Includes } else { meta.includes = inline_list(rest) }
+        }
+        if field(line, "features") is .Some(rest) {
+            if rest.trim().is_empty() { list = .Features } else { meta.features = inline_list(rest) }
         }
         if field(line, "negative").is_some() { negative = true }
         if negative {
@@ -172,17 +177,18 @@ struct Worker {
 enum Fault { Io(std.sys.IoError), Js(js.Error), DidNotPause, OutOfMemory }
 
 /// Runs each test in `list` and appends `+` or `- REASON` to `out` after each, so a crash leaves
-/// every finished result behind.
+/// every finished result behind. `-` names the standard streams.
 pub fn worker(image: cell.Image, root: str, list: str, out: str, all: bool) needs { cell.Host, std.sys.Fs } fails { std.sys.IoError } {
-    let names = std.text.from_utf8_lossy(std.sys.Fs.read(list)?)
-    std.sys.Fs.write(out, [])?
+    let names = std.text.from_utf8_lossy(std.sys.Fs.read(stream(list, "/dev/stdin"))?)
+    let to = stream(out, "/dev/stdout")
+    if to != "/dev/stdout" { std.sys.Fs.write(to, [])? }
     let w = Worker { root: root.clone(), trees: cell.budget.Trees.new() }
     let done: Vec<u8> = []
     for name in names.split("\n") {
         if name.is_empty() { continue }
-        let reason = w.verdict(image, name, all, out)
+        let reason = w.verdict(image, name, all, to)
         if reason.is_empty() {
-            append(out, "+\n")?
+            append(to, "+\n")?
             continue
         }
         let end = std.num.min(std.bytes.find(reason, 0, reason.len(), "\n"), 300)
@@ -190,9 +196,11 @@ pub fn worker(image: cell.Image, root: str, list: str, out: str, all: bool) need
         done.push_bytes("- ")
         done.push_bytes(reason[0..end])
         done.push('\n')
-        append(out, done)?
+        append(to, done)?
     }
 }
+
+fn stream(path: str, standard: str) -> str { if path == "-" { standard.clone() } else { path.clone() } }
 
 fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
