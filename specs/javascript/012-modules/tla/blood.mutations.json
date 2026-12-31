@@ -1,0 +1,41 @@
+{
+  "about": "Planted bugs in the module records of modules.js, whose text this file counts, so each replacement keeps its length, each against a law of specs/javascript/012-modules/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "blood/js/engine/modules_js.blood",
+  "code": [
+    {
+      "id": "rerun_async",
+      "breaks": "M1",
+      "find": "if (m.status === EVALUATING_ASYNC || m.status === EVALUATED) {\\n      if (m.hasError)",
+      "replace": "if (m.status === EVALUATED) {\\n      if (m.hasError)                                 ",
+      "check": ["test", "js", "-k", "modules.js follows Modules.tla"]
+    },
+    {
+      "id": "no_wait",
+      "breaks": "M2",
+      "find": "if (m.pending > 0 || m.meta.tla) {",
+      "replace": "if (m.meta.tla) {                 ",
+      "check": ["test", "js", "-k", "modules.js follows Modules.tla"]
+    },
+    {
+      "id": "resolve_on_error",
+      "breaks": "M3",
+      "find": "c.reject(e)\\n      return c.promise",
+      "replace": "c.resolve()\\n      return c.promise",
+      "check": ["test", "js", "-k", "modules.js follows Modules.tla"]
+    },
+    {
+      "id": "drop_released",
+      "breaks": "M4",
+      "find": "    list.sort((a, b) => a.asyncOrder - b.asyncOrder)\\n    for (const x of list) {",
+      "replace": "list.sort((a,b)=>a.asyncOrder-b.asyncOrder)\\nfor (const x of list.slice(1)) {    ",
+      "check": ["test", "js", "-k", "modules.js follows Modules.tla"]
+    },
+    {
+      "id": "fresh_promise",
+      "breaks": "M5",
+      "find": "    if (m.capability !== undefined) return m.capability.promise\\n",
+      "replace": "\\n                                                               ",
+      "check": ["test", "js", "-k", "modules.js follows Modules.tla"]
+    }
+  ]
+}
