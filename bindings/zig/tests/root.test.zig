@@ -20,6 +20,7 @@ const expectExecError = host.expectExecError;
 test {
     _ = @import("guest_files.test.zig");
     _ = @import("github.test.zig");
+    _ = @import("live.test.zig");
     _ = @import("stores.test.zig");
     _ = @import("sqlite.test.zig");
 }
