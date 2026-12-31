@@ -38,8 +38,8 @@
 // - An integer cast that Zig checks is an `assert` and a conversion. `+%` and `*%` are the wrapping
 //   methods of the integer types.
 // - `anytype` and a comptime parameter are separate functions or an enum argument.
-// - The C extension interface (`src/python/capi`) is not ported. It needs a package with `ffi` and
-//   C sources, which this pure package cannot hold.
+// - The C extension interface (`src/python/capi`) lies in the package `pyext`, which holds its C.
+//   `ext.blood` has the interpreter's side, and `features.blood` leaves it out.
 namespace python
 
 pub const MAX_DEPTH: u32 = 1000
@@ -141,6 +141,8 @@ pub struct Vm {
     tail_frame: u32 = 0
     /// Values the embedder keeps alive across collections, which update them in place.
     extra_roots: Vec<Value> = []
+    /// The state of the C extensions, which a build without them does not hold. apply.sh gives it its item.
+    ext: [Ext; 0] = []
     /// Scratch for building file paths.
     path_buf: [u8; 1024] = [0; 1024]
     /// An exception a generator's `throw` raises in the frame it enters next.
@@ -427,12 +429,23 @@ priv fn Vm.limit(mut vm: Vm, which: Limit) -> Stop {
     .Done(must(vm.done))
 }
 
+/// The heap before a collection, which decides whether the next attempt can succeed.
+@derive(Copy)
+pub struct Collecting { free: u32 = 0, limit: u32 = 0, after_minor: bool = false }
+
 /// Collect, and report whether the next attempt can succeed.
 pub fn Vm.collect(mut vm: Vm) -> bool {
-    let before = vm.heap.free()
-    let before_limit = vm.heap.limit
-    let after_minor = vm.heap.minor
+    let was = vm.before_collect()
     python.gc.collect_for(mut vm, vm.retry_after_gc || vm.gc_requested)
+    vm.after_collect(was)
+}
+
+pub fn Vm.before_collect(vm: Vm) -> Collecting {
+    Collecting { free: vm.heap.free(), limit: vm.heap.limit, after_minor: vm.heap.minor }
+}
+
+pub fn Vm.after_collect(mut vm: Vm, was: Collecting) -> bool {
+    let Collecting { free: before, limit: before_limit, after_minor } = was
     vm.collections += 1
     let after = vm.heap.free()
     // A retry that failed after a minor collection gets a full one at the same limit.
@@ -453,7 +466,7 @@ pub fn Vm.collect(mut vm: Vm) -> bool {
     true
 }
 
-priv fn Vm.raise_memory(mut vm: Vm) -> bool {
+pub fn Vm.raise_memory(mut vm: Vm) -> bool {
     if vm.roots.memory_error == NONE { return false }
     vm.retry_after_gc = false
     vm.roots.exc = vm.roots.memory_error
@@ -463,7 +476,7 @@ priv fn Vm.raise_memory(mut vm: Vm) -> bool {
 }
 
 @inline
-priv fn Vm.begin_unwind(mut vm: Vm) {
+pub fn Vm.begin_unwind(mut vm: Vm) {
     vm.unwinding = true
     vm.retry_after_gc = false
 }
@@ -480,7 +493,13 @@ pub fn Vm.step(mut vm: Vm) fails { Error } {
     let arg: u32 = if op.has_arg() { python.code.read_arg(vm.heap.view(bytes), pc) } else { 0 }
     let next = pc + op.size()
     let written = vm.heap.written()
-    vm.exec(frame, c, op, arg, pc, next)?
+    match try vm.exec(frame, c, op, arg, pc, next) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if EXTENSIONS { vm.ext_waste(e, written) }
+            fail e
+        },
+    }
     vm.charge_growth(written)
     vm.retry_after_gc = false
 }
@@ -613,7 +632,7 @@ pub fn Vm.prepare_tail(mut vm: Vm) -> Outcome fails { Error } {
 /// Empties the roots of a tail call. They keep no argument alive past its call, so a weak reference
 /// to it dies when the caller lets it go, as CPython's reference counts free it.
 @inline
-priv fn Vm.forget_tail(mut vm: Vm) {
+pub fn Vm.forget_tail(mut vm: Vm) {
     vm.roots.tail_callee = NONE
     vm.roots.tail_args = NONE
     vm.roots.tail_kwargs = NONE
@@ -779,6 +798,8 @@ pub struct Options {
     cwd: Vec<u8> = ['/']
     /// The `NAME=VALUE` strings `os.environ` holds.
     env: Vec<Vec<u8>> = []
+    /// The bytes of the heap that C extensions allocate from.
+    c_heap: u64 = 0
 }
 
 @derive(Copy)
@@ -943,21 +964,27 @@ pub fn Vm.run(mut vm: Vm, slice: u64) -> Stop {
         .Some(f) => f,
         .None => vm.fuel.saturating_sub(slice),
     }
-    let rerun = vm.host.floor.is_some()
     vm.host.floor = .None
     loop {
-        if vm.switch_pending { vm.switch_threads() }
+        if !vm.ext_after_collect() { return vm.limit(.Memory) }
+        // An answered question reruns its instruction first, or the code that ran between would take
+        // the answer.
+        let rerun = vm.host.log.len() != 0 || (EXTENSIONS && vm.ext[0].awaits)
+        if vm.switch_pending && !rerun { vm.switch_threads() }
         if vm.done is .Some(result) { return .Done(result) }
         if vm.fuel == 0 { return vm.limit(.Fuel) }
         if vm.fuel <= floor { return .Paused }
-        // An answered question reruns its instruction first, or the code that ran between would take
-        // the answer.
         if !rerun {
             if vm.preempt_slice != 0 && vm.fuel <= vm.preempt_at { vm.preempt() }
             if vm.alarm_at != 0 && vm.fuel <= vm.alarm_at { vm.alarm() }
+            // A C call that grew the C heap collects between instructions, where C holds nothing on its
+            // stack, and its finalizers run next.
+            if vm.takes_press() {
+                vm.host.floor = .Some(floor)
+                return .Asking
+            }
             if vm.final_len != 0 && !vm.unwinding { vm.finalize() }
         }
-        rerun = false
         vm.begin()
         let outcome = if vm.unwinding {
             vm.unwind1()
@@ -985,18 +1012,12 @@ pub fn Vm.run(mut vm: Vm, slice: u64) -> Stop {
         }
         match err {
             .NeedGc => {
-                if vm.host.log.len() != 0 && !vm.host.keep { vm.host.log.clear() }
-                vm.host.next = 0
-                vm.tail_frame = 0
-                vm.throw_into = NONE
-                vm.throw_via = NONE
-                vm.repr_depth = 0
-                if !vm.collect() {
-                    // An unwind of the MemoryError that cannot allocate would raise it again
-                    // at the same step with its fuel refunded, so the run would never end.
-                    if vm.unwinding && vm.roots.exc == vm.roots.memory_error { return vm.limit(.Memory) }
-                    if !vm.raise_memory() { return vm.limit(.Memory) }
+                vm.retry_later()
+                if vm.asks_collect() {
+                    vm.host.floor = .Some(floor)
+                    return .Asking
                 }
+                if !vm.collect() && !vm.no_room() { return vm.limit(.Memory) }
             },
             .Raise => vm.begin_unwind(),
             .Entered => {},
@@ -1004,6 +1025,24 @@ pub fn Vm.run(mut vm: Vm, slice: u64) -> Stop {
             _ => { unreachable<()>() },
         }
     }
+}
+
+/// Leaves an instruction that needs a collection, so it can run again from its start.
+pub fn Vm.retry_later(mut vm: Vm) {
+    if vm.host.log.len() != 0 && !vm.host.keep { vm.host.log.clear() }
+    vm.host.next = 0
+    vm.tail_frame = 0
+    vm.throw_into = NONE
+    vm.throw_via = NONE
+    vm.repr_depth = 0
+}
+
+/// Raises MemoryError after a collection that made no room, or returns false when the run ends.
+pub fn Vm.no_room(mut vm: Vm) -> bool {
+    // An unwind of the MemoryError that cannot allocate would raise it again at the same step with its
+    // fuel refunded, so the run would never end.
+    if vm.unwinding && vm.roots.exc == vm.roots.memory_error { return false }
+    vm.raise_memory()
 }
 
 /// Return `err` from an instruction that started with `before` units of fuel. An

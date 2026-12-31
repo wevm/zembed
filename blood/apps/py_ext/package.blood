@@ -1,0 +1,8 @@
+/// The Python programs of `py-probe` on a machine that links C extensions, for the comparison with the Zig
+/// bridge. It links in a tree that `blood/tools/pyext/apply.sh` prepared.
+Package {
+    name: "py_ext"
+    entry: "py_ext.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "py_probe", caps: [.Clock, .Env, .Fs, .Stdio] }, Dep { name: "python" }, Dep { name: "pyext", allow_ffi: true }]
+}

@@ -1,0 +1,75 @@
+// The C runtime's hooks on a host with one file.
+namespace pyext
+
+const CLOCK: i64 = 1_800_000_000_000_000_000
+
+/// A host that holds the file `/f.txt`, or nothing.
+priv struct Disk { file: Option<Vec<u8>>, asked: u64 = 0, ranges: u64 = 0 }
+
+priv fn Disk.serve(mut d: Disk, q: python.Ask) -> python.Reply {
+    d.asked += 1
+    if q.op == .ReadRange || q.op == .WriteAt { d.ranges += 1 }
+    if q.op == .Clock { return python.Reply { value: CLOCK } }
+    if q.path != b"/f.txt" { return python.Reply { error: .Some(.NotFound) } }
+    if q.op == .Write {
+        d.file = .Some(q.data.clone())
+        return python.Reply {}
+    }
+    let .Some(old) = d.file else { return python.Reply { error: .Some(.NotFound) } }
+    match q.op {
+        .Stat => python.Reply { stat: python.Stat { size: old.len(), directory: false } },
+        .Read => python.Reply { bytes: old.clone() },
+        .ReadRange => {
+            let from = std.num.min(q.a.to_u64(), old.len())
+            python.Reply { bytes: old[from..std.num.min(from + q.b.to_u64(), old.len())].to_vec() }
+        },
+        .WriteAt => {
+            let (from, whole) = (q.a.to_u64(), old.clone())
+            while whole.len() < from + q.data.len() { whole.push(0) }
+            python.copy_into(mut whole, from, q.data)
+            d.file = .Some(whole)
+            python.Reply {}
+        },
+        _ => python.unreachable(),
+    }
+}
+
+/// What `source` prints on `d`, and the errors it wrote.
+priv fn hosted(source: str, serves: python.Serves, mut d: Disk, stdin: [u8] = b"") -> (Vec<u8>, Vec<u8>) needs { Bridge } {
+    let m = machine(python.Options { fuel: 100_000_000, c_heap: 4_194_304, serves, stdin: stdin.to_vec() })
+    let ran = finish(mut m, source, 100_000, { q => d.serve(q) })
+    (ran.stdout, ran.stderr)
+}
+
+const ROUND: str = "import _capi_test as t\nprint(t.file_round_trip('/f.txt'))\n"
+
+test "C writes, seeks and reads a file, with ranges and through whole files" {
+    let files: [Vec<u8>; 2] = [[], []]
+    let said: [Vec<u8>; 2] = [[], []]
+    for i in 0..2u64 {
+        let d = Disk { file: .None }
+        let serves = python.Serves { files: true, read_range: i == 1, write_at: i == 1 }
+        let (out, err) = provide { Bridge } { hosted(ROUND, serves, mut d) }
+        assert err.is_empty()
+        assert (d.ranges > 0) == (i == 1)
+        files[i] = d.file.unwrap_or([])
+        said[i] = out
+    }
+    assert files[0] == files[1]
+    assert !files[0].is_empty()
+    assert said[0] == said[1]
+}
+
+test "a machine without files denies them to C, and without a clock counts ticks" {
+    let d = Disk { file: .None }
+    let source = "import _capi_test as t\ntry:\n    print(t.file_round_trip('/f.txt'))\nexcept OSError as e:\n    print(e.errno)\nt.c_clock()\n"
+    let (out, _) = provide { Bridge } { hosted(source, python.Serves {}, mut d) }
+    assert out == b"13\n"
+    assert d.asked == 0
+}
+
+test "the C runtime's stdin and stderr are the guest's" {
+    let d = Disk { file: .None }
+    let source = "import _capi_test as t\nprint(t.c_read_stdin(4), t.c_read_stdin(100))\nt.c_warn('once')\n"
+    assert provide { Bridge } { hosted(source, python.Serves {}, mut d, b"abcdefg\n") } == (b"b'abcd' b'efg\\n'\n".to_vec(), b"C warns once\n".to_vec())
+}

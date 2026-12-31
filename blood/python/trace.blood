@@ -13,6 +13,7 @@ pub fn Vm.traceable(vm: Vm, frame: u32) -> bool {
     if !python.object.is_kind(vm, file, .Str) { return false }
     let t = vm.heap.text(file.as_ref())
     if vm.heap.view(t) == b"<prelude>" { return false }
+    if EXTENSIONS && vm.heap.view(t) == b"<capi>" { return false }
     std.bytes.find_byte_opt(vm.heap.view(t), '/').is_some() || t.n > 0 && vm.heap.byte(t, 0) == '<'
         || std.bytes.ends_with(vm.heap.view(t), b".py")
 }

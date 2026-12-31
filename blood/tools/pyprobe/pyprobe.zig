@@ -6,10 +6,11 @@
 //!     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
 //!     the count of collections and a hash of the heap. `trace` writes the state after each slice, and
 //!     `dump` writes the heap's bytes after the output.
-//! pyprobe cases VOLUME CWD PACK START MEMORY FUEL SLICE full | plain
+//! pyprobe cases VOLUME CWD PACK START MEMORY FUEL SLICE full | plain | wall [C_HEAP FAIL_AFTER]
 //!     runs each module of PACK as `run` does, on a host with the files of VOLUME and in the directory
 //!     CWD, and writes a hash of the files it leaves. The first line of a record names its script.
-//!     `plain` serves only the operations that every host has.
+//!     `plain` serves only the operations that every host has. A program that links C extensions takes
+//!     C_HEAP and FAIL_AFTER, as `blood/apps/py_ext` does.
 //! pyprobe image                  boots a machine and writes its startup image
 //!
 //! A pack is a run of records: a mode byte (`m` module, `e` eval, `s` single), a `u32` length and
@@ -29,7 +30,9 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "cases")) {
         const volume = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], init.arena.allocator(), .unlimited);
         const cases = try std.Io.Dir.cwd().readFileAlloc(init.io, args[4], init.arena.allocator(), .unlimited);
-        const setting: Setting = .{ .volume = volume, .cwd = args[3], .full = std.mem.eql(u8, args[9], "full") };
+        var setting: Setting = .{ .volume = volume, .cwd = args[3], .full = !std.mem.eql(u8, args[9], "plain"), .wall = if (std.mem.eql(u8, args[9], "wall")) 1_800_000_000_000_000_000 else 0 };
+        if (python.capi_enabled) setting.c_heap = try number(args[10]);
+        if (python.capi_enabled) setting.fail_after = try number(args[11]);
         return runs(out, cases, try std.fmt.parseInt(usize, args[5], 10), args[2..9], setting);
     }
     const pack = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], init.arena.allocator(), .unlimited);
@@ -79,7 +82,7 @@ fn image(out: *Writer) !void {
 }
 
 /// The host of `cases`.
-const Setting = struct { volume: []const u8, cwd: []const u8, full: bool };
+const Setting = struct { volume: []const u8, cwd: []const u8, full: bool, wall: i64, c_heap: u64 = 0, fail_after: u64 = 0 };
 
 fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8, setting: ?Setting) !void {
     const gpa = std.heap.page_allocator;
@@ -111,12 +114,18 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
         var options: python.Options = .{ .memory = memory, .marks = marks, .gpa = arena.allocator(), .fuel = fuel };
         if (setting) |s| {
             try host.load(s.volume);
+            host.wall = s.wall;
             options.files = host.files(s.full);
+            if (python.capi_enabled) options.c_heap = try arena.allocator().alignedAlloc(u8, .@"16", s.c_heap);
             options.host = host.host();
             options.cwd = s.cwd;
             options.argv = &.{name};
         }
         try m.init(options);
+        if (python.capi_enabled and setting.?.fail_after != 0) {
+            const heap = &python.capiBridge(&m.vm).?.heap;
+            heap.fail_after = heap.allocations + setting.?.fail_after;
+        }
         m.start(if (setting == null) source else source[line + 1 ..], name) catch {
             try out.writeAll("no room\n");
             continue;
@@ -138,6 +147,11 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
             var state: std.Io.Writer.Allocating = .init(arena.allocator());
             try host.state(&state.writer);
             try out.print("files {x}\n", .{std.hash.Wyhash.hash(0, state.written())});
+            if (python.capi_enabled) {
+                const b = python.capiBridge(&m.vm);
+                const broken = if (b) |x| x.verify() orelse "0" else "0";
+                try out.print("objects {d} allocations {d} written {d} broken {s}\n", .{ if (b) |x| x.objectCount() else 0, if (b) |x| x.heap.allocations else 0, m.vm.heap.written(), broken });
+            }
         }
         if (dump) try out.writeAll(m.vm.heap.bytes[0..m.vm.heap.top]);
     }

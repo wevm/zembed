@@ -40,6 +40,8 @@ pub enum AskOp {
     Clock
     /// `a` random bytes.
     Entropy
+    /// A call of the C function at index `a`, or work that C drives (`ext.blood`).
+    Ext
     /// The result of the tool `path` for the JSON input `data`, empty when the call has none.
     Tool
 }
@@ -157,6 +159,7 @@ pub fn Vm.answer(mut vm: Vm, move reply: Reply) {
 /// Forgets the answers of the instruction that ended.
 @cold
 pub fn Vm.end_exchange(mut vm: Vm) {
+    if EXTENSIONS { vm.ext_forget() }
     vm.host.log.clear()
     vm.host.next = 0
     vm.host.keep = false
@@ -174,6 +177,11 @@ pub fn Vm.begin(mut vm: Vm) {
 @cold
 pub fn Vm.withdraw(mut vm: Vm) {
     vm.host.next = 0
+    // The arguments of a C call may lie above the instruction's start.
+    if EXTENSIONS && vm.host.ask is .Some(q) && q.op == .Ext {
+        vm.ext_uncredit()
+        return
+    }
     if vm.interns(vm.host.top) { return }
     vm.heap.top = vm.host.top
     vm.heap.ids = vm.host.ids

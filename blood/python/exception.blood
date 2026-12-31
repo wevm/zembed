@@ -108,6 +108,7 @@ pub fn add_traceback(mut vm: python.Vm, e: python.Value, frame: u32) fails { pyt
     // leave no traceback entry.
     let file = vm.heap.get(vm.code_of(frame), python.C_FILENAME)
     if is_kind(vm, file, .Str) && names(vm, file, b"<prelude>") { return }
+    if python.EXTENSIONS && is_kind(vm, file, .Str) && names(vm, file, b"<capi>") { return }
     let entry = vm.heap.alloc_values(.Tuple, vm.class(.Traceback), 3, python.NONE)?
     vm.heap.set_flags(frame, vm.heap.flags(frame) | python.ESCAPED)
     vm.heap.set(entry, TB_FRAME, python.ref(frame))

@@ -1,0 +1,10 @@
+// What a build of the interpreter links, `-Dpy-ext` for the Zig core. A constant that is false folds
+// each branch it guards, so the code behind it never links.
+namespace python
+
+/// The C extension modules the program links, in the order of the registry of `pyext`.
+/// `blood/tools/pyext/apply.sh` writes them into a copy of the tree.
+pub const EXTENSION_NAMES: [str; 0] = []
+
+/// The machine serves C extensions (`ext.blood`), which the package `pyext` links.
+pub const EXTENSIONS: bool = EXTENSION_NAMES.len() > 0

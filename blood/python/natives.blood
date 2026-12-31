@@ -98,6 +98,7 @@ priv fn is_slot_name(name: str) -> bool {
 /// Calls the native at `index` once the arguments have the count and the receiver it reads.
 pub fn call(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value fails { python.Error } {
     vm.charge(1)?
+    if python.is_c(index) { return vm.ext_call(index, a)? }
     if !accepts(vm, index, a) { fail refusal(mut vm, index, a) }
     if python.natives_table.OWNERS[index] == NATIVE { python.nat_args.check(mut vm, index, a)? }
     run(mut vm, index, a)?

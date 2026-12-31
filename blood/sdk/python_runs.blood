@@ -48,6 +48,17 @@ fn Asking.python_slice(a: Asking, mut p: PythonRun, mut tree: files.Volume) -> S
                     p.running.answer(.Bytes(a.rt.python_entropy(len.to_u64())))
                     continue
                 },
+                .Extension => {
+                    if !python.EXTENSIONS { return python.unreachable() }
+                    p.running.extend(mut tree, { mut m, serve => Host.extension(mut m, serve) }) { stop =>
+                        match stop {
+                            .Clock(which) => .Time(a.rt.python_clock(which)),
+                            .Entropy(len) => .Bytes(a.rt.python_entropy(len.to_u64())),
+                            _ => python.unreachable(),
+                        }
+                    }
+                    continue
+                },
                 .Tool { name, input } => p.asked = .Some((name, input)),
             }
         }

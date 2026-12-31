@@ -37,6 +37,7 @@ pub enum Stop {
     Tool { name: Vec<u8>, input: Vec<u8> }
     Clock(python.Clock)
     Entropy(u32)
+    Extension
 }
 
 pub enum Answer {
@@ -50,6 +51,9 @@ pub struct Running {}
 
 pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Running needs { files.Host } fails { Error } { fail .Limit }
 pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } { .Ended }
+pub fn Running.extend(
+    mut r: Running, mut tree: files.Volume, call: (mut python.Machine, (python.Ask) -> python.Reply) -> (), outside: (Stop) -> Answer,
+) needs { files.Host } {}
 pub fn Running.answer(mut r: Running, move answer: Answer) {}
 pub fn Running.is_limited(r: Running) -> bool { true }
 pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }

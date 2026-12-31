@@ -1,0 +1,43 @@
+// py-ext VOLUME CWD PACK START MEMORY FUEL SLICE full | plain | wall C_HEAP FAIL_AFTER
+//     runs each module of PACK as `py-probe cases` does, with a C heap of C_HEAP bytes that refuses every
+//     allocation after FAIL_AFTER ones, or none for 0. It then writes the objects left in the C heap, its
+//     allocations and the rule that `zembed_verify` found broken, or 0. With `wall` the host serves all
+//     that `full` does and a wall clock past 0. Its twin is `pyprobe cases` with the same arguments.
+namespace py_ext
+
+fn run() needs { pyext.Bridge, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { py_probe.Fault } {
+    let args = std.os.args()
+    if args.len() != 10 { fail .Usage }
+    let volume = std.sys.Fs.read(args[0]) catch { _ => { fail .File } }
+    let pack = std.sys.Fs.read(args[2]) catch { _ => { fail .File } }
+    let refused = py_probe.number(args[9])?
+    let plan = py_probe.Plan {
+        start: py_probe.number(args[3])?, memory: py_probe.number(args[4])?.to_u32(), fuel: py_probe.number(args[5])?
+        slice: py_probe.number(args[6])?, c_heap: py_probe.number(args[8])?
+        wall: if args[7] == "wall" { 1_800_000_000_000_000_000 } else { 0 }
+    }
+    let setting = py_probe.Setting { volume, cwd: python.cat([std.bytes.of_str(args[1])]), serves: py_probe.served(args[7]) }
+    py_probe.runs(
+        pack, plan, setting,
+        { mut m =>
+            if refused == 0 { return }
+            pyext.attach(mut m)
+            pyext.fail_after(m, refused)
+        },
+        { mut m, answer => pyext.serve(mut m, answer) },
+        { mut m =>
+            let (objects, allocations) = pyext.object_count(m)
+            python.cat([b"objects ", python.dec(objects.to_u64()), b" allocations ", python.dec(allocations), b" written ", python.dec(m.vm.heap.written() - m.vm.ext[0].wasted), b" broken ", python.dec(pyext.verify(mut m).to_u64()), b"\n"])
+        },
+    )?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { pyext.Bridge } {
+        match try run() {
+            .Ok(_) => 0,
+            .Err(.Usage) => 2,
+            .Err(_) => 1,
+        }
+    }
+}

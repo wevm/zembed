@@ -1,0 +1,248 @@
+// Capi.tla of specs/python/001-c-api as a model: guest objects that move, their mirrors in a C heap
+// that never moves, and the instruction that calls C once. TLC finds 14,268 states for the same bounds:
+// two objects, three collections and a C heap of two mirrors. The laws X1 to X7 carry the names of the
+// packet's invariants, and each slip below is one of its mutations.
+namespace pyext
+
+const OBJECTS: u8 = 2
+const COLLECTIONS: u8 = 3
+/// The states and the distinct edges that TLC finds.
+const STATES: u64 = 14_268
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Phase { Idle, Called, Rerun }
+
+/// An object of the guest: its cell, 0 once freed, its mirror, C's references to it from outside the
+/// mirrors, and the mirrors that its mirror references, as bits.
+@derive(Copy, Eq, Ord, Hash)
+priv struct Twofold { cell: u8, rooted: bool, mirrored: bool, rc: u8, holds: u8, handle: u8 }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Crossing {
+    objects: [Twofold; 2]
+    cbytes: u8
+    collections: u8
+    /// No reference was dropped since the last collection.
+    swept: bool
+    phase: Phase
+    /// The bridge holds a result of C.
+    pending: bool
+    calls: u8
+    paused: bool
+    loaded: bool
+    snapped: bool
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Move { Cross(u8), Release(u8), Drop(u8), Link(u8, u8), Collect, Call, Commit, Switch, Pause, Resume, Snapshot }
+
+/// The packet's mutations.
+@derive(Copy, Eq)
+priv enum Slip { None, Unrooted, Stale, Leak, Cycle, Recall, Switch, Pause, Snap, Overrun }
+
+@derive(Copy)
+priv struct Bridged { slip: Slip = .None, room: u8 = 2 }
+
+priv fn untouched(cell: u8) -> Twofold { Twofold { cell, rooted: true, mirrored: false, rc: 0, holds: 0, handle: 0 } }
+
+priv fn bit_of(o: u8) -> u8 { 1u8 << o }
+
+/// The mirrors, as bits.
+priv fn Crossing.mirrors(s: Crossing) -> u8 {
+    let out: u8 = 0
+    for o in 0..OBJECTS { if s.objects[o].mirrored { out |= bit_of(o) } }
+    out
+}
+
+/// The mirrors that `from` reaches through the references that mirrors hold.
+priv fn Crossing.reach(s: Crossing, from: u8) -> u8 {
+    let out = from
+    for _ in 0..OBJECTS { for o in 0..OBJECTS { if out & bit_of(o) != 0 { out |= s.objects[o].holds } } }
+    out
+}
+
+/// The mirrors that C holds from outside the mirrors, or, with `roots`, that the guest reaches too.
+priv fn Crossing.held(s: Crossing, roots: bool) -> u8 {
+    let out: u8 = 0
+    for o in 0..OBJECTS {
+        let x = s.objects[o]
+        if x.mirrored && (x.rc > 0 || roots && x.rooted) { out |= bit_of(o) }
+    }
+    out
+}
+
+/// The mirrors that only a cycle of mirrors keeps.
+priv fn Crossing.garbage(s: Crossing) -> u8 { s.mirrors() & ~s.reach(s.held(true)) }
+
+/// Frees the mirrors `dead`, and then each mirror whose count that brings to zero, without `leaks`.
+priv fn Crossing.free(mut s: Crossing, dead: u8, leaks: bool) {
+    let gone = dead
+    if !leaks {
+        for _ in 0..OBJECTS + 1 {
+            let kept: u8 = 0
+            for p in 0..OBJECTS { if s.objects[p].mirrored && gone & bit_of(p) == 0 { kept |= s.objects[p].holds } }
+            for o in 0..OBJECTS {
+                if s.objects[o].mirrored && s.objects[o].rc == 0 && kept & bit_of(o) == 0 { gone |= bit_of(o) }
+            }
+        }
+    }
+    for o in 0..OBJECTS {
+        if gone & bit_of(o) == 0 { continue }
+        s.objects[o].mirrored = false
+        s.objects[o].holds = 0
+        s.objects[o].handle = 0
+        s.cbytes -= 1
+    }
+}
+
+priv fn Bridged.collected(m: Bridged, s: Crossing) -> Crossing {
+    let next = s
+    let cyclic = if m.slip == .Cycle { 0u8 } else { s.garbage() }
+    for o in 0..OBJECTS {
+        let x = s.objects[o]
+        let kept = x.rooted || x.mirrored && cyclic & bit_of(o) == 0 && m.slip != .Unrooted
+        next.objects[o].cell = if x.cell != 0 && kept { x.cell + OBJECTS } else { 0 }
+        if x.mirrored && m.slip != .Stale { next.objects[o].handle = next.objects[o].cell }
+    }
+    next.free(cyclic, false)
+    next.collections += 1
+    next.swept = true
+    if s.phase == .Called { next.phase = .Rerun }
+    next
+}
+
+priv fn Bridged.moved(m: Bridged, s: Crossing, a: Move) -> Option<Crossing> {
+    let next = s
+    if s.paused && !(a is .Pause || a is .Resume || a is .Snapshot) { return .None }
+    match a {
+        .Cross(o) => {
+            let x = s.objects[o]
+            if x.cell == 0 || !x.rooted && s.reach(s.held(false)) & bit_of(o) == 0 { return .None }
+            if x.mirrored {
+                // C holds at most two references to one mirror, which bounds the model.
+                if x.rc == 2 { return .None }
+                next.objects[o].rc += 1
+            } else {
+                if s.cbytes >= m.room && m.slip != .Overrun { return .None }
+                next.objects[o].mirrored = true
+                next.objects[o].rc = 1
+                next.objects[o].handle = x.cell
+                next.cbytes += 1
+            }
+            next.loaded = true
+        },
+        .Link(o, p) => {
+            let (x, y) = (s.objects[o], s.objects[p])
+            if !x.mirrored || x.rc == 0 || !y.mirrored || y.rc == 0 || x.holds & bit_of(p) != 0 { return .None }
+            next.objects[o].holds |= bit_of(p)
+        },
+        .Release(o) => {
+            if !s.objects[o].mirrored || s.objects[o].rc == 0 { return .None }
+            next.objects[o].rc -= 1
+            next.free(0, m.slip == .Leak)
+            next.swept = false
+        },
+        .Drop(o) => {
+            if !s.objects[o].rooted { return .None }
+            next.objects[o].rooted = false
+            next.swept = false
+        },
+        .Collect => {
+            if s.collections == COLLECTIONS { return .None }
+            return .Some(m.collected(s))
+        },
+        .Call => {
+            if s.phase == .Called { return .None }
+            if !s.pending || m.slip == .Recall { next.calls += 1 }
+            next.pending = true
+            next.phase = .Called
+        },
+        .Commit => {
+            if s.phase != .Called { return .None }
+            next.phase = .Idle
+            next.pending = false
+            next.calls = 0
+        },
+        // Another thread runs and spends fuel, so a rerun after it no longer finds the result.
+        .Switch => {
+            if s.phase != .Idle && !(m.slip == .Switch && s.phase == .Rerun) { return .None }
+            next.pending = s.phase != .Rerun && s.pending
+        },
+        .Pause => {
+            if s.phase != .Idle && m.slip != .Pause { return .None }
+            next.paused = true
+        },
+        .Resume => {
+            if !s.paused { return .None }
+            next.paused = false
+        },
+        .Snapshot => {
+            if !s.paused || s.loaded && m.slip != .Snap { return .None }
+            next.snapped = s.snapped || s.loaded
+        },
+    }
+    .Some(next)
+}
+
+const MOVES: [Move; 17] = [
+    .Cross(0), .Cross(1), .Release(0), .Release(1), .Drop(0), .Drop(1), .Link(0, 0), .Link(0, 1), .Link(1, 0), .Link(1, 1),
+    .Collect, .Call, .Commit, .Switch, .Pause, .Resume, .Snapshot,
+]
+
+priv fn law(name: str) -> verify.FailureId { verify.FailureId.invariant("capi", verify.FailureKind.Custom(name.clone())) }
+
+impl verify.Model<Crossing, Move> for Bridged {
+    fn init(m: Self, mut out: Vec<Crossing>) {
+        out.push(Crossing {
+            objects: [untouched(1), untouched(2)], cbytes: 0, collections: 0, swept: true, phase: .Idle
+            pending: false, calls: 0, paused: false, loaded: false, snapped: false
+        })
+    }
+    fn actions(m: Self, s: Crossing, mut out: Vec<Move>) { for a in MOVES { if m.moved(s, a) is .Some(_) { out.push(a) } } }
+    fn step(m: Self, s: Crossing, a: Move) -> Option<Crossing> { m.moved(s, a) }
+    fn check(m: Self, s: Crossing, mut broken: Vec<verify.FailureId>) {
+        let referenced: u8 = 0
+        for x in s.objects { if x.mirrored { referenced |= x.holds } }
+        for o in 0..OBJECTS {
+            let x = s.objects[o]
+            if !x.mirrored { continue }
+            if x.cell == 0 { broken.push(law("Alive")) }
+            if x.handle != x.cell { broken.push(law("Current")) }
+            if x.rc == 0 && referenced & bit_of(o) == 0 { broken.push(law("NoIdleMirror")) }
+        }
+        if s.swept && s.garbage() != 0 { broken.push(law("NoIdleMirror")) }
+        if s.calls > 1 { broken.push(law("ExactlyOnce")) }
+        if s.paused && s.phase != .Idle { broken.push(law("NoPauseInC")) }
+        if s.snapped { broken.push(law("NoSnapshotLoaded")) }
+        if s.cbytes > m.room { broken.push(law("Bounded")) }
+    }
+}
+
+impl verify.Named<Move> for Bridged { fn action_name(m: Self, a: Move) -> str { "$a" } }
+
+priv fn explore(slip: Slip, room: u8) -> verify.Proof<Move> {
+    verify.spec<Bridged, Crossing, Move>(Bridged { slip, room }).try_explore(.{ name: "capi" }).verdict
+}
+
+test "X1 to X7 hold in the states that TLC finds" {
+    let assert .Proved { stats: .Graph { states, .. } } = explore(.None, 2)
+    assert states == STATES
+}
+
+priv fn caught(name: str, slip: Slip, broken: str, room: u8 = 2) -> verify.BreakVerdict {
+    verify.breaks(name, explore(slip, room), op: .Some("capi"), kind: .Some(verify.FailureKind.Custom(broken.clone())))
+}
+
+test "each mutation of the packet breaks its law" {
+    verify.assert_all_break([
+        caught("unrooted", .Unrooted, "Alive"),
+        caught("stale", .Stale, "Current"),
+        caught("leak", .Leak, "NoIdleMirror"),
+        caught("cycle", .Cycle, "NoIdleMirror"),
+        caught("recall", .Recall, "ExactlyOnce"),
+        caught("switch", .Switch, "ExactlyOnce"),
+        caught("pause", .Pause, "NoPauseInC"),
+        caught("snap", .Snap, "NoSnapshotLoaded"),
+        caught("overrun", .Overrun, "Bounded", 1),
+    ])
+}

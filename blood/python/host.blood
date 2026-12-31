@@ -21,6 +21,9 @@ const MAX_HEAP: u64 = 2_147_483_648
 /// The prelude and the builtins need this much heap before a script runs.
 const MIN_HEAP: u64 = 4_194_304
 
+/// The C heap of a run that may load C extensions, `c_heap_bytes` in src/sdk/python.zig.
+const C_HEAP: u64 = 33_554_432
+
 const CLOCKS: [python.Clock; 4] = [.Realtime, .Monotonic, .Process, .Thread]
 
 @derive(Copy, Eq, Show)
@@ -72,6 +75,8 @@ pub enum Stop {
     Clock(python.Clock)
     /// The bytes of entropy the script reads.
     Entropy(u32)
+    /// A call of a C extension, which `Running.extend` lends the machine for.
+    Extension
 }
 
 /// The caller's answer to the last stop.
@@ -119,6 +124,7 @@ pub fn Running.create(move invocation: Invocation, mut tree: files.Volume) -> Ru
         stdin: i.stdin
         cwd: i.cwd.clone()
         env: i.env
+        c_heap: C_HEAP
     }) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
     made.vm.level = i.depth
     let r = Running { m: made, bridge: Bridge { files: served, cwd: i.cwd, read: i.read, write: i.write, time: i.time }, result: .None }
@@ -177,6 +183,7 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { f
                 .Tool => { return .Tool { name: q.path.clone(), input: q.data.clone() } },
                 .Clock => { return .Clock(CLOCKS[q.a.to_u64()]) },
                 .Entropy => { return .Entropy(q.a.to_u32()) },
+                .Ext if python.EXTENSIONS => { return .Extension },
                 _ => r.bridge.serve(q, mut tree),
             },
         }
@@ -184,13 +191,35 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { f
     }
 }
 
+/// Serves the call that `Extension` stopped at. `call` runs C on the machine and passes on what C asks
+/// the host for. `outside` answers the clocks and the entropy, and the volume answers the rest.
+pub fn Running.extend(
+    mut r: Running, mut tree: files.Volume, call: (mut python.Machine, (python.Ask) -> python.Reply) -> (), outside: (Stop) -> Answer,
+) needs { files.Host } {
+    let bridge = std.mem.replace(mut r.bridge, Bridge { files: false, cwd: [], read: [], write: [], time: 0 })
+    call(mut r.m) { q =>
+        match q.op {
+            .Clock => replied(outside(.Clock(CLOCKS[q.a.to_u64()]))),
+            .Entropy => replied(outside(.Entropy(q.a.to_u32()))),
+            // A tool refuses while C runs (law X5).
+            .Tool => python.unreachable(),
+            _ => bridge.serve(q, mut tree),
+        }
+    }
+    r.bridge = bridge
+}
+
 /// Answers the tool, the clock or the entropy that `advance` stopped at.
 pub fn Running.answer(mut r: Running, move answer: Answer) {
-    r.m.vm.answer(match move answer {
+    r.m.vm.answer(replied(move answer))
+}
+
+priv fn replied(move answer: Answer) -> python.Reply {
+    match move answer {
         .Value(bytes) | .Bytes(bytes) => python.Reply { bytes },
         .Failed(bytes) => python.Reply { bytes, failed: true },
         .Time(value) => python.Reply { value },
-    })
+    }
 }
 
 /// Whether the run met a bound, so `finish` fails.
@@ -305,7 +334,7 @@ priv fn Bridge.file(mut b: Bridge, q: python.Ask, mut tree: files.Volume) -> pyt
             r.a = q.data
         },
         // `Serves` leaves `WriteAt` out, and the caller of `advance` answers the others.
-        .WriteAt | .Clock | .Entropy | .Tool => { fail .Invalid },
+        .WriteAt | .Clock | .Entropy | .Tool | .Ext => { fail .Invalid },
     }
     let _ = b.apply(r, mut tree)?
     python.Reply {}

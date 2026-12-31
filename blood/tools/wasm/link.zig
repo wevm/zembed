@@ -20,7 +20,9 @@
 //! no other, so the optimizer drops what only Blood's own exports reach, such as the last trap's
 //! record. `ZEMBED_LINK_EXTRA` names bitcode that links with the program. `ZEMBED_LINK_ARCHIVE` names
 //! a static library that receives the objects of the last link, for a program that has an allocator of
-//! its own (`blood/capi/heap.inc.h`).
+//! its own (`blood/capi/heap.inc.h`). `ZEMBED_LINK_APART` names a file with the symbols of a second C
+//! library, one a line. Blood's functions of these names take others, so neither library calls into
+//! the other.
 //!
 //! It gives the module the 16 MiB stack that `cellWasm` in `build.zig` gives the Zig module, since
 //! `ld_flags` admits no stack size. `link --self-test` runs each edit on a small module.
@@ -200,6 +202,12 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     const edited = try tools.path("edited.bc");
     try tools.run("llvm-link", try concat(tools, &.{ "-S", "-o", joined }, bitcode.items));
     _ = try editText(tools, joined, text, hideExports);
+    if (tools.init.environ_map.get("ZEMBED_LINK_APART")) |names_file| {
+        const names_text = try tools.read(names_file);
+        var out_text: Writer.Allocating = .init(tools.arena);
+        if (try setApart(tools.arena, names_text, try tools.read(text), &out_text.writer) == 0) return error.NothingApart;
+        try tools.write(text, out_text.written());
+    }
     if (try editText(tools, text, text, inlineLoop) == 0) return error.NoLoop;
     if (try editText(tools, text, text, trapAtOnce) == 0) return error.NoTrap;
     if (archive != null and try editText(tools, text, text, hostMemory) != hosted.len) return error.NoAllocator;
@@ -436,6 +444,42 @@ fn hideExports(_: Allocator, text: []const u8, w: *Writer) !u32 {
         try w.print("{s}\n", .{rest});
     }
     return removed;
+}
+
+const apart = "zembed_own_";
+
+/// Renames each symbol that `text` defines under a name of `listed`. Returns the symbols renamed.
+fn setApart(arena: Allocator, listed: []const u8, text: []const u8, w: *Writer) !u32 {
+    var theirs: std.StringHashMapUnmanaged(void) = .empty;
+    var names = std.mem.tokenizeScalar(u8, listed, '\n');
+    while (names.next()) |name| try theirs.put(arena, name, {});
+    var shared: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const defines = std.mem.startsWith(u8, line, "define ") or
+            std.mem.startsWith(u8, line, "@") and std.mem.indexOf(u8, line, " external ") == null;
+        if (!defines) continue;
+        const name = symbolAt(line, std.mem.indexOfScalar(u8, line, '@') orelse return error.UnreadableFunction);
+        if (theirs.contains(name)) try shared.put(arena, name, {});
+    }
+    // A name in quotes holds a `$`, which no name of C does, and text in quotes names nothing.
+    var quoted = false;
+    var from: usize = 0;
+    for (text, 0..) |c, at| {
+        if (c == '"') quoted = !quoted;
+        if (quoted or c != '@' and c != '$' or !shared.contains(symbolAt(text, at))) continue;
+        try w.print("{s}{s}", .{ text[from .. at + 1], apart });
+        from = at + 1;
+    }
+    try w.writeAll(text[from..]);
+    return shared.count();
+}
+
+/// The name that follows the sigil at `at`, without quotes.
+fn symbolAt(text: []const u8, at: usize) []const u8 {
+    var end = at + 1;
+    while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_' or text[end] == '.')) end += 1;
+    return text[at + 1 .. end];
 }
 
 /// Compiles the functions of `loop` for speed, and inlines the leaves there and in `hot`. Returns the
@@ -758,6 +802,12 @@ const check =
 
 /// Runs the edits on `self.ll`, optimizes it as the program, and compares its results with known ones.
 fn selfTest(tools: *const Tools) !void {
+    var renamed: Writer.Allocating = .init(tools.arena);
+    const twins = "@write = global i32 0\n@puts = external global i32\ndefine void @f() {\n  call void @write.1(ptr @write, ptr @puts, ptr c\"@write\")\n}\n";
+    const theirs = "write\nputs\n";
+    if (try setApart(tools.arena, theirs, twins, &renamed.writer) != 1) return error.NotApart;
+    const wanted = "@zembed_own_write = global i32 0\n@puts = external global i32\ndefine void @f() {\n  call void @write.1(ptr @zembed_own_write, ptr @puts, ptr c\"@write\")\n}\n";
+    if (!std.mem.eql(u8, renamed.written(), wanted)) return error.NotApart;
     const source = try tools.path("self.ll");
     try tools.write(source, @embedFile("self.ll"));
     if (try editText(tools, source, source, trapAtOnce) != 1) return error.TrapNotAtOnce;

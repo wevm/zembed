@@ -1,0 +1,531 @@
+// The interpreter's side of the C API bridge (PY-001), from src/python/capi/capi.zig, the parts of
+// bridge.zig that read the machine, and `runCapi` of src/python/vm.zig at 540b43a6. This package
+// calls no C: `pyext` does, through what this file offers.
+//
+// A native cell whose index is `natives.COUNT` or more names a C function. Its call is a question,
+// as a host call is: the instruction fails with `NeedHost`, the program runs the C function with no
+// borrow of the machine, and the instruction runs again and takes the answer from its log. So C runs
+// once per instruction however often the instruction runs again (law X4). A collection that the run
+// loop needs is a question too, since C's cycle pass runs between its mark and its move.
+//
+// C names a guest value by a handle, which is an index into `Vm.extra_roots`, or by a temporary, which
+// is an index into `Ext.temps`. The collector marks and rewrites both (laws X1 and X2). Python that C
+// calls runs in `ext_run`, a nested run that never pauses (law X5) and returns `Asking` when its own
+// instruction asks.
+//
+// Fuel and heap growth are charged as Zig charges them, where C runs inside the instruction:
+//
+// - The question records the fuel at the call. C spends from there, and the answer holds what C left.
+// - An instruction pays for the bytes it writes to the heap, and a C call's bytes are among them until
+//   a collection moves the cells. The answer holds them, and the rerun counts them once
+//   (`Heap.reused`). What the interrupted attempt wrote counts nowhere.
+namespace python
+
+/// The first index that asks for an extension's init rather than a C function.
+pub const EXT_INIT: u32 = 0x4000_0000
+/// Asks for the collection that a refused allocation needs.
+pub const EXT_COLLECT: u32 = 0x5000_0000
+/// Asks for the full collection that the growth of the C heap needs.
+pub const EXT_PRESS: u32 = 0x5000_0001
+/// A question that C passes on, since only the program's host answers it.
+pub const EXT_HOST: u32 = 0x5000_0002
+
+/// The smallest C heap that holds a bridge.
+const MIN_C_HEAP: u64 = 65536
+
+/// The flag of a twin, the guest instance that stands for a C instance. The bit marks a returned
+/// frame under tracing, and no frame is a twin.
+pub const TWIN: u16 = TRACED_RET
+
+/// A C function that native cells name: its name, and the address of the type that defines it, or 0.
+pub struct Callable { name: Vec<u8>, ty: u64 }
+
+/// The guest class of a C type: the type's address and the handle that roots the class.
+@derive(Copy)
+pub struct OwnClass { ty: u64, handle: u32 }
+
+/// The arguments of a C call: temporaries from `base` on, in the order the receiver, the positional
+/// values, the names and the values of the keywords.
+@derive(Copy)
+@repr(C)
+pub struct ExtArgs { base: u32 = 0, count: u32 = 0, names: u32 = 0, pad: u32 = 0 }
+
+/// What a C call left: its value or its exception, or that the fuel ran out in it.
+@derive(Copy)
+pub struct ExtAnswer {
+    value: Value
+    raised: bool
+    limit: bool
+    /// The fuel that C left.
+    fuel: u64
+    /// The bytes C wrote to the heap, which count while `epoch` equals `move_epoch`.
+    growth: u64
+    epoch: u64
+}
+
+/// A question that C serves: what `Vm.fuel` and `Ext.temps` held, and where the heap stood.
+@derive(Copy)
+pub struct Serving { fuel: u64, base: u32, nest: u32, written: u64, wasted: u64, epoch: u64 }
+
+/// A nested run under way: the exchange of the instruction that called C, which the nested run must
+/// not answer from, that instruction's depth, and the answers it held.
+pub struct Nest { host: Exchange, depth: u32, answers: u64 }
+
+pub struct Ext {
+    /// The bytes of the C heap. A machine without one refuses extensions.
+    size: u64 = 0
+    /// The C heap, and the bridge that `pyext` makes in it for the first import. The bridge holds the
+    /// heap's address.
+    heap: Vec<u8> = []
+    bridge: u64 = 0
+    /// Law X6: an extension loaded, so the machine writes no image.
+    loaded: bool = false
+    /// A question of the C runtime rather than of an instruction, and its answer.
+    request: Option<Ask> = .None
+    reply: Reply = Reply {}
+    callables: Vec<Callable> = []
+    classes: Vec<OwnClass> = []
+    temps: Vec<Value> = []
+    /// The arguments and the fuel of the C call that the open question asks for.
+    args: ExtArgs = ExtArgs {}
+    at: u64 = 0
+    answers: Vec<ExtAnswer> = []
+    serving: Vec<Serving> = []
+    nests: Vec<Nest> = []
+    /// C holds a result whose conversion needs a collection, so the instruction asks again next.
+    awaits: bool = false
+    /// The innermost nested run's frame returned or raised.
+    stopping: bool = false
+    result: Value = NONE
+    /// The growth that answers added to `Heap.reused` in this attempt.
+    credited: u64 = 0
+    /// The bytes that attempts wrote before they asked C.
+    wasted: u64 = 0
+    /// A C call asked for a full collection before the next instruction.
+    press: bool = false
+    /// A collection that C drove for the run loop ended, and whether it made room.
+    collected: bool = false
+    room: bool = false
+    before: Collecting = Collecting {}
+    /// The marks of the collection that C drives, from its first pass to its last.
+    marker: Vec<python.gc.Marker> = []
+}
+
+/// How a nested run stopped, or an operation of C ended.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum ExtEnd {
+    /// `Ext.result` holds the value.
+    Returned
+    /// `Ext.result` holds the exception.
+    Raised
+    Fuel
+    Memory
+    /// The question is in `Vm.question`. `ext_run` goes on once it is answered.
+    Asking
+}
+
+/// Whether the native index `index` names a C function rather than an entry of the registry.
+@inline(always)
+pub fn is_c(index: u32) -> bool { EXTENSIONS && index >= python.natives.COUNT }
+
+/// Whether a C frame is on the run's stack, where a tool call refuses (law X5).
+@inline
+pub fn Vm.in_c(vm: Vm) -> bool { EXTENSIONS && !vm.ext[0].nests.is_empty() }
+
+/// Whether the open question asks for C.
+@inline
+pub fn Vm.asks_c(vm: Vm) -> bool {
+    match vm.host.ask {
+        .Some(q) => q.op == .Ext,
+        .None => false,
+    }
+}
+
+/// The last item of `xs`, which holds one.
+priv fn popped<T: std.Storable>(mut xs: Vec<T>) -> T {
+    match try xs.pop() {
+        .Ok(x) => x,
+        .Err(_) => unreachable(),
+    }
+}
+
+// Calls.
+
+/// Calls the C function at `index`, or an extension's init from `EXT_INIT` on (law X4).
+pub fn Vm.ext_call(mut vm: Vm, index: u32, a: python.call.Args) -> Value fails { Error } {
+    let at = vm.host.next
+    if at < vm.host.log.len() {
+        vm.host.next += 1
+        return vm.ext_commit(vm.ext[0].answers[vm.host.log[at].value.to_u64()])?
+    }
+    let base = vm.ext[0].temps.len().to_u32()
+    for i in 0..a.count() { vm.ext[0].temps.push(a.at(vm, i)) }
+    for i in 0..a.names.n { vm.ext[0].temps.push(vm.heap.at(a.names, i)) }
+    for i in 0..a.kw.n { vm.ext[0].temps.push(vm.heap.at(a.kw, i)) }
+    vm.ext[0].args = ExtArgs { base, count: a.count().to_u32(), names: a.names.n }
+    vm.ext[0].at = vm.fuel
+    vm.host.ask = .Some(Ask { op: .Ext, a: index.to_i64() })
+    fail .NeedHost
+}
+
+/// Takes the answer of a C call. A rerun refunded the fuel C spent, which belongs to the run.
+priv fn Vm.ext_commit(mut vm: Vm, answer: ExtAnswer) -> Value fails { Error } {
+    vm.fuel = std.num.min(vm.fuel, answer.fuel)
+    if answer.epoch == vm.move_epoch {
+        vm.heap.reused += answer.growth
+        vm.ext[0].credited += answer.growth
+    }
+    if answer.limit { fail .Limit }
+    if answer.raised { fail vm.throw(answer.value) }
+    answer.value
+}
+
+/// Imports the extension `name`, or returns nothing when the program links none of that name.
+pub fn Vm.ext_import(mut vm: Vm, name: [u8]) -> Option<Value> fails { Error } {
+    let .Some(i) = vm.find_extension(name) else { return .None }
+    if vm.ext[0].size < MIN_C_HEAP {
+        fail vm.raise_fmt(.ImportError, cat([b"the machine has no C heap for the extension ", name]))
+    }
+    vm.ext[0].loaded = true
+    let m = vm.ext_call(EXT_INIT + i, python.call.Args {})?
+    let modules = vm.roots.modules
+    let key = python.text.new_str(mut vm, name)?
+    python.coll.dict_set(mut vm, modules, key, m)?
+    .Some(m)
+}
+
+/// The index of the extension `name`, or none when the program links none of that name.
+pub fn Vm.find_extension(vm: Vm, name: [u8]) -> Option<u32> {
+    if !EXTENSIONS { return .None }
+    for i in 0..EXTENSION_NAMES.len() { if std.bytes.eq(std.bytes.of_str(EXTENSION_NAMES[i]), name) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Forgets the answers of the instruction that ended. An instruction that called C outside this nested
+/// run keeps its own.
+pub fn Vm.ext_forget(mut vm: Vm) {
+    let kept = if vm.ext[0].nests.is_empty() { 0 } else { vm.ext[0].nests[vm.ext[0].nests.len() - 1].answers }
+    vm.ext[0].answers.truncate(kept)
+    vm.ext_uncredit()
+}
+
+/// Takes back the growth that answers added, once the instruction paid for it or runs again.
+pub fn Vm.ext_uncredit(mut vm: Vm) {
+    vm.heap.reused -= vm.ext[0].credited
+    vm.ext[0].credited = 0
+}
+
+/// Notes what an attempt that asks C wrote since the heap's count was `written`.
+@cold
+pub fn Vm.ext_waste(mut vm: Vm, e: Error, written: u64) {
+    if !EXTENSIONS || e != .NeedHost || !vm.asks_c() { return }
+    vm.ext[0].wasted += vm.heap.written().saturating_sub(written).saturating_sub(vm.ext[0].credited)
+}
+
+// Questions that C serves.
+
+/// The index that the open question asks for, and its arguments. C spends from `Ext.at` until
+/// `ext_answer` or `ext_drop_ask` gives the machine its fuel back.
+pub fn Vm.ext_asked(mut vm: Vm) -> u32 {
+    let index = match vm.host.ask {
+        .Some(q) => if q.op == .Ext { q.a.to_u32() } else { EXT_HOST },
+        .None => unreachable(),
+    }
+    if index == EXT_HOST { return index }
+    vm.ext[0].awaits = false
+    if index >= EXT_COLLECT {
+        vm.ext[0].args = ExtArgs { base: vm.ext[0].temps.len().to_u32() }
+        vm.ext[0].at = vm.fuel
+    }
+    vm.ext[0].serving.push(Serving {
+        fuel: vm.fuel, base: vm.ext[0].args.base, nest: vm.ext[0].nests.len().to_u32(), written: vm.heap.written()
+        wasted: vm.ext[0].wasted, epoch: vm.move_epoch
+    })
+    index
+}
+
+priv fn Vm.ext_served(mut vm: Vm) -> Serving {
+    let s = popped(mut vm.ext[0].serving)
+    vm.fuel = s.fuel
+    vm.ext[0].temps.truncate(s.base.to_u64())
+    s
+}
+
+/// Answers the C call that `ext_asked` named. `fuel` is what C left of it.
+pub fn Vm.ext_answer(mut vm: Vm, value: Value, raised: bool, limit: bool, fuel: u64) {
+    let now = vm.heap.written()
+    let s = vm.ext_served()
+    let growth = if s.epoch == vm.move_epoch { now.saturating_sub(s.written).saturating_sub(vm.ext[0].wasted - s.wasted) } else { 0 }
+    vm.answer(Reply { value: vm.ext[0].answers.len().to_i64() })
+    vm.ext[0].answers.push(ExtAnswer { value, raised, limit, fuel, growth, epoch: vm.move_epoch })
+    // The answer outlives a collection, since C runs once.
+    vm.host.keep = true
+}
+
+/// Withdraws the question that `ext_asked` named, for a collection. `awaits` tells that C holds its
+/// result, so the instruction must ask again before anything else runs.
+pub fn Vm.ext_drop_ask(mut vm: Vm, awaits: bool) {
+    let _ = vm.ext_served()
+    vm.host.ask = .None
+    vm.ext[0].awaits = awaits
+}
+
+/// Counts the growth of the C call that C serves from here when its cells moved, as Zig counts it for
+/// the rerun that then commits the call.
+pub fn Vm.ext_ran(mut vm: Vm) {
+    let last = vm.ext[0].serving.len() - 1
+    if vm.ext[0].serving[last].epoch == vm.move_epoch { return }
+    vm.ext[0].serving[last].written = vm.heap.written()
+    vm.ext[0].serving[last].wasted = vm.ext[0].wasted
+    vm.ext[0].serving[last].epoch = vm.move_epoch
+}
+
+/// Whether the machine's last C call asks for a full collection between two instructions.
+@inline
+pub fn Vm.takes_press(mut vm: Vm) -> bool {
+    if !EXTENSIONS || !vm.ext[0].press { return false }
+    vm.ext[0].press = false
+    vm.host.ask = .Some(Ask { op: .Ext, a: EXT_PRESS.to_i64() })
+    true
+}
+
+/// Makes room after a refused allocation. With a bridge C drives the collection, so the result is true
+/// and the open question asks for it. `ext_after_collect` then ends the work.
+pub fn Vm.asks_collect(mut vm: Vm) -> bool {
+    if !EXTENSIONS || vm.ext[0].bridge == 0 { return false }
+    vm.ext_uncredit()
+    vm.host.ask = .Some(Ask { op: .Ext, a: EXT_COLLECT.to_i64() })
+    true
+}
+
+/// Whether the run goes on after the collection that `asks_collect` asked for, if one just ended. The
+/// MemoryError unwinds when it made no room.
+@inline
+pub fn Vm.ext_after_collect(mut vm: Vm) -> bool {
+    if !EXTENSIONS || !vm.ext[0].collected { return true }
+    vm.ext[0].collected = false
+    vm.ext[0].room || vm.no_room()
+}
+
+/// The question that C passes to the program's host, and whether the C runtime asks it itself.
+pub fn Vm.ext_request(mut vm: Vm) -> (Ask, bool) {
+    if std.mem.replace(mut vm.ext[0].request, .None) is .Some(q) { return (q, true) }
+    match vm.host.ask {
+        .Some(q) => (Ask { op: q.op, path: q.path.clone(), data: q.data.clone(), a: q.a, b: q.b }, false),
+        .None => unreachable(),
+    }
+}
+
+/// Takes the host's answer to the question of `ext_request`.
+pub fn Vm.ext_reply(mut vm: Vm, move reply: Reply, own: bool) {
+    if own { vm.ext[0].reply = reply } else { vm.answer(reply) }
+}
+
+// Python that C calls.
+
+/// Opens the exchange of a call that C makes, so no call answers from the instruction that called C.
+priv fn Vm.ext_open(mut vm: Vm) {
+    let host = std.mem.replace(mut vm.host, Exchange { serves: vm.host.serves })
+    vm.ext[0].nests.push(Nest { host, depth: vm.depth, answers: vm.ext[0].answers.len() })
+}
+
+/// Closes the innermost exchange, with the frames that its run left (`dropFramesTo` in Zig).
+priv fn Vm.ext_close(mut vm: Vm) {
+    let nest = popped(mut vm.ext[0].nests)
+    while vm.depth > nest.depth && vm.roots.frame != 0 { vm.ext_leave(vm.roots.frame) }
+    vm.ext[0].answers.truncate(nest.answers)
+    vm.ext_uncredit()
+    vm.ext[0].stopping = false
+    vm.host = nest.host
+}
+
+/// Ends the nested runs above the first `count`, which an abort of C left, and the questions they
+/// asked.
+pub fn Vm.ext_unnest(mut vm: Vm, count: u32) {
+    while vm.ext[0].serving.len() > 0 && vm.ext[0].serving[vm.ext[0].serving.len() - 1].nest > count {
+        let _ = try vm.ext[0].serving.pop()
+    }
+    while vm.ext[0].nests.len() > count.to_u64() {
+        vm.ext_close()
+        vm.unwinding = false
+        vm.roots.exc = NONE
+    }
+}
+
+/// Whether C may call `f` itself: its call prepares a plain frame or returns its value (`direct` in
+/// Zig).
+pub fn Vm.ext_is_direct(vm: Vm, f: Value) -> bool {
+    if python.object.is_kind(vm, f, .Function) || python.object.is_kind(vm, f, .Native) { return true }
+    if !python.object.is_kind(vm, f, .Method) { return false }
+    let inner = vm.heap.get(f.as_ref(), 0)
+    python.object.is_kind(vm, inner, .Function) || python.object.is_kind(vm, inner, .Native)
+}
+
+/// How `ext_prepare` ended: with an outcome, or an error. After `NeedHost` the call stays open, and
+/// `ext_prepare` runs again once the question is answered. `Collect` asks for a collection first,
+/// since the call holds answers that it must not ask for twice.
+pub enum Prepared { Done(Outcome), Failed(Error), Collect }
+
+/// Prepares a call that C makes. With `direct`, a frame that C may not enter fails with `TailCall`.
+/// `again` goes on with a call that stayed open.
+pub fn Vm.ext_prepare(mut vm: Vm, f: Value, args: Vals, kwargs: Value, direct: bool, again: bool) -> Prepared {
+    if !again { vm.ext_open() }
+    let before = vm.fuel
+    let written = vm.heap.written()
+    vm.host.next = 0
+    vm.begin()
+    let prepared = try python.call.prepare(mut vm, f, EMPTY, args, kwargs)
+    if prepared is .Err(e) {
+        if e == .NeedHost {
+            vm.ext_waste(e, written)
+            vm.ext_uncredit()
+            vm.withdraw()
+            vm.fuel = before
+            vm.tail_frame = 0
+            return .Failed(.NeedHost)
+        }
+        if e == .NeedGc && vm.host.log.len() != 0 {
+            vm.ext_uncredit()
+            vm.fuel = before
+            vm.tail_frame = 0
+            return .Collect
+        }
+    }
+    vm.ext_close()
+    match prepared {
+        .Ok(.Frame(frame)) if direct && vm.prepared_mode(frame) != .Call => .Failed(.TailCall),
+        .Ok(outcome) => .Done(outcome),
+        .Err(e) => .Failed(e),
+    }
+}
+
+/// Starts a nested run of the prepared `frame` (`runCapi` in Zig).
+pub fn Vm.ext_enter(mut vm: Vm, frame: u32) -> ExtEnd {
+    vm.ext_open()
+    vm.enter(frame, .Capi, 0)
+    vm.ext[0].stopping = false
+    vm.ext_run()
+}
+
+/// Runs the innermost nested run until its frame ends or asks a question.
+pub fn Vm.ext_run(mut vm: Vm) -> ExtEnd {
+    let end = vm.ext_loop()
+    if end != .Asking { vm.ext_close() }
+    end
+}
+
+/// The nested run loop. It never pauses, preempts, rings the alarm, runs finalizers or switches
+/// threads, so the C frame below it never waits.
+priv fn Vm.ext_loop(mut vm: Vm) -> ExtEnd {
+    loop {
+        if !vm.ext_after_collect() { return .Memory }
+        if vm.ext[0].stopping {
+            if vm.roots.exc == NONE { return .Returned }
+            vm.ext[0].result = vm.roots.exc
+            vm.roots.exc = NONE
+            return .Raised
+        }
+        if vm.done.is_some() || vm.fuel == 0 {
+            vm.unwinding = false
+            vm.roots.exc = NONE
+            return .Fuel
+        }
+        vm.begin()
+        let outcome = if vm.unwinding { vm.unwind1() } else if vm.tracing() { try vm.trace_step() } else { try vm.hot(0) }
+        let .Err(err) = outcome else {
+            if vm.host.log.len() != 0 { vm.end_exchange() }
+            continue
+        }
+        if err == .NeedHost {
+            vm.withdraw()
+            vm.tail_frame = 0
+            vm.repr_depth = 0
+            return .Asking
+        }
+        if err != .NeedGc && vm.host.log.len() != 0 { vm.end_exchange() }
+        match err {
+            .NeedGc => {
+                vm.retry_later()
+                if vm.asks_collect() { return .Asking }
+                if !vm.collect() && !vm.no_room() { return .Memory }
+            },
+            .Raise => vm.begin_unwind(),
+            .Entered => {},
+            .Limit => { vm.fuel = 0 },
+            _ => { unreachable<()>() },
+        }
+    }
+}
+
+/// Pops the nested run's innermost frame, whose caller is C.
+priv fn Vm.ext_leave(mut vm: Vm, frame: u32) {
+    let back = vm.heap.get(frame, F_BACK)
+    vm.heap.set(frame, F_BACK, NONE)
+    vm.roots.frame = if back == NONE { 0 } else { back.as_ref() }
+    vm.depth -= 1
+}
+
+/// Records the value that the nested run's frame returned (`deliverCapi` in Zig).
+@cold
+pub fn Vm.ext_deliver(mut vm: Vm, frame: u32, value: Value) {
+    vm.ext_leave(frame)
+    vm.reclaim(frame)
+    vm.ext[0].result = value
+    vm.ext[0].stopping = true
+    vm.retry_after_gc = false
+}
+
+/// Leaves the exception that the nested run's frame raised in `roots.exc` for C.
+@cold
+pub fn Vm.ext_unwind(mut vm: Vm, frame: u32) {
+    vm.ext_leave(frame)
+    vm.unwinding = false
+    vm.ext[0].stopping = true
+}
+
+// What a native function's attributes ask of a cell that names a C function.
+
+/// The name of the C function behind `index`.
+pub fn Vm.c_name(vm: Vm, index: u32) -> [u8] from { vm } { vm.ext[0].callables[index - python.natives.COUNT].name }
+
+/// The class of the C type that defines the function behind `index`, or none for a module function.
+pub fn Vm.c_owner(vm: Vm, index: u32) -> Option<Value> {
+    let ty = vm.ext[0].callables[index - python.natives.COUNT].ty
+    if ty == 0 { return .None }
+    for i in 0..vm.ext[0].classes.len() {
+        if vm.ext[0].classes[i].ty == ty { return .Some(vm.extra_roots[vm.ext[0].classes[i].handle]) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+pub enum Query { Owner, Repr, DescrRepr, Qualname, Objclass, Name }
+
+/// The answer to `q` for the native cell `f` when it names a C function (`native` in capi.zig).
+pub fn Vm.c_native(mut vm: Vm, f: Value, q: Query) -> Option<Value> fails { Error } {
+    if !EXTENSIONS { return .None }
+    let index = vm.heap.get(f.as_ref(), 0).as_small().to_u32()
+    if !is_c(index) { return .None }
+    let own = vm.c_owner(index)
+    let owner = own.unwrap_or(ref(vm.class(.Object)))
+    let bound = vm.heap.get(f.as_ref(), 1)
+    let module = python.object.is_kind(vm, bound, .Module)
+    let n = vm.c_name(index).to_vec()
+    let owner_name = vm.heap.view(python.object.class_name(vm, owner.as_ref())).to_vec()
+    let shown = match q {
+        .Name => return .Some(python.text.intern(mut vm, n)?),
+        .Objclass => return .Some(owner),
+        // A C module function belongs to the module it is bound to.
+        .Owner => return .Some(own.unwrap_or(if module { bound } else { NONE })),
+        .DescrRepr => cat([b"<method '", n, b"' of '", owner_name, b"' objects>"]),
+        .Qualname => cat([owner_name, b".", n]),
+        .Repr => if bound == EMPTY || bound == NONE || module || python.object.is_class(vm, bound) {
+            cat([b"<built-in function ", n, b">"])
+        } else {
+            let id: u64 = if bound.is_ref() { vm.heap.identity(bound.as_ref()).to_u64() * 16 } else { 0 }
+            cat([b"<built-in method ", n, b" of ", vm.type_name(bound), b" object at 0x7f", digits(id, 16, 10), b">"])
+        },
+    }
+    .Some(python.text.new_str(mut vm, shown)?)
+}

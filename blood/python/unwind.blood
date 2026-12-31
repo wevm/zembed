@@ -112,6 +112,10 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
         return vm.finish(hooks, status)
     }
     if mode == .First || mode == .Hash { return vm.deliver_protocol(frame, mode, value)? }
+    if EXTENSIONS && mode == .Capi {
+        vm.ext_deliver(frame, value)
+        fail .Entered
+    }
     let extra = vm.heap.get(frame, F_EXTRA)
     let arg = vm.frame_int(frame, F_ARG)
     vm.heap.set(frame, F_BACK, NONE)
@@ -172,7 +176,7 @@ priv fn Vm.deliver_protocol(mut vm: Vm, frame: u32, mode: Mode, value: Value) fa
 
 /// Return a popped frame's cell to the heap when it is the newest cell and nothing refers
 /// to it, so a call that allocates nothing else leaves no garbage.
-priv fn Vm.reclaim(mut vm: Vm, frame: u32) {
+pub fn Vm.reclaim(mut vm: Vm, frame: u32) {
     if vm.tail_frame != 0 { return }
     if vm.heap.flags(frame) & ESCAPED != 0 || vm.heap.id(frame) != 0 { return }
     if vm.heap.get(frame, F_GEN) != NONE { return }
@@ -238,6 +242,8 @@ priv fn Vm.unwind_frame(mut vm: Vm, frame: u32) fails { Error } {
     if vm.heap.get(frame, F_GEN) != NONE { python.call.generator_raised(mut vm, frame)? }
     let e = vm.roots.exc
     if mode == .Top { return vm.uncaught(e)? }
+    // The exception stays in `roots.exc` for C, which receives it as its error.
+    if EXTENSIONS && mode == .Capi { return vm.ext_unwind(frame) }
     if mode == .Report {
         // The reporter itself failed. End the run without another report.
         vm.roots.frame = 0

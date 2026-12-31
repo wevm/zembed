@@ -1,0 +1,121 @@
+// A machine and its bridge: when it is made, what it refuses, and what ends a run inside C.
+namespace pyext
+
+const VERSION: str = "import _capi_test as t\nprint(t.version(), t.CAPSULE is t.CAPSULE)\n"
+
+test "each machine of a process gets its own bridge and types" {
+    for _ in 0..2 { assert provide { Bridge } { printed(VERSION) } == (b"capi-test 1 True\n".to_vec(), 0) }
+}
+
+test "two machines that take turns keep their C objects apart" {
+    provide { Bridge } {
+        let (a, b) = (roomy(), roomy())
+        let source = "import _capi_test as t\nt.hold(WHAT)\nfor i in range(50): t.tick()\nprint(t.held(), t.tick())\n"
+        assert a.start(std.bytes.of_str(source.replace("WHAT", "['a'] * 3")), b"main.py")
+        assert b.start(std.bytes.of_str(source.replace("WHAT", "(1, 2)")), b"main.py")
+        while a.vm.done.is_none() || b.vm.done.is_none() {
+            if a.vm.done.is_none() { turn(mut a) }
+            if b.vm.done.is_none() { turn(mut b) }
+        }
+        assert a.vm.stdout == b"['a', 'a', 'a'] 51\n"
+        assert b.vm.stdout == b"(1, 2) 51\n"
+    }
+}
+
+/// Runs one short slice, or C for its question.
+priv fn turn(mut m: python.Machine) needs { Bridge } { if m.run(40) is .Asking { serve(mut m, { _ => python.unreachable() }) } }
+
+test "a machine without a C heap refuses the import with its reason" {
+    provide { Bridge } {
+        let m = machine(python.Options { fuel: 100_000_000 })
+        let ran = finish(mut m, "try:\n    import _capi_test\nexcept ImportError as e:\n    print(e)\n", 1_000_000, { _ => python.unreachable() })
+        assert ran.stdout == b"the machine has no C heap for the extension _capi_test\n"
+    }
+}
+
+test "a machine that never imports an extension makes no bridge and writes its image" {
+    provide { Bridge } {
+        let m = roomy()
+        let ran = finish(mut m, "print(1)\n", 1_000_000, { _ => python.unreachable() })
+        assert ran.stdout == b"1\n"
+        assert m.vm.ext[0].bridge == 0
+        assert verify(mut m) == 0
+        assert object_count(m) == (0, 0)
+        assert m.write_image().is_some()
+    }
+}
+
+test "a machine that loaded an extension writes no image" {
+    provide { Bridge } {
+        let m = roomy()
+        assert finish(mut m, VERSION, 1_000_000, { _ => python.unreachable() }).result.status == 0
+        assert m.write_image().is_none()
+    }
+}
+
+test "the fuel ends a run inside Python that C calls, past any except" {
+    provide { Bridge } {
+        let m = machine(python.Options { fuel: 300_000, c_heap: 4_194_304 })
+        let source = "import _capi_test as t\ndef spin(x):\n    while True: pass\ntry:\n    t.call_with(spin, 1)\nexcept BaseException:\n    print('caught')\n"
+        let ran = finish(mut m, source, 1_000, { _ => python.unreachable() })
+        assert ran.stdout.is_empty()
+        assert ran.result.limited is .Some(.Fuel)
+        assert m.vm.fuel == 0
+        assert verify(mut m) == 0
+    }
+}
+
+// The import fails for the first three. For the others the extension forgets to set an exception.
+test "a refused C allocation raises in Python and leaves the bridge whole" {
+    provide { Bridge } {
+        let source = "import _capi_test as t\nt.make_containers()\nfor i in range(400): t.map_calls(lambda x: [x] * 9, 5)\n"
+        for n in [1u64, 40, 300, 420, 600, 900] {
+            let m = roomy()
+            attach(mut m)
+            fail_after(m, n)
+            let ran = finish(mut m, source, 10_000, { _ => python.unreachable() })
+            assert ran.result.status == 1
+            assert std.bytes.starts_with(ran.stderr, b"Traceback (most recent call last):\n  File \"main.py\"")
+            assert verify(mut m) == 0
+        }
+    }
+}
+
+// C holds the instance alone once the first collection forgets the result of the call that made it.
+test "a collection that C does not drive keeps the guest object of an instance that C holds" {
+    provide { Bridge } {
+        let m = roomy()
+        let source = "import _capi_test as t, gc\nclass Named(t.Node): pass\nn = Named()\nn.tag = ['kept']\nt.hold(n)\nat = id(n)\ndel n\ngc.collect()\nfor i in range(20): pass\nprint(t.held().tag, id(t.held()) == at)\n"
+        assert m.start(std.bytes.of_str(source), b"main.py")
+        while m.vm.done.is_none() {
+            match m.run(if m.vm.ext[0].loaded { 40 } else { 100_000 }) {
+                .Asking => serve(mut m, { _ => python.unreachable() }),
+                _ => if m.vm.ext[0].loaded {
+                    m.collect()
+                    assert verify(mut m) == 0
+                },
+            }
+        }
+        assert m.vm.stdout == b"['kept'] True\n"
+    }
+}
+
+// Little but the results fills the heap, so most collections interrupt the copy of one. A second read
+// would lose 128 bytes of the input. The 125,000 calls are more than the boxes that a process may hold.
+test "C runs once when its result needs a collection" {
+    provide { Bridge } {
+        let m = machine(python.Options { memory: 6_291_456, fuel: 1_000_000_000, c_heap: 4_194_304, stdin: Vec.filled(16_000_000, 97) })
+        let source = "import _capi_test as t\nn = 0\nwhile got := t.c_read_stdin(128): n += len(got)\nprint(n)\n"
+        assert finish(mut m, source, 100_000, { _ => python.unreachable() }).stdout == b"16000000\n"
+        assert m.vm.collections > 4
+    }
+}
+
+// The last item of each call asks for a thread switch inside C, which waits until the call commits.
+test "C runs once when a thread switch is due inside it" {
+    provide { Bridge } {
+        let m = roomy()
+        let source = "import _capi_test as t, _thread, threading\nstop = []\ndef spin():\n    while not stop: pass\nw = threading.Thread(target=spin)\nw.start()\ndef item(i):\n    if i == 4: _thread._yield()\n    return t.tick()\nfor _ in range(100): t.map_calls(item, 5)\nstop.append(1)\nw.join()\nprint(t.tick())\n"
+        assert finish(mut m, source, 5_000, { _ => python.unreachable() }).stdout == b"501\n"
+    }
+}
