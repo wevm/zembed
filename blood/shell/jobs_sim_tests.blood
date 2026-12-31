@@ -364,8 +364,8 @@ priv fn bounded(seed: u64, g: Scene) -> bool {
     false
 }
 
-/// Checks one seed. Returns how many faults changed the outcome, and whether the small run met its bound.
-priv fn check_seed(seed: u64) -> (u64, bool) {
+/// Checks one seed under other schedules and with faults. Returns how many faults changed the outcome.
+priv fn check_seed(seed: u64) -> u64 {
     let g = drawn_scene(seed)
     let plain = run_sim(g.script, SIM_MEMORY, .None, Fault {})
     assert plain.stdout == std.text.from_utf8_lossy(g.expected)
@@ -386,21 +386,21 @@ priv fn check_seed(seed: u64) -> (u64, bool) {
         visible += 1
         assert run.stderr.contains(if error is .Storage { "Input/output error" } else { "Permission denied" })
     }
-    (visible, bounded(seed, g))
+    visible
 }
 
-/// Checks `count` seeds from `first`.
-priv fn check_seeds(first: u64, count: u64) {
-    let visible: u64 = 0
-    let limited: u64 = 0
-    for seed in first..first + count {
-        let (changed, bound) = check_seed(seed)
-        visible += changed
-        if bound { limited += 1 }
-    }
-    // The seeds reach what the checks are about.
-    assert visible > count / 2
-    assert limited > 0
+/// Checks 10 seeds from `first`, of which `visible` faults change the outcome.
+priv fn check_seeds(first: u64, visible: u64) {
+    let seen: u64 = 0
+    for seed in first..first + 10 { seen += check_seed(seed) }
+    assert seen == visible
+}
+
+/// Checks the pipelines of 10 seeds from `first`, of which `limited` end at their memory.
+priv fn check_bounds(first: u64, limited: u64) {
+    let seen: u64 = 0
+    for seed in first..first + 10 { if bounded(seed, drawn_scene(seed)) { seen += 1 } }
+    assert seen == limited
 }
 
 test "the simulation of processes draws the scripts that it draws in Zig" {
@@ -413,11 +413,46 @@ test "the simulation of processes draws the scripts that it draws in Zig" {
     assert std.enc.hex_str(files.digest(all)) == "e4f399368ae92ce9cf40a64e02756bdcf1e4efc3dec3a5e0d7cce8a1935bc91b"
 }
 
-test "scripts print the same under any schedule, and report faults and bounds: seeds 0 to 24" { check_seeds(0, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 25 to 49" { check_seeds(25, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 50 to 74" { check_seeds(50, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 75 to 99" { check_seeds(75, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 100 to 124" { check_seeds(100, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 125 to 149" { check_seeds(125, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 150 to 174" { check_seeds(150, 25) }
-test "scripts print the same under any schedule, and report faults and bounds: seeds 175 to 199" { check_seeds(175, 25) }
+// Over 200 seeds 425 faults show, as in Zig. 34 pipelines end at their memory, and 47 in Zig, whose
+// buffers take more (shell.blood, Memory). Some seeds read up to 500,000 lines in a loop, so with
+// `--guard` the pipelines need `--timeout 600`.
+test "scripts print the same under any schedule, and report faults: seeds 0 to 9" { check_seeds(0, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 10 to 19" { check_seeds(10, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 20 to 29" { check_seeds(20, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 30 to 39" { check_seeds(30, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 40 to 49" { check_seeds(40, 24) }
+test "scripts print the same under any schedule, and report faults: seeds 50 to 59" { check_seeds(50, 23) }
+test "scripts print the same under any schedule, and report faults: seeds 60 to 69" { check_seeds(60, 24) }
+test "scripts print the same under any schedule, and report faults: seeds 70 to 79" { check_seeds(70, 23) }
+test "scripts print the same under any schedule, and report faults: seeds 80 to 89" { check_seeds(80, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 90 to 99" { check_seeds(90, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 100 to 109" { check_seeds(100, 18) }
+test "scripts print the same under any schedule, and report faults: seeds 110 to 119" { check_seeds(110, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 120 to 129" { check_seeds(120, 27) }
+test "scripts print the same under any schedule, and report faults: seeds 130 to 139" { check_seeds(130, 27) }
+test "scripts print the same under any schedule, and report faults: seeds 140 to 149" { check_seeds(140, 19) }
+test "scripts print the same under any schedule, and report faults: seeds 150 to 159" { check_seeds(150, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 160 to 169" { check_seeds(160, 21) }
+test "scripts print the same under any schedule, and report faults: seeds 170 to 179" { check_seeds(170, 22) }
+test "scripts print the same under any schedule, and report faults: seeds 180 to 189" { check_seeds(180, 17) }
+test "scripts print the same under any schedule, and report faults: seeds 190 to 199" { check_seeds(190, 23) }
+test "pipelines keep all they carry, or end at their memory: seeds 0 to 9" { check_bounds(0, 0) }
+test "pipelines keep all they carry, or end at their memory: seeds 10 to 19" { check_bounds(10, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 20 to 29" { check_bounds(20, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 30 to 39" { check_bounds(30, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 40 to 49" { check_bounds(40, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 50 to 59" { check_bounds(50, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 60 to 69" { check_bounds(60, 0) }
+test "pipelines keep all they carry, or end at their memory: seeds 70 to 79" { check_bounds(70, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 80 to 89" { check_bounds(80, 3) }
+test "pipelines keep all they carry, or end at their memory: seeds 90 to 99" { check_bounds(90, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 100 to 109" { check_bounds(100, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 110 to 119" { check_bounds(110, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 120 to 129" { check_bounds(120, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 130 to 139" { check_bounds(130, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 140 to 149" { check_bounds(140, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 150 to 159" { check_bounds(150, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 160 to 169" { check_bounds(160, 2) }
+test "pipelines keep all they carry, or end at their memory: seeds 170 to 179" { check_bounds(170, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 180 to 189" { check_bounds(180, 1) }
+test "pipelines keep all they carry, or end at their memory: seeds 190 to 199" { check_bounds(190, 3) }
