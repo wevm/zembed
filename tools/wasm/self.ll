@@ -113,6 +113,10 @@ define ptr @realloc(ptr %0, i32 %1) #1 {
   ret ptr null
 }
 
+define ptr @calloc(i32 %0, i32 %1) #1 {
+  ret ptr null
+}
+
 @heap_sum = internal global i32 0
 
 define hidden ptr @zembed_heap_alloc(i32 %size, i32 %align) #1 {
@@ -132,13 +136,22 @@ define hidden ptr @zembed_heap_realloc(ptr %at, i32 %size) #1 {
   ret ptr %moved
 }
 
-; Allocates, grows and frees a block, and returns the address it freed.
+define hidden ptr @zembed_heap_zeroed(i32 %count, i32 %size) #1 {
+  %len = mul i32 %count, %size
+  %at = inttoptr i32 %len to ptr
+  ret ptr %at
+}
+
+; Allocates, grows and frees a block, and returns the address it freed. It adds that of a zeroed one.
 define i32 @hosted(i32 %size) {
   %at = call ptr @__blood_wasm_alloc(i32 %size, i32 16)
   %grown = call ptr @realloc(ptr %at, i32 5)
   call void @__blood_wasm_free(ptr %grown)
   %sum = load i32, ptr @heap_sum
-  ret i32 %sum
+  %zeroed = call ptr @calloc(i32 7, i32 2)
+  %place = ptrtoint ptr %zeroed to i32
+  %both = add i32 %sum, %place
+  ret i32 %both
 }
 
 attributes #1 = { noinline nounwind }

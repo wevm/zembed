@@ -385,6 +385,12 @@ const hosted = [_]struct { name: []const u8, parameters: []const u8, body: []con
         .parameters = "ptr %at",
         .body = "  tail call void @zembed_heap_free(ptr %at)\n  ret void\n",
     },
+    // Blood's own trusts that memory past the highest block it gave out is still zero.
+    .{
+        .name = "@calloc(",
+        .parameters = "i32 %count, i32 %size",
+        .body = "  %at = tail call ptr @zembed_heap_zeroed(i32 %count, i32 %size)\n  ret ptr %at\n",
+    },
     .{
         .name = "@realloc(",
         .parameters = "ptr %at, i32 %size",
@@ -793,7 +799,7 @@ const check =
     \\equal(e.told(0n, 0n), 0n);
     \\equal(e.told(0n, 9n), 1n);
     \\equal(e.checked(9), 0);
-    \\equal(e.hosted(3), 53);
+    \\equal(e.hosted(3), 67);
     \\let trapped = false;
     \\try { e.checked(10); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
     \\equal(trapped, true);

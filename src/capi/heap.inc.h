@@ -27,6 +27,15 @@ void *zembed_heap_alloc(size_t size, size_t align) {
   return (void *)at;
 }
 
+// The host's block may hold a freed block's bytes, so this zeroes all of it.
+void *zembed_heap_zeroed(size_t count, size_t size) {
+  size_t len;
+  if (__builtin_mul_overflow(count, size, &len)) return NULL;
+  void *at = zembed_heap_alloc(len, 16);
+  if (at != NULL) __builtin_memset(at, 0, len);
+  return at;
+}
+
 void zembed_heap_free(void *ptr) {
   if (ptr == NULL) return;
   struct heap_block *head = (struct heap_block *)ptr - 1;
