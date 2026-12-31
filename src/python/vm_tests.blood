@@ -144,6 +144,12 @@ test "a set keeps its members past a full run of slots" {
     assert printed(b"s = {n << 20 for n in range(24)}\nprint(len(s), all(n << 20 in s for n in range(24)))") == b"24 True\n"
 }
 
+test "small ints sort as they do beside a float" {
+    // A float among the numbers takes another path, which orders by the values as floats.
+    assert printed(b"a = [(i * 2654435761) % 4001 - 2000 for i in range(600)] + [2**43 - 1, -2**43, 0, -1]\nfor r in (False, True):\n  b = sorted(a, reverse=r)\n  c = sorted(a + [0.5], reverse=r)\n  c.remove(0.5)\n  print(b == c, b[0], b[-1], {type(x) for x in b})")
+        == b"True -8796093022208 8796093022207 {<class 'int'>}\nTrue 8796093022207 -8796093022208 {<class 'int'>}\n"
+}
+
 test "a guest never imports the library's natives" {
     assert printed(b"try: import _native\nexcept ImportError as e: print(e)") == b"No module named '_native'\n"
     assert printed(b"import gc\nn = gc._native\ntry: n.class_layout(1)\nexcept TypeError as e: print(e)")
