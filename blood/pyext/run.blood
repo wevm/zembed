@@ -29,13 +29,16 @@ pub fn attach(mut m: python.Machine) needs { Bridge } {
 
 /// Serves the question for C that `m` waits on (`Vm.asks_c`). `host` answers what C, and the Python that
 /// it calls, ask the program's host for.
-pub fn serve(mut m: python.Machine, host: (python.Ask) -> python.Reply) needs { Bridge } {
+pub fn serve(mut m: python.Machine, host: (python.Ask) -> python.Reply) needs { Bridge } { serve_box(mut m, { _, q => host(q) }) }
+
+/// `serve` for a host that also reads the machine, by the box that holds it while C runs.
+priv fn serve_box(mut m: python.Machine, host: (u64, python.Ask) -> python.Reply) needs { Bridge } {
     if m.vm.ext[0].bridge == 0 { attach(mut m) }
     let bridge = m.vm.ext[0].bridge
     let raw = boxed(move m)
     Bridge.serve(bridge, raw) {
         let (request, own) = opened(raw) { mut m => m.ext_request() }
-        let reply = host(request)
+        let reply = host(raw, request)
         opened<()>(raw) { mut m => m.ext_reply(std.mem.replace(mut reply, python.Reply {}), own) }
     }
     m = unboxed(raw)

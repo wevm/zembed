@@ -31,6 +31,7 @@ pub extern service Bridge {
     fn fail_after(bridge: u64, n: u64) = "zembed_fail_after"
     fn verify(bridge: u64, vm: u64) -> u32 = "zembed_verify"
     fn object_count(bridge: u64, mut allocations: u64) -> u32 = "zembed_object_count"
+    fn mirror(bridge: u64, vm: u64, id: u32, mut out: [u32]) -> u32 = "zembed_mirror"
 }
 
 /// What C and the machine share while C runs (`Cx` in `c/bridge.h`).

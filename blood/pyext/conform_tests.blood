@@ -1,0 +1,398 @@
+// The model of calls_model_tests.blood against the machine and its bridge: each edge that the model has is
+// replayed by a script that takes the same steps through the extension in `model`, and what the bridge and
+// the guest heap hold after each step is compared with the model's state.
+//
+// The script asks its host for each step (`clock_ns`), so the test reads the machine between two steps, inside
+// a C call too. The model's objects are two guest dicts:
+//
+// Cross(o)     C takes `o` from the guest, or copies the reference that a mirror holds
+// Release(o)   C drops a reference
+// Drop(o)      the guest forgets its name for `o`
+// Link(o, p)   the mirror of `o` lends C the mirror of `p`, which it keeps, and the guest's dict drops `p`
+// Call         one instruction calls C, which calls Python, and the next steps run there
+// Commit       C returns, and after a collection the instruction runs again on C's result
+// Switch       the guest yields to its other thread
+//
+// Of a state, `phase`, `pending`, `swept`, `collections` and `rooted` say what the script did, so the test keeps
+// them. The rest is read: whether the cell lives, the mirror, its count, handle and held mirrors, the calls that
+// C counted, the pause, and whether an extension loaded or an image was written. The model counts a cell's moves,
+// where the test reads that the handle names the object of the same identity.
+//
+// Three differences. In the model, `Call` after a collection inside C is the instruction's second run, and steps may
+// follow it before `Commit`. The machine reruns and commits in one step, so that `Call` does nothing here and
+// `Commit` finds a second call. And a machine loads an extension once, by an import, so one scope starts
+// loaded and the other never crosses. It writes an image before its first source alone, so a pause asks for one
+// after an extension loaded, which the machine refuses, and `Snapshot` does nothing in the other scope.
+namespace pyext
+
+const SCRIPT: str = """
+import _thread, gc
+ask = gc._native.clock_ns
+class D(dict): pass
+g = [None, None]
+m = None
+n = 0
+def other():
+    while True: _thread._yield()
+_thread.start_new_thread(other, ())
+def step(op):
+    if op == 1 or op == 2:
+        if g[op - 1] is None: m.copy(op - 1)
+        else: m.take(op - 1, g[op - 1])
+    elif op == 3 or op == 4: m.drop(op - 3)
+    elif op == 5 or op == 6: g[op - 5] = None
+    elif 7 <= op <= 10: m.link(*divmod(op - 7, 2))
+    elif op == 11: gc.collect()
+    elif op == 14: _thread._yield()
+def body():
+    print(m.count())
+    while True:
+        op = ask(2)
+        if op == 13: return 7
+        step(op)
+def say(): print(n, id(g[0]) // 16 & 0xffffffff, id(g[1]) // 16 & 0xffffffff)
+while True:
+    op = ask(2)
+    if op == 12:
+        assert m.call(body) == 7
+        n = m.count()
+        print(n)
+    elif op == 18:
+        import _capi_model as m
+    elif op == 19:
+        if m: m.reset()
+        g[:] = D(), D()
+        say()
+    else: step(op)
+"""
+
+/// The steps that only the script knows: none, the import, and the start of a path, which forgets the last.
+const NOTHING: i64 = 0
+const LOAD: i64 = 18
+const START: i64 = 19
+/// The clock of a question for a step. The guest's threads read another one.
+const STEP: i64 = 2
+/// The place of `Commit` in `MOVES`, one more than which the script takes as its number.
+const COMMIT: i64 = 13
+/// The place of `Collect` in the same way, and how many paths leave their objects to one collection between paths.
+const COLLECT: i64 = 11
+const KEPT: u64 = 32
+
+/// What the test reads of the machine between two steps.
+priv struct Looks {
+    /// Where each object's cell lies in the guest heap, and 0 when it is gone.
+    cells: [u32; 2] = [0, 0]
+    /// What `zembed_mirror` returned for each object, the references to its mirror, and the mirrors it holds.
+    status: [u32; 2] = [0, 0]
+    counts: [u32; 2] = [0, 0]
+    holds: [u8; 2] = [0, 0]
+    loaded: bool = false
+    /// What the script printed since the last look.
+    said: Vec<u8> = []
+}
+
+/// Reads the machine in the box `raw`. `ids` are the identities of the two dicts, and `cells` say where their
+/// cells lay at the last look when no collection ran since.
+priv fn look(raw: u64, ids: [u32; 2], cells: Option<[u32; 2]>) -> Looks needs { Bridge } {
+    let out = Looks {}
+    let (found, loaded, bridge, said) = opened(raw) { mut m =>
+        (cells ?? cells_of(m.heap, ids), m.ext[0].loaded, m.ext[0].bridge, std.mem.replace(mut m.stdout, []))
+    }
+    out.cells = found
+    out.loaded = loaded
+    out.said = said
+    if bridge == 0 { return out }
+    for o in 0..2u64 {
+        let refs: [u32; 6] = [0, 0, 0, 0, 0, 0]
+        out.status[o] = Bridge.mirror(bridge, raw, ids[o], mut refs)
+        out.counts[o] = refs[0]
+        for i in 0..refs[1] { for p in 0..2u8 { if refs[i + 2] == ids[p] { out.holds[o] |= bit_of(p) } } }
+    }
+    out
+}
+
+/// Where the cells of the identities `ids` lie in `h`, and 0 for one that is gone.
+priv fn cells_of(h: python.Heap, ids: [u32; 2]) -> [u32; 2] {
+    let out: [u32; 2] = [0, 0]
+    let at = python.HEAP_FIRST
+    while at < h.top {
+        for o in 0..2u64 { if h.id(at) == ids[o] { out[o] = at } }
+        at += h.size(at)
+    }
+    out
+}
+
+/// The numbers that the script printed.
+priv fn numbers(said: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for word in std.text.from_utf8_lossy(said).replace("\n", " ").split(" ") {
+        let n: Option<u64> = try std.text.parse_u64(word)
+        if n is .Some(n) { out.push(n) }
+    }
+    out
+}
+
+/// A machine that follows the paths of the model, except that it leaves out each step `skips`.
+priv struct Follower {
+    scope: Scope
+    skips: Option<Move> = Option.None
+    /// The machine, which waits for its host's clock between two paths.
+    machine: Vec<python.Machine> = []
+    ids: [u32; 2] = [0, 0]
+    cells: Option<[u32; 2]> = Option.None
+    /// The paths since the last collection between two paths.
+    kept: u64 = 0
+    /// The calls that C counted, those of finished instructions, and those before this path.
+    counted: u64 = 0
+    /// The path, how many of its steps ran, and the state after them.
+    path: Vec<Move> = []
+    ran: u64 = 0
+    now: Crossing
+    /// The state after each path that ran.
+    seen: Map<Vec<Move>, Crossing> = Map.new()
+    /// Whether a path ended in another state than the model's.
+    departed: bool = false
+}
+
+priv fn follower(scope: Scope, skips: Option<Move> = Option.None) -> Follower { Follower { scope, skips, now: beginning(scope) } }
+
+priv fn beginning(scope: Scope) -> Crossing {
+    let states: Vec<Crossing> = []
+    verify.Model.init(Bridged { scope }, mut states)
+    states[0]
+}
+
+/// Looks at the machine in the box `raw` after a step, and notes that it ran.
+priv fn Follower.looked(mut f: Follower, raw: u64) needs { Bridge } {
+    let l = look(raw, f.ids, if f.path[f.ran] is .Collect { Option.None } else { f.cells })
+    f.cells = .Some(l.cells)
+    f.settle(l)
+}
+
+/// Notes that the step after the last one ran, from what the script did and what the machine holds.
+priv fn Follower.settle(mut f: Follower, l: Looks) {
+    let s = f.now
+    let a = f.path[f.ran]
+    match a {
+        .Drop(o) => {
+            s.objects[o].rooted = false
+            s.swept = false
+        },
+        .Release(_) => { s.swept = false },
+        .Collect => {
+            s.collections += 1
+            s.swept = true
+            if s.phase == .Called { s.phase = .Rerun }
+        },
+        .Call => {
+            s.phase = .Called
+            s.pending = true
+        },
+        .Commit => {
+            s.phase = .Idle
+            s.pending = false
+            // This instruction's one call.
+            f.counted += 1
+        },
+        .Pause => { s.paused = true },
+        .Resume => { s.paused = false },
+        _ => {},
+    }
+    let said = numbers(l.said)
+    if !said.is_empty() { s.calls = (said[said.len() - 1] - f.counted).to_u8() }
+    s.loaded = l.loaded
+    s.cbytes = 0
+    for o in 0..OBJECTS {
+        let x = s.objects[o]
+        x.cell = if l.cells[o] != 0 { 1 + o + OBJECTS * s.collections } else { 0 }
+        x.mirrored = l.status[o] != 0
+        x.holds = l.holds[o]
+        x.handle = if l.status[o] == 1 { x.cell } else if x.mirrored { 255 } else { 0 }
+        let inner: u32 = 0
+        for p in 0..OBJECTS { if l.holds[p] & bit_of(o) != 0 { inner += 1 } }
+        x.rc = (l.counts[o] - inner).to_u8()
+        if x.mirrored { s.cbytes += 1 }
+        s.objects[o] = x
+    }
+    f.now = s
+    f.ran += 1
+    f.seen.insert(f.path.slice(0, f.ran), s)
+}
+
+/// The number of the next step for the script. A path that ends inside C returns from it.
+priv fn Follower.next(f: Follower) -> i64 {
+    if f.ran == f.path.len() { return COMMIT }
+    let a = f.path[f.ran]
+    // The second run of an instruction is not the script's.
+    if a is .Call && f.now.phase == .Rerun || f.skips == .Some(a) { return NOTHING }
+    let at: u64 = 0
+    while MOVES[at] != a { at += 1 }
+    at.to_i64() + 1
+}
+
+/// Gives the script `number` and runs it to its next question, inside C or not. A step of the path that ran by
+/// then settles. Returns false when the script ended.
+priv fn Follower.give(mut f: Follower, number: i64, settles: bool) -> bool needs { Bridge } {
+    let m = python.must(f.machine.try_pop())
+    m.vm.answer(python.Reply { value: number })
+    let open = settles
+    let asked = f.advance(mut m, mut open)
+    if asked && open { f.look_over(mut m) }
+    f.machine.push(m)
+    asked
+}
+
+/// Settles the step that ran, with the machine outside C.
+priv fn Follower.look_over(mut f: Follower, mut m: python.Machine) needs { Bridge } {
+    let raw = boxed(move m)
+    f.looked(raw)
+    m = unboxed(raw)
+}
+
+/// Runs `m` until the script asks for a step outside C, and answers what it asks inside C. `open` says that a step
+/// waits to settle. Returns false when the script ended.
+priv fn Follower.advance(mut f: Follower, mut m: python.Machine, mut open: bool) -> bool needs { Bridge } {
+    loop {
+        match m.run(1_000_000) {
+            .Done(_) => return false,
+            .Paused => {},
+            .Asking => {
+                if !m.vm.asks_c() {
+                    let (q, _) = m.vm.ext_request()
+                    if q.a == STEP { return true }
+                    m.vm.answer(python.Reply {})
+                    continue
+                }
+                serve_box(mut m) { raw, q =>
+                    if q.a != STEP { return python.Reply {} }
+                    if open { f.looked(raw) }
+                    open = f.ran < f.path.len()
+                    python.Reply { value: f.next() }
+                }
+            },
+        }
+    }
+}
+
+/// Pauses the machine, and takes the steps of the path up to the one that resumes it.
+priv fn Follower.pause(mut f: Follower) -> bool needs { Bridge } {
+    let m = python.must(f.machine.try_pop())
+    m.vm.answer(python.Reply { value: NOTHING })
+    // The slice of the run that asked would go on.
+    m.vm.host.floor = .None
+    if !(m.run(1) is .Paused) { return false }
+    loop {
+        if m.vm.ext[0].loaded && m.write_image() is .Some(_) { f.now.snapped = true }
+        f.look_over(mut m)
+        if f.ran == f.path.len() || !f.now.paused { break }
+    }
+    let open = false
+    let asked = f.advance(mut m, mut open)
+    f.machine.push(m)
+    asked
+}
+
+/// Runs the whole path. Returns false when the script ended before it.
+priv fn Follower.follow(mut f: Follower) -> bool needs { Bridge } {
+    f.now = beginning(f.scope)
+    f.ran = 0
+    let fresh = f.machine.is_empty() || f.scope == .Guest
+    if fresh {
+        let serves = python.Serves { clock: true }
+        let m = machine(python.Options { fuel: 1 << 60, memory: 33_554_432, c_heap: 4_194_304, serves })
+        assert m.start(std.bytes.of_str(SCRIPT), b"model")
+        let open = false
+        assert f.advance(mut m, mut open)
+        f.machine = [m]
+        f.kept = 0
+        if f.scope == .Loaded && !f.give(LOAD, false) { return false }
+    }
+    f.kept += 1
+    if f.kept == KEPT {
+        f.kept = 0
+        if !f.give(COLLECT, false) { return false }
+    }
+    if !f.give(START, false) { return false }
+    let said = numbers(f.machine[0].vm.stdout)
+    f.machine[0].vm.stdout.clear()
+    let last = said[said.len() - 3..]
+    f.counted = last[0]
+    f.ids = [last[1].to_u32(), last[2].to_u32()]
+    f.cells = .None
+    while f.ran < f.path.len() {
+        let on = if f.path[f.ran] is .Pause { f.pause() } else { f.give(f.next(), true) }
+        if !on { return false }
+    }
+    true
+}
+
+/// Runs the path to each edge that `m` has, by the shortest path to its state, as `conform` replays them. The
+/// trait below holds no `Bridge`, so it reads what these runs left in `seen`. Stops where the machine departs.
+priv fn Follower.walk(mut f: Follower, m: Bridged) needs { Bridge } {
+    let met: Set<Crossing> = Set.new()
+    let states: Vec<(Crossing, Vec<Move>)> = [(beginning(f.scope), [])]
+    let _ = met.insert(states[0].0)
+    let at: u64 = 0
+    while at < states.len() {
+        let (s, path) = states[at].clone()
+        at += 1
+        for a in MOVES {
+            let .Some(next) = verify.Model.step(m, s, a) else { continue }
+            f.path = path.clone()
+            f.path.push(a)
+            if met.insert(next) { states.push((next, f.path.clone())) }
+            if !f.follow() { f.machine = [] }
+            if f.now != next {
+                f.departed = true
+                return
+            }
+        }
+    }
+}
+
+impl verify.Sut<Crossing, Move> for Follower {
+    fn reset(mut sut: Self) {
+        sut.path = []
+        sut.now = beginning(sut.scope)
+    }
+    fn apply(mut sut: Self, a: Move) fails { verify.Refused } {
+        sut.path.push(a)
+        let ran: Option<Crossing> = try sut.seen.get(sut.path)
+        let .Some(s) = ran else { fail verify.Refused {} }
+        sut.now = s
+    }
+    fn observe(sut: Self) -> Crossing { sut.now }
+}
+
+/// The collections of a path that the machine follows, where the model has three. A second one in the loaded
+/// scope was followed once, for 57,717 edges in 22 minutes, and adds no other step.
+priv fn collections_of(scope: Scope) -> u8 { if scope == .Guest { 2 } else { 1 } }
+
+priv fn followed(mut sut: Follower) -> verify.Proof<Move> needs { Bridge } {
+    let m = Bridged { scope: sut.scope, collections: collections_of(sut.scope) }
+    let sp = verify.spec<Bridged, Crossing, Move>(m)
+    let found = sp.try_explore(.{ name: "capi" })
+    sut.walk(m)
+    sp.try_conform(found.space, mut sut, .{ name: "capi" })
+}
+
+priv fn proved(scope: Scope, edges: u64) needs { Bridge } {
+    let sut = follower(scope)
+    let proof = followed(mut sut)
+    let assert .Proved { stats: .Graph { edges: found, .. } } = proof
+    assert found == edges
+}
+
+test "a machine follows each edge of the model without an extension" { provide { Bridge } { proved(.Guest, 139) } }
+
+@tag("conform")
+test "a machine and its bridge follow each edge of the model" { provide { Bridge } { proved(.Loaded, 32_691) } }
+
+@tag("conform")
+test "a machine that leaves out a step departs from the model" {
+    for a in [Move.Cross(1), .Release(0), .Drop(0), .Link(0, 1), .Collect] {
+        let sut = follower(.Loaded, .Some(a))
+        assert (provide { Bridge } { followed(mut sut) }) is .Violated { .. }
+        assert sut.departed
+    }
+}

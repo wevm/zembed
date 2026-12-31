@@ -40,8 +40,13 @@ priv enum Move { Cross(u8), Release(u8), Drop(u8), Link(u8, u8), Collect, Call, 
 @derive(Copy, Eq)
 priv enum Slip { None, Unrooted, Stale, Leak, Cycle, Recall, Switch, Pause, Snap, Overrun }
 
+/// The part of the model that a machine follows (conform_tests.blood): `Loaded` starts after the first
+/// import, and nothing in `Guest` crosses to C.
+@derive(Copy, Eq)
+priv enum Scope { Whole, Loaded, Guest }
+
 @derive(Copy)
-priv struct Bridged { slip: Slip = .None, room: u8 = 2 }
+priv struct Bridged { slip: Slip = .None, room: u8 = 2, scope: Scope = .Whole, collections: u8 = COLLECTIONS }
 
 priv fn untouched(cell: u8) -> Twofold { Twofold { cell, rooted: true, mirrored: false, rc: 0, holds: 0, handle: 0 } }
 
@@ -114,6 +119,7 @@ priv fn Bridged.collected(m: Bridged, s: Crossing) -> Crossing {
 priv fn Bridged.moved(m: Bridged, s: Crossing, a: Move) -> Option<Crossing> {
     let next = s
     if s.paused && !(a is .Pause || a is .Resume || a is .Snapshot) { return .None }
+    if m.scope == .Guest && (a is .Cross(_) || a is .Call) { return .None }
     match a {
         .Cross(o) => {
             let x = s.objects[o]
@@ -148,7 +154,7 @@ priv fn Bridged.moved(m: Bridged, s: Crossing, a: Move) -> Option<Crossing> {
             next.swept = false
         },
         .Collect => {
-            if s.collections == COLLECTIONS { return .None }
+            if s.collections == m.collections { return .None }
             return .Some(m.collected(s))
         },
         .Call => {
@@ -195,7 +201,7 @@ impl verify.Model<Crossing, Move> for Bridged {
     fn init(m: Self, mut out: Vec<Crossing>) {
         out.push(Crossing {
             objects: [untouched(1), untouched(2)], cbytes: 0, collections: 0, swept: true, phase: .Idle
-            pending: false, calls: 0, paused: false, loaded: false, snapped: false
+            pending: false, calls: 0, paused: false, loaded: m.scope == .Loaded, snapped: false
         })
     }
     fn actions(m: Self, s: Crossing, mut out: Vec<Move>) { for a in MOVES { if m.moved(s, a) is .Some(_) { out.push(a) } } }

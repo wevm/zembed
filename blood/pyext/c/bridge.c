@@ -831,3 +831,23 @@ u32 zembed_object_count(u64 bridge, u64 *allocations) {
     }
     return n;
 }
+
+/* What the bridge keeps for the guest object of identity `id`, for the protocol model's conformance.
+ * Returns 0 when it has no mirror, 1 when the mirror's handle names the object, and 2 when it names
+ * another. `out` takes the mirror's count, how many mirrors it references, and their identities. A run may
+ * be inside C, so the call's `Cx` stays as it is. */
+u32 zembed_mirror(u64 bridge, u64 vm, u32 id, u32 *out, size_t room) {
+    Bridge *b = AT(bridge);
+    b->vm = vm;
+    Object *o = (Object *)(uintptr_t)table_get(&b->mirrors, id);
+    if (o == NULL) return 0;
+    const Header *hd = header(&b->heap, o);
+    assert(hd->kind == MIRROR);
+    assert(room >= 2);
+    size_t n;
+    Object **items = held_items(o, shape_of(hd), &n);
+    out[0] = (u32)o->ob_refcnt;
+    out[1] = (u32)n;
+    for (size_t i = 0; i < n && i + 2 < room; i++) out[i + 2] = px_root_identity(VM(b), header(&b->heap, items[i])->handle);
+    return px_root_identity(VM(b), hd->handle) == id ? 1 : 2;
+}
