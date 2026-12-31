@@ -1,5 +1,7 @@
 .zig-cache/
 zig-out/
+# What blood/tools/host.sh builds for the bindings.
+/blood-out/
 /target/
 *_TTrace_*
 states/
