@@ -138,6 +138,14 @@ test "scripts print what the Zig shell prints" {
     for i in 0..RECORDED.len() { if !holds(RECORDED, i, .None, "") { let _ = dbg(i); assert false } }
 }
 
+test "a locale warning names the last line of the command that caused it" {
+    // The case `oils/sh-usage/16`: the group ends on line 3, and its newline belongs to that line.
+    let row = ("unset LANG\n{ LC_CTYPE=invalid sh -c 'echo x'\n}\necho y", "", "", "", "")
+    let r = provide { files.Host.None, Commands.None } { replay(row, .None) }
+    std.test.assert_eq_str("stdout", std.text.from_utf8_lossy(r.stdout), "x\ny\n")
+    std.test.assert_eq_str("stderr", std.text.from_utf8_lossy(r.stderr), "bash: line 3: warning: setlocale: LC_CTYPE: cannot change locale (): No such file or directory\n")
+}
+
 test "a run in slices is the run in one piece" (seed: u64) {
     verify.property(seed: seed, trials: 40) { mut t => holds(RECORDED, t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "") }
     let proof = verify.check(.{ name: "slices", seed: 1, trials: 40 }) { mut t => holds(RECORDED, t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "x") }
