@@ -128,7 +128,14 @@ pub fn Shell.append_history(mut sh: Shell, path: [u8]) needs { Host } {
     let out: Vec<u8> = []
     for l in sh.history.lines[n.saturating_sub(sh.history.session.to_u64())..] { out.push_bytes(l); out.push('\n') }
     if !out.is_empty() {
-        let whole = try { sh.read_path(path)? } catch { _ => [] }
+        // A file that cannot be read counts as an empty one, which the new lines then replace.
+        let whole: Vec<u8> = match try sh.read_path(path) {
+            .Ok(data) => data
+            .Err(e) => {
+                assert e is .File(_) | .OutOfMemory | .Limit
+                []
+            }
+        }
         whole.push_bytes(out)
         let _ = try sh.file_op(.Put, path, whole)
     }

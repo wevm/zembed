@@ -98,20 +98,33 @@ test "a digest leaves its state as it was" (seed: u64, mut t: std.Tape) {
     assert state == before
 }
 
-// Bytes that pass `is_valid` are safe to feed and to finish.
-test "a damaged state is refused or safe" (seed: u64, mut t: std.Tape) {
+/// Whether a drawn state that passes `is_valid` is safe to feed and to finish, and stays valid. None
+/// for a state that `is_valid` refuses.
+fn stays_valid(mut t: std.Tape) -> Option<bool> {
     let algo = t.pick(ALGO_COUNT.to_u64()).to_u8()
     let state: Vec<u8> = []
     for _ in 0..state_len(algo) { state.push(t.pick(256).to_u8()) }
     state[0] = algo
     let tail = state.len()
     for i in 1..4 { if t.bool() { state[tail - i] = t.pick(4).to_u8() } }
-    if is_valid(state) {
-        let data: Vec<u8> = Vec.filled(t.uint_span(0, 300), 9)
-        update(mut state, data)
-        assert is_valid(state)
-        let _ = digest(state, 100)
+    if !is_valid(state) { return .None }
+    let data: Vec<u8> = Vec.filled(t.uint_span(0, 300), 9)
+    update(mut state, data)
+    let valid = is_valid(state)
+    let _ = digest(state, 100)
+    .Some(valid)
+}
+
+test "a damaged state is refused or safe" (seed: u64, mut t: std.Tape) { assert stays_valid(mut t) != .Some(false) }
+
+test "drawn states hold some that are valid" {
+    let fed: u64 = 0
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let valid = stays_valid(mut t)
+        if valid.is_some() { fed += 1 }
+        valid != .Some(false)
     }
+    assert fed > 0
 }
 
 test "scrypt's mix gives the ROMix example of RFC 7914" {

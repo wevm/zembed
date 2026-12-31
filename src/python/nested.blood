@@ -157,7 +157,7 @@ pub fn run_python(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         // The question gave the parent its instruction's fuel back, so the start costs it again.
         vm.charge(vm.child[0].start)?
     }
-    let child = vm.child.pop() catch { _ => python.unreachable() }
+    let child = vm.child.pop() catch { std.NotFound { .. } => python.unreachable() }
     vm.host.next = child.asked
     loop {
         match child.m[0].run(child.m[0].fuel) {

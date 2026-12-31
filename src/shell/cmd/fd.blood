@@ -313,7 +313,7 @@ priv fn passes(mut sh: shell.Shell, o: Options, f: Filters, e: shell.walk.Entry,
     }
     if !o.sizes.is_empty() {
         if e.directory { return false }
-        let n = (try { sh.read_path(full)? } catch { _ => [] }).len()
+        let n = size_of(mut sh, full)
         for s in o.sizes {
             let fits = match s.bound { .Least => n >= s.size, .Most => n <= s.size, .Same => n == s.size }
             if !fits { return false }
@@ -341,7 +341,18 @@ priv fn has_type(mut sh: shell.Shell, types: [u8], e: shell.walk.Entry, full: [u
     if !shell.has_byte(types, 'e') { return true }
     if e.link { return false }
     if e.directory { return sh.list_dir(full).is_empty() }
-    (try { sh.read_path(full)? } catch { _ => [] }).is_empty()
+    size_of(mut sh, full) == 0
+}
+
+/// The bytes a file holds. One that cannot be read, or that is too large to read, counts as empty.
+priv fn size_of(mut sh: shell.Shell, full: [u8]) -> u64 needs { shell.Host } {
+    match try sh.read_path(full) {
+        .Ok(data) => data.len()
+        .Err(e) => {
+            assert e is .File(_) | .OutOfMemory | .Limit
+            0
+        }
+    }
 }
 
 /// Whether an `--exclude` matches a path or a directory above it.

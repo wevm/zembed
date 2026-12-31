@@ -124,7 +124,7 @@ priv fn overflowed(bug: Bug) -> verify.Proof<()> {
         large.sp = small.sp
         for i in 0..small.sp { large.put(i, small.at(i)) }
         for i in 0..4u64 { large.extra_roots[i] = small.extra_roots[i] }
-        large.realm = small.realm.clone()
+        large.realm = small.realm
         let graph = js.graph_tests.walk(small).graph(small)
         collect(mut small)
         collect(mut large)

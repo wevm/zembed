@@ -201,7 +201,7 @@ fn resolved(cwd: [u8], path: [u8]) -> Vec<u8> {
             at = end + 1
             if part.is_empty() || part == b"." { continue }
             if part == b".." {
-                while !out.is_empty() { if (out.pop() catch { _ => '/' }) == '/' { break } }
+                while out.try_pop() is .Some(b) { if b == '/' { break } }
                 continue
             }
             out.push('/')

@@ -141,15 +141,29 @@ test "text fills its item" {
     assert short == [97, 98, 0, 0]
 }
 
-test "any format compiles or is refused" (seed: u64, mut t: std.Tape) {
+/// Whether each item of a drawn format lies within the format's size. None for a format that is
+/// refused or holds no item.
+fn items_fit(mut t: std.Tape) -> Option<bool> {
     let format: Vec<u8> = []
     for _ in 0..t.uint_span(0, 12) { format.push("<>=!@xbBcspP?hHeiIflLqQdnNFDZ 019".byte(t.pick(33))) }
     let layout: Vec<u8> = []
-    let done = try compile(format, mut layout)
-    if done is .Ok(sum) {
-        for i in 0..item_count(layout) {
-            let item = item_at(layout, i)
-            assert item.offset + item.size * item.repeat <= sum.size
-        }
+    let .Ok(sum) = try compile(format, mut layout) else { return .None }
+    if item_count(layout) == 0 { return .None }
+    for i in 0..item_count(layout) {
+        let item = item_at(layout, i)
+        if item.offset + item.size * item.repeat > sum.size { return .Some(false) }
     }
+    .Some(true)
+}
+
+test "any format compiles or is refused" (seed: u64, mut t: std.Tape) { assert items_fit(mut t) != .Some(false) }
+
+test "drawn formats hold some that compile" {
+    let compiled: u64 = 0
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let fit = items_fit(mut t)
+        if fit.is_some() { compiled += 1 }
+        fit != .Some(false)
+    }
+    assert compiled > 0
 }

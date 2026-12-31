@@ -22,7 +22,7 @@ layer Graph(files: Case): conform.engine.Files {
     fn key(specifier: [u8], referrer: Option<[u8]>) -> Option<Vec<u8>> {
         if specifier.is_empty() || specifier[0] != '.' { return .Some(specifier.to_vec()) }
         let from = std.text.from_utf8_lossy(referrer ?? "main.js")
-        let dir = std.path.parent(from) catch { std.NotFound { .. } => "" }
+        let dir = std.path.parent(from) catch { std.NotFound { .. } => "." }
         let joined = "$dir/${std.text.from_utf8_lossy(specifier)}"
         let parts: Vec<str> = []
         for p in joined.split("/") {

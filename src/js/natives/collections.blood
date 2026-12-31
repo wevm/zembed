@@ -396,10 +396,14 @@ fn remove_entry(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value fails { js.
     remove_at(mut vm, c, entry)
 }
 
-/// `remove_entry` for a register loop, which cannot stop for a collection between its steps.
+/// `remove_entry` for a register loop, which cannot stop for a collection between its steps. A heap
+/// without room for the index scans instead.
 fn remove_in_loop(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
     let entry = find(mut vm, c, k) catch {
-        _ => scan(vm, vm.obj(c), k),
+        e => {
+            assert e == .NeedGc
+            scan(vm, vm.obj(c), k)
+        },
     }
     remove_at(mut vm, c, entry)
 }

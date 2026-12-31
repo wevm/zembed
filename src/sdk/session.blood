@@ -85,8 +85,7 @@ pub fn Session.begin(mut s: Session, source: [u8], options: TurnOptions) -> Step
         .Some(own) => {
             let c = move own
             if c.run_id.is_empty() && !c.unnamed {
-                let name = run_name(.None) catch { _ => [] }
-                c.set_name(name)
+                c.set_name(random_name())
             }
             let m = machine_of(s.rt, move c, move job)
             Steps { rt: s.rt.share(), machine: [move m] }

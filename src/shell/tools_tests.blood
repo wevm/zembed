@@ -32,7 +32,9 @@ const TOOL_ROWS: [(str, str, str, str, str); 25] = [
 ]
 
 test "tools print what the Zig shell's print" {
-    for i in 0..TOOL_ROWS.len() { if !holds(TOOL_ROWS, i, .None, "") { let _ = dbg(i); assert false } }
+    let wrong: Vec<u64> = []
+    for i in 0..TOOL_ROWS.len() { if !holds(TOOL_ROWS, i, .None, "") { wrong.push(i) } }
+    assert wrong == []
 }
 
 test "tools in slices print what they print in one piece" (seed: u64) {

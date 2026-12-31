@@ -123,7 +123,7 @@ fn shared_wasm(node: [str], mut out: str) needs { std.sys.Clock, std.sys.Fs, std
                 talk(mut p, row)?
                 p.send("\n")?
             }
-            let ns = std.num.parse_u64(shown(p.reply()?)) catch { _ => 0 }
+            let ns = count_of(shown(p.reply()?)) ?? 0
             if ns == 0 { fail .Failed { name: row.name(), why: "no time" } }
             out.push("wasm-exec ${row.name()} ${ns}ns\n")
         }

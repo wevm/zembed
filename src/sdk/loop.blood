@@ -54,7 +54,7 @@ fn Machine.start(mut m: Machine) needs { Host } fails { Error } {
     if m.nodes[0].cell.poisoned { fail .Closed }
     if m.looped { return }
     m.nodes[0].cell.allowed()?
-    if m.nodes[0].cell.run_id.is_empty() && !m.nodes[0].cell.unnamed { m.nodes[0].cell.set_name(run_name(.None)?) }
+    if m.nodes[0].cell.run_id.is_empty() && !m.nodes[0].cell.unnamed { m.nodes[0].cell.set_name(random_name()) }
     m.nodes[0].job = m.rt.borrow_job(m.nodes[0].cell.policy)
     m.nodes[0].cell.meter = .Some(m.nodes[0].job.meter)
     m.pass.manual_timers = m.nodes[0].cell.manual_timers

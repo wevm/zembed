@@ -232,7 +232,7 @@ priv fn told_and_reached(c: Case) -> (Told, Vec<Reach>) {
     let told = provide { files.Host.None, Commands.None } {
         let options = if c.exec { InspectOptions {} } else { InspectOptions { registered: names(REGISTERED), python: true } }
         let v = seeded_volume()
-        inspect(invocation(c), mut v, std.bytes.of_str(c.script), options) catch { _ => [] }
+        inspect(invocation(c), mut v, std.bytes.of_str(c.script), options) catch { e => refusal(e) }
     }
     provide { files.Host.None, Commands = Watched(seen) } {
         let v = seeded_volume()
@@ -298,7 +298,10 @@ priv fn options_hold(told: Told, b: Block) -> bool {
     for e in told.commands {
         let .Some(argv) = e.argv else { continue }
         let words = ""
-        for i in 0..argv.len() { words.push(if i > 0 { "|${argv[i]}" } else { argv[0].clone() }) }
+        for i in 0..argv.len() {
+            if i > 0 { words.push("|") }
+            words.push(argv[i])
+        }
         if words != b.words { continue }
         return e.kind == "dynamic" && e.reason == .Some("files") || e.options == .Some(b.options)
     }

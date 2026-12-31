@@ -131,7 +131,7 @@ priv fn request_line(mut t: std.Tape, mut line: Vec<u8>) -> Wanted {
     line.push('{')
     let first = true
     while !members.is_empty() {
-        let member = members.swap_remove(t.pick(members.len())) catch { _ => break }
+        let member = members.swap_remove(t.pick(members.len())) catch { std.NotFound { .. } => break }
         if !first { line.push(',') }
         first = false
         line.push_bytes(space(mut t))
@@ -235,7 +235,8 @@ test "the lines of the Zig program's parser read alike" {
 /// The bytes that steer the parser.
 priv const MARKS: str = "{}[]\",:\\eE+-.0u"
 
-test "the parser takes any bytes" (seed: u64, mut t: std.Tape) {
+/// Whether space around a drawn line changes nothing that it asks. None for a line that is refused.
+priv fn space_is_free(mut t: std.Tape) -> Option<bool> {
     let line: Vec<u8> = []
     if t.pick(4) == 0 {
         line = t.bytes(64)
@@ -251,16 +252,24 @@ test "the parser takes any bytes" (seed: u64, mut t: std.Tape) {
         }
     }
     let _ = zembed_cell.settled_value(line)
-    let .Ok(first) = try zembed_cell.read_request(line) else { return }
-    // Space around a request changes nothing it asks.
+    let .Ok(first) = try zembed_cell.read_request(line) else { return .None }
     let padded: Vec<u8> = [' ']
     padded.push_bytes(line)
     padded.push('\n')
-    let .Ok(second) = try zembed_cell.read_request(padded) else {
-        assert false
-        return
+    let .Ok(second) = try zembed_cell.read_request(padded) else { return .Some(false) }
+    .Some(first.id == second.id && first.call == second.call && first.thaw == second.thaw)
+}
+
+test "the parser takes any bytes" (seed: u64, mut t: std.Tape) { assert space_is_free(mut t) != .Some(false) }
+
+test "drawn lines hold some that the parser reads" {
+    let read: u64 = 0
+    verify.property(seed: 5, trials: 2000) { mut t =>
+        let same = space_is_free(mut t)
+        if same.is_some() { read += 1 }
+        same != .Some(false)
     }
-    assert first.id == second.id && first.call == second.call && first.thaw == second.thaw
+    assert read > 0
 }
 
 /// Reads a settle line's value back. The value holds the text that ends it as one of its strings.

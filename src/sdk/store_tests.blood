@@ -490,7 +490,7 @@ priv fn owners(image: cell.Image, kept: Shared<Mutex<Fault>>, turns: Vec<Turn>) 
     last.release()
     match log {
         .Ok(text) => (told, text.clone()),
-        .Err(.NotFound) => (told, "\"\"".clone()),
+        .Err(.NotFound) => (told, "\"\""),
         .Err(e) => { fail e },
     }
 }
