@@ -69,6 +69,8 @@ elif [ -n "${ZEMBED_PY_EXT:-}" ]; then
   mv "$work/package.blood" "$blood/pyext/package.blood"
 fi
 
+# `--strip-blame` keeps each check and leaves out the source location that a trap prints, as in the
+# cell and the Wasm modules: 1.1 MB of a static program, whose linker cannot drop them.
 # A library runs on every processor of its architecture, as the Zig one does.
 export BLOOD_CPU=generic
 set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
@@ -95,7 +97,7 @@ if [ $format = elf ]; then
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  (cd "$blood" && blood build capi --release --strip-blame --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
   # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
@@ -103,7 +105,7 @@ else
   log=$work/log
   export BLOOD_CC="$tools/link/clang"
   if [ $format = coff ]; then
-    (cd "$blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+    (cd "$blood" && blood build capi --release --strip-blame --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   else
     # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
     # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
@@ -117,7 +119,7 @@ else
     # shared one stops at the missing `/usr/bin/clang`.
     case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-    (cd "$blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+    (cd "$blood" && blood build capi --release --strip-blame --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
     "$ar" rcsD "$work/blood.a" "$work"/apple/*
   fi
@@ -170,16 +172,6 @@ if [ $format = coff ]; then
     awk 'NR == FNR { own[$1]; next } !($1 in own)' "$work/defined" - >>"$work/names"
   set -- "$@" --remove-section=.drectve
   "$objcopy" --redefine-syms="$work/names" "$work/objects/abi.o" "$work/abi.o"
-fi
-if [ $format = elf ]; then
-  # Blood gives each place that can trap a section and a group of its own, which makes more sections
-  # than Zig 0.17.1's own linker reads (65,279). One section holds them here. Their strings keep
-  # theirs, which linkers merge.
-  echo 'SECTIONS { .blood_site : { INPUT_SECTION_FLAGS(!SHF_STRINGS) *(.blood_blame) } }' >"$work/sites.ld"
-  for object in "$work"/objects/*; do
-    zig ld.lld -r --force-group-allocation -T "$work/sites.ld" "$object" -o "$work/joined.o"
-    mv "$work/joined.o" "$object"
-  done
 fi
 for object in "$work"/objects/*; do "$objcopy" "$@" --redefine-syms="$work/names" "$object"; done
 [ $format != coff ] || mv "$work/abi.o" "$work/objects/abi.o"
