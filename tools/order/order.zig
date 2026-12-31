@@ -12,12 +12,19 @@
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
 //! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
 //! sets the marks. The scripts come from `bench/workloads.txt`, so this runs at the repository's root.
+//!
+//! With `python` it writes `python.txt` instead, the functions that the scripts of `bench/python` enter
+//! in a program on the C library. `tools/release.sh` puts them at the front of that library:
+//!
+//! bench/programs.sh /tmp/programs python
+//! zig run tools/order/order.zig -- python /tmp/programs/bench-python-host
 const std = @import("std");
 const assert = std.debug.assert;
 const linux = std.os.linux;
 
 const output = "tools/order/functions.txt";
 const workloads = "bench/workloads.txt";
+const python_workloads = "bench/python/workloads";
 const breakpoint: u8 = 0xCC;
 /// Where `PTRACE_GETREGS` puts the instruction pointer on x86-64.
 const rip = 16;
@@ -83,6 +90,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len != 3) return error.InvalidArguments;
+    if (std.mem.eql(u8, args[1], "python")) return recordPython(init, arena, args[2]);
     const cell: Command = &.{ args[1], null };
     const image = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .unlimited);
     const functions = try symbols(arena, image);
@@ -131,6 +139,42 @@ pub fn main(init: std.process.Init) !void {
         if (!entry.found_existing) try out.writer.print("{s}{s}\n", .{ name, if (fast.contains(name)) " *" else "" });
     }
     try dir.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+}
+
+/// Writes the functions that `host` enters for the Python workloads, those of every run first.
+fn recordPython(init: std.process.Init, arena: std.mem.Allocator, host: [:0]const u8) !void {
+    const dir = std.Io.Dir.cwd();
+    const functions = try symbols(arena, try dir.readFileAlloc(init.io, host, arena, .unlimited));
+    var folder = try dir.openDir(init.io, python_workloads, .{ .iterate = true });
+    defer folder.close(init.io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var files = folder.iterate();
+    while (try files.next(init.io)) |file| {
+        if (std.mem.endsWith(u8, file.name, ".py")) try names.append(arena, try arena.dupe(u8, file.name));
+    }
+    // The order of a folder's files differs between machines.
+    std.mem.sort([]const u8, names.items, {}, earlier);
+    var place: u32 = 0;
+    for (names.items, 0..) |name, i| {
+        const path = try std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ python_workloads, name }, 0);
+        try trace(functions, &.{ host, path, null }, "", @intCast(i), &place);
+        std.log.info("{s}", .{name});
+    }
+    std.mem.sort(Function, functions, {}, Function.sooner);
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var listed: std.StringHashMapUnmanaged(void) = .empty;
+    for (functions) |f| {
+        const name = stem(f.name);
+        // The host's own functions are no part of the library.
+        if (f.runs == 0 or std.mem.indexOf(u8, name, "blood") == null) continue;
+        const entry = try listed.getOrPut(arena, name);
+        if (!entry.found_existing) try out.writer.print("{s}\n", .{name});
+    }
+    try dir.writeFile(init.io, .{ .sub_path = "tools/order/python.txt", .data = out.written() });
+}
+
+fn earlier(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 const Script = struct { name: []const u8, source: []const u8 };

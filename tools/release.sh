@@ -28,6 +28,7 @@ clang=${ZEMBED_CLANG:-clang-22}
 nm=${ZEMBED_NM:-llvm-nm-22}
 ar=${ZEMBED_AR:-llvm-ar-22}
 objcopy=${ZEMBED_OBJCOPY:-llvm-objcopy-22}
+ld=${ZEMBED_LD:-ld.lld-22}
 
 # `target` is Blood's name, `format` the object format, and `triple` Clang's for `abi.c`.
 sqlite=0
@@ -147,6 +148,21 @@ ls "$work/objects" >"$work/own"
 count=$("$ar" t "$work/blood.a" | cat - "$work/own" | wc -l)
 (cd "$work/objects" && "$ar" x "$work/blood.a")
 [ "$(ls "$work/objects" | wc -l)" -eq "$count" ] || { echo "release: two objects share a name" >&2; exit 1; }
+if [ $format = elf ]; then
+  # The functions that a start enters go into one section, in the order of the lists, so a program
+  # holds a third of the text that it held with them spread over all of it. A linker keeps a section
+  # whole, whichever one a host links with. Blood makes one object, and a name that the lists lack
+  # or that no longer exists changes only where the linker puts it.
+  cat "$tools/order/python.txt" "$tools/order/functions.txt" >"$work/list"
+  "$nm" --defined-only --just-symbol-name "$work/objects/prelink.o" >"$work/symbols"
+  {
+    echo 'SECTIONS { .text.hot.zembed : {'
+    awk -f "$tools/order/names.awk" "$work/symbols" "$work/list" | awk '!seen[$0]++ { printf "*(\".text.%s\")\n", $0 }'
+    echo '} }'
+  } >"$work/order.ld"
+  "$ld" -r --force-group-allocation -T "$work/order.ld" "$work/objects/prelink.o" -o "$work/ordered.o"
+  mv "$work/ordered.o" "$work/objects/prelink.o"
+fi
 if [ -f "$tree/src/pyext/lib/libpyext.a" ]; then
   # Blood keeps the exports of `capi` alone, and the C of the extensions calls those of `pyext`.
   for object in "$work"/objects/*; do "$objcopy" --wildcard --globalize-symbol='px_*' --globalize-symbol='pxn_*' "$object"; done

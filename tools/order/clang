@@ -13,7 +13,7 @@ list=$here/functions.txt
 case " $* " in
   *" --version "*)
     "$clang" "$@"
-    echo "functions $(cat "$0" "$list" | cksum)"
+    echo "functions $(cat "$0" "$here/names.awk" "$list" | cksum)"
     exit ;;
   *" -v "* | *" --print-targets "*) exec "$clang" "$@" ;;
 esac
@@ -50,12 +50,6 @@ for arg in "$@"; do
     *.o) printf '%s\n' "$arg" >>"$work/objects" ;;
   esac
 done
-# Blood ends a symbol in a hash of the function, which the list leaves out. A name of the C library
-# has none and stands for itself.
 "${ZEMBED_NM:-llvm-nm-22}" --defined-only --just-symbol-name "@$work/objects" 2>/dev/null |
-  awk 'NR == FNR {
-      if ($0 !~ /^(__)?blood/) next
-      stem = $0; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
-      names[stem] = names[stem] $0 "\n"; next }
-    { printf "%s", ($1 in names) ? names[$1] : $1 "\n" }' - "$list" >"$work/order"
+  awk -f "$here/names.awk" - "$list" >"$work/order"
 "$clang" "$@" "-Wl,--symbol-ordering-file=$work/order" -Wl,--no-warn-symbol-ordering

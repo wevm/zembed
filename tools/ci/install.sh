@@ -82,6 +82,7 @@ if [ -n "$llvm" ]; then
     echo "BLOOD_CC=$bin/clang"
     echo "BLOOD_WASM_LD=$(brew --prefix lld@22)/bin/wasm-ld"
     echo "ZEMBED_CLANG=$bin/clang"
+    echo "ZEMBED_LD=$(brew --prefix lld@22)/bin/ld.lld"
     for tool in ar nm objcopy; do echo "ZEMBED_$(echo $tool | tr a-z A-Z)=$bin/llvm-$tool"; done
   else
     if [ ! -x /usr/bin/clang-22 ]; then
