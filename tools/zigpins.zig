@@ -41,16 +41,14 @@ pub fn main(init: std.process.Init) !void {
         }
     }.less);
 
+    // Zig compresses each library again, for about 7 s, so the fetches run side by side.
+    const fetches = try arena.alloc(std.Io.Future(anyerror![]const u8), names.items.len);
+    for (fetches, names.items) |*fetch, name| fetch.* = io.async(hashOf, .{ arena, io, zig, dir, name });
+
     var pins: std.Io.Writer.Allocating = .init(arena);
     try pins.writer.writeAll(".dependencies = .{\n");
-    for (names.items) |name| {
-        // `zig fetch` computes the hash that a consumer's build checks.
-        const run = try std.process.run(arena, io, .{ .argv = &.{ zig, "fetch", try std.fs.path.join(arena, &.{ dir, name }) } });
-        if (run.term != .exited or run.term.exited != 0) {
-            std.debug.print("{s}: {s}\n", .{ name, run.stderr });
-            return error.FetchFailed;
-        }
-        const hash = std.mem.trim(u8, run.stdout, " \n");
+    for (fetches, names.items) |*fetch, name| {
+        const hash = try fetch.await(io);
         assert(hash.len != 0);
         // The dependency's name holds no version, so `build.zig` finds it in every release.
         try pins.writer.print(
@@ -76,4 +74,14 @@ pub fn main(init: std.process.Init) !void {
         .sub_path = zon,
         .data = try std.mem.concat(arena, u8, &.{ text[0..start], pins.written(), rest[end..] }),
     });
+}
+
+/// Returns the hash that a consumer's build checks, which `zig fetch` computes.
+fn hashOf(arena: std.mem.Allocator, io: std.Io, zig: []const u8, dir: []const u8, name: []const u8) anyerror![]const u8 {
+    const run = try std.process.run(arena, io, .{ .argv = &.{ zig, "fetch", try std.fs.path.join(arena, &.{ dir, name }) } });
+    if (run.term != .exited or run.term.exited != 0) {
+        std.debug.print("{s}: {s}\n", .{ name, run.stderr });
+        return error.FetchFailed;
+    }
+    return std.mem.trim(u8, run.stdout, " \n");
 }
