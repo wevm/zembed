@@ -2,7 +2,7 @@
 // a message on one of its lines, a run ends within its fuel over a heap that verifies, with a traceback
 // for each status 1, and an LZMA stream in two pieces decodes as it does whole.
 //
-// `blood test python -k "any change" --fuzz` searches. Ports tests/python/fuzz.zig at v0.46.1.
+// `blood test python -k "any change" --release --seeds 0:10000` searches. Ports tests/python/fuzz.zig at v0.46.1.
 namespace python.corpora_tests
 
 /// The most bytes of an input.
@@ -114,11 +114,13 @@ test "corpus: each LZMA stream decodes the same in two pieces" {
     }
 }
 
+@tag("host")
 test "any change of the corpus compiles or reports an error" (seed: u64, mut t: std.Tape) {
     let from = provide { std.sys.SystemFs } { entries("compile.txt")? }
     assert compiles(changed(mut t, from))
 }
 
+@tag("host")
 test "any change of the corpus ends in its bounds" (seed: u64, mut t: std.Tape) {
     let from = provide { std.sys.SystemFs } { entries("run.txt")? }
     assert ending(changed(mut t, from)).is_some()

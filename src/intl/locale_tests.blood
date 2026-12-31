@@ -50,6 +50,7 @@ test "a canonical form that keeps its case is caught" {
     verify.breaks("case", proof, .{}).assert_caught()
 }
 
+@tag("host")
 test "any tag has a reply" (seed: u64, mut t: std.Tape) {
     let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
     let pool: [u8] = "aeZ019-_u\n"

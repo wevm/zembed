@@ -72,6 +72,7 @@ test "an image that no file holds is left to the caller" {
     }
 }
 
+@tag("host")
 test "a commit keeps the bytes" (seed: u64, mut t: std.Tape) {
     provide { pages.Sys } {
         let bytes = memory(64)
@@ -96,6 +97,7 @@ priv fn released(bytes: [u8], was: [u8], start: u64, from: u64, end: u64) -> boo
     true
 }
 
+@tag("host")
 test "a release clears whole pages and nothing beside them" (seed: u64, mut t: std.Tape) {
     provide { pages.Sys } {
         if pages.Sys.serves() == 0 { return }

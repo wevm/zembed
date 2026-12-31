@@ -187,6 +187,7 @@ fn argument(mut t: std.Tape) -> Vec<u8> {
     out
 }
 
+@tag("host")
 test "every request without a forged spec has a reply" (seed: u64, mut t: std.Tape) {
     let world = provide { std.sys.SystemFs } { intl.world_tests.files("en de") }
     let kind = one(mut t, ["NumberFormat", "DateTimeFormat", "PluralRules", "Collator"])

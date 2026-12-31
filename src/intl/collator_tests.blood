@@ -166,6 +166,7 @@ test "a variant order that starts with the case is caught" {
     verify.breaks("case_first", proof, .{}).assert_caught()
 }
 
+@tag("host")
 test "any bytes collate, and a text equals itself" (seed: u64, mut t: std.Tape) {
     let world = provide { std.sys.SystemFs } { intl.world_tests.files("en ja") }
     let spec = world.resolve("Collator", "ja-u-kn", "")

@@ -129,6 +129,7 @@ priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.S
     assert seen_in(.Grows, image, order)? == seen_in(.Plain, image, order)?
 }
 
+@tag("host")
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
     let order: Vec<u64> = [t.pick(14), t.pick(14), t.pick(14), t.pick(14)]
     let ran: Result<(), cell.Error> = .Ok(())
