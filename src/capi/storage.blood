@@ -7,12 +7,29 @@ pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: 
         let v = view_of(view)
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { try v.rt.file_action(v.policy, binary != 0, action, input, data, mut out) }
+            provide { sdk.Served(v.rt.remotes) } { try v.rt.file_action(v.policy, binary != 0, action, input, data, mut out) }
         }
         v.drop()
         if done is .Err(e) { return e.status() }
         give(reply, out)
     } }
+}
+
+/// A binary call. `out` addresses the record the host lends, and `reserve` its allocation or 0.
+enum FileCall {
+    Read { path: [u8], offset: u64, length: u32, reserve: u64, out: u64 }
+    Names { path: [u8], reserve: u64, out: u64 }
+    Write { mode: u32, path: [u8], data: [u8], out: u64 }
+    Stat { path: [u8], follow: bool, out: u64 }
+}
+
+fn run_file(mut c: sdk.Core, who: sdk.Caller, call: FileCall) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    match call {
+        .Read { path, offset, length, reserve, out } => read_window(mut c, who, path, offset, length, reserve, out)?,
+        .Names { path, reserve, out } => read_names(mut c, who, path, reserve, out)?,
+        .Write { mode, path, data, out } => write_file(mut c, who, mode, path, data, out)?,
+        .Stat { path, follow, out } => read_stat(mut c, who, path, follow, out)?,
+    }
 }
 
 /// Copies the reply's bytes once into the host's allocation, or lends the volume's own bytes,
@@ -53,12 +70,7 @@ fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length
 @export("zb_fs_read")
 pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let f = files_of(view)
-        let done = provide { Program(f.host), Storage(f.host) } {
-            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_window(mut c, f.who, path, offset, length, reserve, out) } }
-        }
-        f.drop()
-        code_of(done)
+        file_call(view, .Read { path, offset, length, reserve, out })
     } }
 }
 
@@ -71,12 +83,7 @@ fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u
 @export("zb_fs_readdir")
 pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let f = files_of(view)
-        let done = provide { Program(f.host), Storage(f.host) } {
-            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_names(mut c, f.who, path, reserve, out) } }
-        }
-        f.drop()
-        code_of(done)
+        file_call(view, .Names { path, reserve, out })
     } }
 }
 
@@ -100,12 +107,7 @@ fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8
 @export("zb_fs_write")
 pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let f = files_of(view)
-        let done = provide { Program(f.host), Storage(f.host) } {
-            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try write_file(mut c, f.who, mode, path, data, out) } }
-        }
-        f.drop()
-        code_of(done)
+        file_call(view, .Write { mode, path, data, out })
     } }
 }
 
@@ -117,11 +119,6 @@ fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u6
 @export("zb_fs_stat")
 pub fn fs_stat(view: u64, path: [u8], follow: u32, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let f = files_of(view)
-        let done = provide { Program(f.host), Storage(f.host) } {
-            provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try read_stat(mut c, f.who, path, follow != 0, out) } }
-        }
-        f.drop()
-        code_of(done)
+        file_call(view, .Stat { path, follow: follow != 0, out })
     } }
 }

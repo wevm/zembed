@@ -7,7 +7,7 @@ pub fn exec(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_run(v, image, source, options) } }
+            provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try begin_run(v, image, source, options) } }
         }
         match move made {
             .Ok(steps) => box_job(Job { kind: .Steps, runs: [move steps], home: move v }, mut out),
@@ -63,7 +63,7 @@ pub fn py(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
 fn run_script(view: u64, language: sdk.Interpreter, move request: sdk.ScriptRequest, mut out: u64) -> i32 needs { Shim, realm.Linked, pages.Sys, std.Unsafe } {
     let v = view_of(view)
     let made = provide { Program(v.host), Storage(v.host) } {
-        provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_script(v, image, language, request) } }
+        provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try begin_script(v, image, language, request) } }
     }
     match move made {
         .Ok(.Cell(m)) => box_job(Job { kind: .Cell, cells: [move m], exec: true, home: move v }, mut out),
@@ -95,7 +95,7 @@ pub fn sh_inspect(view: u64, source: [u8], options: [u8], reply: u64) -> i32 {
         let v = view_of(view)
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { try v.rt.inspect_script(v.policy, source, read.exec, read.host_commands, mut out) }
+            provide { sdk.Served(v.rt.remotes) } { try v.rt.inspect_script(v.policy, source, read.exec, read.host_commands, mut out) }
         }
         v.drop()
         match done {
@@ -132,7 +132,7 @@ pub fn job_step(job: u64, reply: u64) -> i32 {
         let j = job_of(job)
         let out: Vec<u8> = []
         let of_cell = j.kind == .Cell || j.kind == .Turn
-        let remotes = j.home.remotes.share()
+        let remotes = j.home.rt.remotes.share()
         let done = provide { Program(j.home.host), Storage(j.home.host) } { provide { sdk.Served(remotes) } { try j.step(mut out) } }
         remotes.release_mutex()
         put_back(job, move j)
@@ -314,7 +314,7 @@ pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
             .Err(e) => { return e.status() },
         }
         let j = job_of(job)
-        let remotes = j.home.remotes.share()
+        let remotes = j.home.rt.remotes.share()
         let done = provide { Program(j.home.host), Storage(j.home.host) } { provide { sdk.Served(remotes) } { try j.settle(token, move given) } }
         remotes.release_mutex()
         put_back(job, move j)

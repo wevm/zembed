@@ -117,7 +117,7 @@ pub fn session_create(view: u64, options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try created(v, image, options) } }
+            provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try created(v, image, options) } }
         }
         seated(move v, move made, mut out)
     } }
@@ -133,7 +133,7 @@ pub fn session_restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try reopened(v, image, snapshot, options) } }
+            provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try reopened(v, image, snapshot, options) } }
         }
         seated(move v, move made, mut out)
     } }
@@ -242,7 +242,7 @@ pub fn session_spawn(session: u64, source: [u8], options: [u8], mut out: u64) ->
             return e.status()
         }
         let made = provide { Program(s.home.host), Storage(s.home.host) } {
-            provide { sdk.Served(s.home.remotes) } { try turned(mut s.session[0], source, options) }
+            provide { sdk.Served(s.home.rt.remotes) } { try turned(mut s.session[0], source, options) }
         }
         match made {
             .Ok(generation) => {
@@ -270,7 +270,7 @@ pub fn session_exec(session: u64, source: [u8], options: [u8], mut out: u64) -> 
             return e.status()
         }
         let made = provide { Program(s.home.host), Storage(s.home.host) } {
-            provide { sdk.Served(s.home.remotes) } { try begun(mut s.session[0], source, options) }
+            provide { sdk.Served(s.home.rt.remotes) } { try begun(mut s.session[0], source, options) }
         }
         match move made {
             .Ok(steps) => {
