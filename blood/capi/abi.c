@@ -911,6 +911,8 @@ int32_t zembed_images_build(zembed_str scripts, zembed_buf *out) {
   return code;
 }
 
-#if defined(__wasm__)
+#if defined(ZEMBED_LIBRARY)
+#include "heap.inc.h"
+#elif defined(__wasm__)
 #include "js.inc.h"
 #endif

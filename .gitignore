@@ -12,9 +12,9 @@ vendor/rustpython
 /bindings/swift/.build/
 /bindings/swift/.swiftpm/
 zig-pkg/
-# The realm image and locale files a Blood program links (blood/tools/realm/realm.zig).
+# The realm image and locale files a Blood program links (blood/tools/images.sh).
 /blood/realm/image.blood
 /blood/realm/*.inc
-# The Python sources and image a Blood program links (blood/tools/pylib/pylib.py).
+# The Python sources and image a Blood program links (blood/tools/images.sh).
 /blood/pylib/image.blood
 /blood/pylib/lib.blood

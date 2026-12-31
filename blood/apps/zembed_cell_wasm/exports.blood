@@ -4,8 +4,7 @@
 // `u32`. 0 means out of memory. A host frees a returned `(len << 32) | address` with `zcc_free`.
 // `shim.c` holds the exports that only move memory.
 //
-// This build links no TypeScript parser: `zcc_turn` refuses typed source, and `zcc_image_build`
-// returns 0.
+// Without `js.TYPESCRIPT`, `zcc_turn` refuses typed source and `zcc_image_build` returns 0.
 //
 // Differences from Zig: a handle is a number, not the cell's address, and a call on a closed
 // cell traps.
@@ -234,10 +233,11 @@ pub fn session_init(handle: u32, context: [u8]) -> i32 {
 @export("zcc_turn")
 pub fn turn(handle: u32, source: [u8], typed: u32, checks: u64, slice: u64, grants: [u8]) -> i32 {
     provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {
-        if typed != 0 { return -1 }
+        if typed > 1 || typed == 1 && !js.TYPESCRIPT { return -1 }
+        let language: cell.Language = if js.TYPESCRIPT && typed == 1 { .Ts } else { .Js }
         with(|mut own| {
             let slot = own.cells[index_of(handle)].view_of_mut()
-            match slot[0].turn(mut own.trees, source, .Js, checks, slice, grants) {
+            match slot[0].turn(mut own.trees, source, language, checks, slice, grants) {
                 .Some(state) => state.byte().to_i32(),
                 .None => -1,
             }
@@ -252,6 +252,22 @@ pub fn start(handle: u32, context: [u8], source: [u8]) -> i32 {
             own.enter(handle)
             let slot = own.cells[index_of(handle)].view_of_mut()
             let state = slot[0].start(image_of(own.linked, own.custom), context, source).byte().to_i32()
+            own.leave(handle)
+            state
+        })
+    } } }
+}
+
+/// `zcc_start` for a source that TypeScript types may annotate. Only `zembed-cell-ts.wasm` exports it
+/// (`blood/tools/wasm/build.sh`).
+@export("zcc_start_ts")
+pub fn start_ts(handle: u32, context: [u8], source: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {
+        if !js.TYPESCRIPT { return -1 }
+        with(|mut own| {
+            own.enter(handle)
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            let state = slot[0].start_with_language(image_of(own.linked, own.custom), context, source, .Ts).byte().to_i32()
             own.leave(handle)
             state
         })
@@ -366,6 +382,54 @@ pub fn image(bytes: [u8]) -> i32 {
     } } }
 }
 
-/// Only a module with both parsers builds images, and a host checks for 0.
+/// Runs setup scripts, each a little-endian `u32` length and its bytes, on the linked realm in a heap
+/// of `memory` bytes. Returns `(len << 32) | address` of a stored image, or of the error's name and
+/// message. The host frees either with `zcc_free`. Returns 0 without memory, for a malformed list, and
+/// in a module without the TypeScript parser, which keeps the plain module inside its byte budget.
 @export("zcc_image_build")
-pub fn image_build(memory: u32, scripts: [u8]) -> u64 { 0 }
+pub fn image_build(memory: u32, scripts: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {
+        if !js.TYPESCRIPT { return 0 }
+        let .Some(parts) = parts_of(scripts) else { return 0 }
+        with(|mut own| {
+            let message: Vec<u8> = []
+            match try cell.build_image(image_of(own.linked, ""), memory.to_u64(), parts, mut message) {
+                .Ok(built) => Shim.give(built),
+                .Err(.OutOfMemory) => 0,
+                .Err(reason) => {
+                    let reply: Vec<u8> = []
+                    reply.push_bytes(name_of(reason))
+                    reply.push_bytes(": ")
+                    reply.push_bytes(message[..std.num.min(message.len(), 1024)])
+                    Shim.give(reply)
+                },
+            }
+        })
+    } } }
+}
+
+/// The scripts of a list, or none when a length passes its end.
+fn parts_of(list: [u8]) -> Option<Vec<Vec<u8>>> {
+    let parts: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while list.len() - at >= 4 {
+        let size = std.bytes.load_u32_le(list, at).to_u64()
+        at += 4
+        if size > list.len() - at { return .None }
+        parts.push(list[at..at + size].to_vec())
+        at += size
+    }
+    if at == list.len() { .Some(parts) } else { .None }
+}
+
+fn name_of(reason: js.setup.Error) -> str {
+    match reason {
+        .OutOfMemory => "OutOfMemory",
+        .InvalidScript => "InvalidScript",
+        .ScriptFailed => "ScriptFailed",
+        .SetupFuelExhausted => "SetupFuelExhausted",
+        .ClockDuringSetup => "ClockDuringSetup",
+        .RandomDuringSetup => "RandomDuringSetup",
+        .PendingJobs => "PendingJobs",
+    }
+}

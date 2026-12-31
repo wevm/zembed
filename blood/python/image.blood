@@ -1,7 +1,7 @@
 // Ports src/python/image.zig at 540b43a6.
 //
 // The Python startup image: the heap, its counters and the machine's roots after `builtins.init`
-// and the prelude ran and a collection left out their garbage. `tools/pyimage.zig` records it at
+// and the prelude ran and a collection left out their garbage. `blood/apps/pyimage` records it at
 // build time from the same sources, and `Machine.init` restores it instead of compiling and
 // running the prelude, so a fresh machine copies its live bytes and starts.
 //

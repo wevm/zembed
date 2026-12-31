@@ -1,25 +1,67 @@
 namespace jsimage.image_tests
 
-/// Where two images first differ, or their length.
-fn first_difference(a: [u8], b: [u8]) -> u64 {
-    let n = std.num.min(a.len(), b.len())
-    for i in 0..n { if a[i] != b[i] { return i } }
-    n
+/// The SHA-256 of `realm.stored` as `zig build realm -Dlib=esnext|web|node` records it. A change to
+/// the engine's builtins, the prelude or `src/lib` records new ones.
+const STORED: [str; 3] = [
+    "c2785d7c0b1f638ce01ae63c6538544533b043e8517676e5b5c47a4e12edeb19",
+    "d569f26e4dba155c031f9e2fa5dfe6de5f975762dd93d9a86f525960c0b5ee67",
+    "9f18d13336debe9dc2459c70ca554c2cf3af40dc6cbaade025d122a98629aeb1",
+]
+
+/// The sum of the image that `name` states, built from the files of the repository.
+fn sum_of(name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { jsimage.Fault } {
+    let scripts = jsimage.library_scripts("..", jsimage.image_named(name)?)?
+    let prelude = jsimage.read("../src/cell/prelude.js")?
+    std.enc.hex_str(std.crypto.sha256(jsimage.record(prelude, "", scripts, jsimage.Locales {})?.stored))
 }
 
-test "the recorded image is the one the Zig tool records" {
-    // `realm` links what `zig build realm` recorded. An image with a library also runs scripts
-    // that `build.zig` joins, which `probes` compare.
-    if realm.LIB != 0 || realm.INTL { return }
+test "each library's image is the one the Zig tool records" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
-        let prelude = std.sys.Fs.read("../src/cell/prelude.js")?
-        let made = jsimage.record(prelude, "", [], jsimage.Locales {})?
-        assert made.engine == realm.ENGINE
-        assert made.prelude.len() == realm.PRELUDE.to_u64()
-        let linked = provide { realm.Linked } { realm.copied_image() }
-        assert first_difference(made.stored, linked) == linked.len()
-        assert made.stored.len() == linked.len()
-        assert made.deferred.is_empty()
+        for i in 0..3 { assert sum_of(jsimage.LIBRARIES[i])? == STORED[i] }
+        // The library's scripts change the image, so a list that lacks one fails above.
+        assert STORED[1] != STORED[2]
+    }
+}
+
+test "an image has a library's name, with or without Intl" {
+    let web = jsimage.image_named("web-intl")?
+    assert web.lib == 1
+    assert web.intl
+    assert !jsimage.image_named("node")?.intl
+    for name in ["", "-intl", "deno", "node-intl-intl"] {
+        let refused = try jsimage.image_named(name)
+        assert refused is .Err(.UnknownImage)
+    }
+}
+
+/// The files that describe an image whose prelude has 40 bytes.
+fn small_files() -> jsimage.Files {
+    let stored: Vec<u8> = Vec.filled(js.engine.STORED_HEAP_OFFSET.to_u64() + 64, 0)
+    for i in 0..40u64 { stored[js.engine.IMAGE_HEADER.to_u64() + i] = 'a' }
+    jsimage.Files { stored, coded: [1, 2, 3], prelude: [9], engine: [0x1f, 0, 0, 0, 0, 0, 0, 0x0a], scripts: [0, 10, 34, 92, 65, 200] }
+}
+
+test "the generated source states the image's places and escapes its scripts" {
+    let out: Vec<u8> = []
+    jsimage.describe(mut out, jsimage.Image { lib: 2, intl: false }, small_files())?
+    let text = std.text.from_utf8_lossy(out)
+    assert text.contains("ENGINE: u64 = 0xa0000000000001f\n")
+    assert text.contains("PRELUDE: u32 = 40\n")
+    assert text.contains("PACKED_PRELUDE: u32 = 3\n")
+    assert text.contains("LIB: u32 = 2\n")
+    assert text.contains("SCRIPTS: [u8; 6] = b\"\\0\\n\\\"\\\\A\\xc8\"\n")
+    let damaged = small_files()
+    damaged.engine.push(0)
+    let refused = try jsimage.describe(mut out, jsimage.Image { lib: 2, intl: false }, damaged)
+    assert refused is .Err(.BadImage)
+}
+
+test "locales are sorted by tag, not by file name" {
+    provide { std.sys.SystemFs } {
+        let tags = jsimage.locale_tags("../src/intl/data")?
+        assert !tags.contains("zones")
+        assert tags.contains("de")
+        for i in 1..tags.len() { assert tags[i - 1] < tags[i] }
     }
 }
 

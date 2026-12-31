@@ -1,0 +1,125 @@
+// Ports tools/pyimage.zig at 6818f0cd.
+//
+// `pyimage OUT` records the Python startup image: it boots a machine, which builds the builtins, runs
+// the prelude and collects, and writes the machine's image. `blood/tools/pylib/pylib.py` then makes
+// it the image that `pylib` holds. A boot never reads that one, so the tool builds with an empty one.
+//
+// The tool checks the image before it writes it. A machine that boots with another working directory,
+// input and host must write the same bytes, so the image holds nothing of the host. A restore must
+// refuse the image with a byte changed. A restored machine must write the image again, then run a
+// probe to the output and the fuel of the booted one.
+//
+// Difference from Zig: the restored machine's fields are compared through the image that it writes,
+// which holds the heap, its counters and the roots, and not one by one.
+namespace pyimage
+
+@derive(Copy)
+enum Fault { Usage, File, Boot, HostDependent, StaleAccepted, Restore, StateMismatch, ProbeFailed, ProbeMismatch }
+
+/// Fuel for the probe that compares a booted machine with a restored one.
+const PROBE_FUEL: u64 = 50_000_000
+
+/// Reads identities, hashes, modules, builtins and a class cache, which a restored machine must
+/// report as a booted one does.
+const PROBE: str = """
+    import sys
+    class Point:
+        __slots__ = ('x',)
+    print(id(object()) - id(object()), hash('startup'), hash((1, 'a')), len(sys.modules))
+    print(sorted(sys.modules), type(__builtins__).__name__, len(dir(__builtins__)))
+    print(sys.intern('a' + 'b') is 'ab', Point.__mro__, [str(n) for n in range(3)])
+    """
+
+fn message_of(fault: Fault) -> str {
+    match fault {
+        .Usage => "usage: pyimage OUT",
+        .File => "pyimage: the image cannot be written",
+        .Boot => "pyimage: a machine did not boot",
+        .HostDependent => "pyimage: the image depends on the host's options",
+        .StaleAccepted => "pyimage: a restore took a changed image",
+        .Restore => "pyimage: a restore refused the image",
+        .StateMismatch => "pyimage: a restored machine writes another image",
+        .ProbeFailed => "pyimage: the probe failed",
+        .ProbeMismatch => "pyimage: a restored machine runs the probe differently",
+    }
+}
+
+fn options() -> python.Options { python.Options { fuel: PROBE_FUEL } }
+
+/// A machine whose host differs from the default one in all that a boot could read.
+fn elsewhere() -> python.Options {
+    python.Options {
+        fuel: PROBE_FUEL,
+        serves: python.Serves { clock: true, files: true, tools: true },
+        argv: [b"/work/main.py".to_vec(), b"--flag".to_vec()],
+        stdin: b"input\n".to_vec(),
+        cwd: b"/work".to_vec(),
+    }
+}
+
+fn booted(move with: python.Options) -> python.Machine fails { Fault } {
+    let m = python.Machine.boot(move with) catch { _ => { fail .Boot } }
+    if !m.vm.stdout.is_empty() || !m.vm.stderr.is_empty() { fail .Boot }
+    m
+}
+
+fn takes(image: [u8]) -> bool {
+    let restored = try python.Machine.restore(options(), image)
+    restored is .Ok(_)
+}
+
+/// Whether a restore refuses the image with one bit changed in its version, its key, the last root
+/// before the heap and two bytes of the heap.
+fn refuses_changes(image: [u8]) -> bool {
+    let copy = image.to_vec()
+    let top = std.bytes.load_u32_le(image, 24).to_u64()
+    for at in [4u64, 8, image.len() - top - 1, image.len() / 2, image.len() - 1] {
+        copy[at] ^= 1
+        if takes(copy) { return false }
+        copy[at] ^= 1
+    }
+    copy == image
+}
+
+/// The probe's output and the fuel it leaves.
+struct Probed { out: Vec<u8>, fuel: u64 }
+
+fn probed(move m: python.Machine) -> Probed fails { Fault } {
+    python.image.bind(mut m.vm) catch { _ => { fail .ProbeFailed } }
+    if !m.start(PROBE, "<probe>") { fail .ProbeFailed }
+    let .Done(end) = m.run(PROBE_FUEL) else { fail .ProbeFailed }
+    if end.status != 0 { fail .ProbeFailed }
+    Probed { out: m.vm.stdout.clone(), fuel: m.vm.fuel }
+}
+
+/// The checked image.
+fn record() -> Vec<u8> fails { Fault } {
+    let first = booted(options())?
+    let image = first.write_image()
+    let other = booted(elsewhere())?
+    if other.write_image() != image { fail .HostDependent }
+    if !refuses_changes(image) { fail .StaleAccepted }
+    let restored = python.Machine.restore(options(), image) catch { _ => { fail .Restore } }
+    if restored.write_image() != image { fail .StateMismatch }
+    let a = probed(first)?
+    let b = probed(restored)?
+    if a.out != b.out || a.fuel != b.fuel || a.out.is_empty() { fail .ProbeMismatch }
+    image
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let args = std.os.args()
+    if args.len() != 1 { fail .Usage }
+    let image = record()?
+    std.sys.Fs.write(args[0], image) catch { _ => { fail .File } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(fault) => {
+            std.sys.Stdio.eprintln(message_of(fault))
+            1
+        },
+    }
+}

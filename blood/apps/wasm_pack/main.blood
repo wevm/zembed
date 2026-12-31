@@ -1,0 +1,301 @@
+// Ports tools/pack.zig, and `prefix` and `unpack` of src/lz.zig, at 6818f0cd.
+//
+// `wasm_pack BASE IN OUT` compresses the active data segments of the linked Wasm module IN, which lie
+// at the address BASE and above, and writes the module to OUT. The start function restores the
+// original bytes before the host can call an export: it is the export `zcc_unpack`, which OUT no
+// longer exports. blood/apps/zembed_cell_wasm/shim.c and blood/capi/js.inc.h hold it.
+//
+// The packed data unpacks in place. It lies at the end of the restored bytes, after a gap that keeps
+// the reader ahead of the writer, and eight bytes at BASE state where it starts and ends.
+namespace wasm_pack
+
+@derive(Copy, Eq, Show)
+pub enum Fault { Usage, File, UnsupportedModule, UnsupportedSegment, MissingStart, NoSavings, DataMismatch }
+
+/// The most bytes a module's data spans.
+const LIMIT: u64 = 64 << 20
+
+fn message_of(fault: Fault) -> str {
+    match fault {
+        .Usage => "usage: wasm_pack BASE IN OUT",
+        .File => "wasm_pack: a file cannot be read or written",
+        .UnsupportedModule => "wasm_pack: the module lacks a section, or has a start function",
+        .UnsupportedSegment => "wasm_pack: a data segment has no constant address in order",
+        .MissingStart => "wasm_pack: the module does not export zcc_unpack",
+        .NoSavings => "wasm_pack: the data does not get smaller",
+        .DataMismatch => "wasm_pack: the packed data does not unpack to the original",
+    }
+}
+
+/// A place in a module's bytes. A read past the end refuses the module.
+struct Reader { at: u64 }
+
+fn Reader.byte(mut r: Reader, bytes: [u8]) -> u8 fails { Fault } {
+    if r.at >= bytes.len() { fail .UnsupportedModule }
+    let b = bytes[r.at]
+    r.at += 1
+    b
+}
+
+fn Reader.take(mut r: Reader, bytes: [u8], n: u64) -> [u8] from { bytes } fails { Fault } {
+    if n > bytes.len() - r.at { fail .UnsupportedModule }
+    r.at += n
+    bytes[r.at - n..r.at]
+}
+
+/// An unsigned LEB128 number of 32 bits.
+fn Reader.number(mut r: Reader, bytes: [u8]) -> u32 fails { Fault } {
+    let out: u64 = 0
+    for i in 0..5u64 {
+        let b = r.byte(bytes)?.to_u64()
+        out |= (b & 127) << 7 * i
+        if b < 128 {
+            if out > 0xFFFF_FFFF { fail .UnsupportedModule }
+            return out.to_u32()
+        }
+    }
+    fail .UnsupportedModule
+}
+
+/// A signed LEB128 number that is not negative, as the address of a segment is.
+fn Reader.address(mut r: Reader, bytes: [u8]) -> u32 fails { Fault } {
+    let from = r.at
+    let out = r.number(bytes)?
+    // The last byte's bit 6 is the sign.
+    if bytes[r.at - 1] & 64 != 0 || r.at - from == 5 && out > 0x7FFF_FFFF { fail .UnsupportedSegment }
+    out
+}
+
+fn push_number(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left > 127 {
+        out.push((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+fn push_address(mut out: Vec<u8>, n: u32) {
+    let left = n
+    while left > 63 {
+        out.push((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+fn push_section(mut out: Vec<u8>, id: u8, body: [u8]) {
+    out.push(id)
+    push_number(mut out, body.len())
+    out.push_bytes(body)
+}
+
+const EXPORT: u8 = 7
+const START: u8 = 8
+const DATA: u8 = 11
+const DATA_COUNT: u8 = 12
+
+/// The module `bytes` with its data packed.
+pub fn packed_module(bytes: [u8], base: u32) -> Vec<u8> fails { Fault } {
+    let r = Reader { at: 0 }
+    let out: Vec<u8> = []
+    out.push_bytes(r.take(bytes, 8)?)
+    let started = false
+    let restored = false
+    while r.at < bytes.len() {
+        let id = r.byte(bytes)?
+        let len = r.number(bytes)?.to_u64()
+        let body = r.take(bytes, len)?
+        match id {
+            EXPORT => {
+                let kept: Vec<u8> = []
+                let index = without_start(mut kept, body)?
+                push_section(mut out, id, kept)
+                let start: Vec<u8> = []
+                push_number(mut start, index.to_u64())
+                push_section(mut out, START, start)
+                started = true
+            },
+            START => { fail .UnsupportedModule },
+            // Bulk memory declares the count of segments, which become the two packed ones.
+            DATA_COUNT => {
+                let count = Reader { at: 0 }
+                if count.number(body)? == 0 { fail .UnsupportedModule }
+                push_section(mut out, id, [2])
+            },
+            DATA => {
+                push_section(mut out, id, packed_data(body, base)?)
+                restored = true
+            },
+            _ => push_section(mut out, id, body),
+        }
+    }
+    if !started || !restored { fail .UnsupportedModule }
+    if out.len() >= bytes.len() { fail .NoSavings }
+    out
+}
+
+/// Copies the exports but `zcc_unpack` to `out` and returns the index of its function.
+fn without_start(mut out: Vec<u8>, body: [u8]) -> u32 fails { Fault } {
+    let r = Reader { at: 0 }
+    let count = r.number(body)?
+    if count == 0 { fail .MissingStart }
+    push_number(mut out, count.to_u64() - 1)
+    let start: Option<u32> = .None
+    for _ in 0..count {
+        let from = r.at
+        let len = r.number(body)?.to_u64()
+        let name = r.take(body, len)?
+        let kind = r.byte(body)?
+        let index = r.number(body)?
+        if name.eq("zcc_unpack") && kind == 0 {
+            start = .Some(index)
+        } else {
+            out.push_bytes(body[from..r.at])
+        }
+    }
+    let .Some(index) = start else { fail .MissingStart }
+    index
+}
+
+/// The memory from `base` that the segments of `body` fill, with zeros between them.
+fn memory_of(body: [u8], base: u32) -> Vec<u8> fails { Fault } {
+    let r = Reader { at: 0 }
+    let memory: Vec<u8> = []
+    let count = r.number(body)?
+    for _ in 0..count {
+        if r.byte(body)? != 0 { fail .UnsupportedSegment }
+        if r.byte(body)? != 0x41 { fail .UnsupportedSegment }
+        let address = r.address(body)?.to_u64()
+        if r.byte(body)? != 0x0B { fail .UnsupportedSegment }
+        if address < base.to_u64() + memory.len() || address - base.to_u64() > LIMIT { fail .UnsupportedSegment }
+        memory.resize_u8(address - base.to_u64(), 0)
+        let len = r.number(body)?.to_u64()
+        memory.push_bytes(r.take(body, len)?)
+    }
+    memory
+}
+
+fn packed_data(body: [u8], base: u32) -> Vec<u8> fails { Fault } {
+    let original = memory_of(body, base)?
+    let packed = pack(original)?
+    let out: Vec<u8> = [2]
+    push_segment(mut out, base, packed.bytes[..8])
+    push_segment(mut out, base + packed.gap.to_u32(), packed.bytes[packed.gap..])
+    out
+}
+
+fn push_segment(mut out: Vec<u8>, address: u32, bytes: [u8]) {
+    out.push(0)
+    out.push(0x41)
+    push_address(mut out, address)
+    out.push(0x0B)
+    push_number(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+/// Bytes of the original's length that unpack to it in place. `gap` is where the stream starts.
+pub struct Packed { bytes: Vec<u8>, gap: u64 }
+
+/// `original` packed, once `unpack` restores every byte of it.
+pub fn pack(original: [u8]) -> Packed fails { Fault } {
+    let stream = js.lz.compress_image(original)
+    let place = prefix(stream)
+    if place.gap < 8 { fail .NoSavings }
+    let bytes = original.to_vec()
+    bytes.put_u32_le(0, place.gap.to_u32())
+    bytes.put_u32_le(4, place.end.to_u32())
+    for i in 8..place.gap { bytes[i] = 0 }
+    for i in place.gap..place.end { bytes[i] = stream[i - place.gap] }
+    let image = bytes.clone()
+    unpack(mut image)
+    if image != original { fail .DataMismatch }
+    Packed { bytes, gap: place.gap }
+}
+
+/// Where a stream lies that unpacks in place, and where its last match ends. The bytes after `end`
+/// stay as they are.
+struct Place { gap: u64, end: u64 }
+
+const MIN_MATCH: u64 = 4
+
+/// The bytes that `nibble` counts, with the bytes at `at` that extend it.
+fn count_at(src: [u8], mut at: u64, nibble: u64) -> u64 {
+    let n = nibble
+    if nibble != 15 { return n }
+    while true {
+        let b = src[at]
+        at += 1
+        n += b.to_u64()
+        if b != 255 { break }
+    }
+    n
+}
+
+fn prefix(src: [u8]) -> Place {
+    let at: u64 = 0
+    let out: u64 = 0
+    let gap: u64 = 0
+    let end: u64 = 0
+    while at < src.len() {
+        let token = src[at].to_u64()
+        at += 1
+        let literals = count_at(src, mut at, token >> 4)
+        at += literals
+        out += literals
+        if at == src.len() { break }
+        at += 2
+        out += MIN_MATCH
+        out += count_at(src, mut at, token & 15)
+        if out > at + gap + (out - end) / 16 {
+            gap = out - at
+            end = out
+        }
+    }
+    assert at == src.len()
+    assert end >= gap
+    Place { gap, end }
+}
+
+/// Restores the bytes that `pack` compressed, as the module's start function does.
+fn unpack(mut data: [u8]) {
+    let at = std.bytes.load_u32_le(data, 0).to_u64()
+    let end = std.bytes.load_u32_le(data, 4).to_u64()
+    let out: u64 = 0
+    while at < end {
+        let token = data[at].to_u64()
+        at += 1
+        let literals = count_at(data, mut at, token >> 4)
+        for i in 0..literals { data[out + i] = data[at + i] }
+        at += literals
+        out += literals
+        let offset = std.bytes.load_u16_le(data, at).to_u64()
+        at += 2
+        let len = MIN_MATCH + count_at(data, mut at, token & 15)
+        // The writer never overtakes the reader.
+        assert out + len <= at
+        for i in 0..len { data[out + i] = data[out + i - offset] }
+        out += len
+    }
+    assert out == end
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let args = std.os.args()
+    if args.len() != 3 { fail .Usage }
+    let base = std.num.parse_u64(args[0]) catch { _ => { fail .Usage } }
+    if base > 0x7FFF_FFFF { fail .Usage }
+    let bytes = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+    let packed = packed_module(bytes, base.to_u32())?
+    std.sys.Fs.write(args[2], packed) catch { _ => { fail .File } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(fault) => {
+            std.sys.Stdio.eprintln(message_of(fault))
+            1
+        },
+    }
+}

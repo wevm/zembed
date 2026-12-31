@@ -95,4 +95,50 @@ out:                                              ; preds = %free, %test
   ret i64 %sum
 }
 
+; The allocator, which a library replaces by the functions below. Each returns what they never return.
+define internal ptr @__blood_wasm_alloc(i32 %size, i32 %align) #1 {
+entry:
+  %none = icmp eq i32 %size, 0
+  br i1 %none, label %end, label %end
+
+end:                                              ; preds = %entry, %entry
+  ret ptr null
+}
+
+define internal void @__blood_wasm_free(ptr %0) #1 {
+  ret void
+}
+
+define ptr @realloc(ptr %0, i32 %1) #1 {
+  ret ptr null
+}
+
+@heap_sum = internal global i32 0
+
+define hidden ptr @zembed_heap_alloc(i32 %size, i32 %align) #1 {
+  %both = mul i32 %size, %align
+  %at = inttoptr i32 %both to ptr
+  ret ptr %at
+}
+
+define hidden void @zembed_heap_free(ptr %at) #1 {
+  %address = ptrtoint ptr %at to i32
+  store i32 %address, ptr @heap_sum
+  ret void
+}
+
+define hidden ptr @zembed_heap_realloc(ptr %at, i32 %size) #1 {
+  %moved = getelementptr i8, ptr %at, i32 %size
+  ret ptr %moved
+}
+
+; Allocates, grows and frees a block, and returns the address it freed.
+define i32 @hosted(i32 %size) {
+  %at = call ptr @__blood_wasm_alloc(i32 %size, i32 16)
+  %grown = call ptr @realloc(ptr %at, i32 5)
+  call void @__blood_wasm_free(ptr %grown)
+  %sum = load i32, ptr @heap_sum
+  ret i32 %sum
+}
+
 attributes #1 = { noinline nounwind }

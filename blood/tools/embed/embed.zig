@@ -1,10 +1,14 @@
-//! Writes the Blood files that hold the engine's JavaScript and the constants Zig derives from
-//! its own types: `blood/js/engine/builtins_js.blood`, `modules_js.blood` and `layout.blood`.
-//! Run it from the repository root after a change to `src/`:
+//! Writes the Blood files that hold the engine's JavaScript and what derives from it:
+//! `blood/js/engine/builtins_js.blood`, `modules_js.blood` and `layout.blood`. Run it from the
+//! repository root after a change to `src/builtins.js` or `src/modules.js`:
 //!
-//! zig run -OReleaseSafe --dep js -Mroot=blood/tools/embed/embed.zig -Mjs=src/zembed.zig
+//! zig run -OReleaseSafe blood/tools/embed/embed.zig -- [LAYOUT]
+//!
+//! LAYOUT is the digest of the engine's representation in hexadecimal. A change to a layout, an
+//! opcode or a format version needs a new one, which `js.layout` of src/zembed.zig derives while the
+//! Zig engine is the oracle. Without it, the file keeps its own. A stale digest changes the realm's
+//! digest, so the tests of blood/apps/jsimage and of the cell's checkpoints fail.
 const std = @import("std");
-const js = @import("js");
 const Writer = std.Io.Writer;
 
 const directory = "blood/js/engine/";
@@ -23,6 +27,11 @@ pub fn main(init: std.process.Init) !void {
     const cwd = std.Io.Dir.cwd();
     const builtins = try cwd.readFileAlloc(init.io, "src/builtins.js", arena, .unlimited);
     const modules = try cwd.readFileAlloc(init.io, "src/modules.js", arena, .unlimited);
+    const args = try init.minimal.args.toSlice(arena);
+    const layout = if (args.len > 1)
+        try std.fmt.parseInt(u64, args[1], 16)
+    else
+        try layoutOf(try cwd.readFileAlloc(init.io, directory ++ "layout.blood", arena, .unlimited));
     try embed(init, arena, "builtins", "BUILTINS_JS", builtins);
     try embed(init, arena, "modules", "MODULES_JS", modules);
 
@@ -36,13 +45,21 @@ pub fn main(init: std.process.Init) !void {
         \\/// Zig types. A checkpoint's fingerprint covers it, so both engines state the same one.
         \\
     );
-    try w.print("pub const LAYOUT: u64 = 0x{x}\n\n", .{js.layout});
+    try w.print("pub const LAYOUT: u64 = 0x{x}\n\n", .{layout});
     try w.writeAll("// Where each guarded function starts in `builtins.js`, as its code's `text_start`.\n");
     inline for (starts) |entry| {
         const at = std.mem.indexOf(u8, builtins, entry[1]) orelse return error.FunctionNotFound;
         try w.print("pub const {s}: u32 = {d}\n", .{ entry[0], at });
     }
     try cwd.writeFile(init.io, .{ .sub_path = directory ++ "layout.blood", .data = out.written() });
+}
+
+/// The digest that the committed file states.
+fn layoutOf(text: []const u8) !u64 {
+    const name = "LAYOUT: u64 = 0x";
+    const at = (std.mem.indexOf(u8, text, name) orelse return error.LayoutNotFound) + name.len;
+    const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse return error.LayoutNotFound;
+    return std.fmt.parseInt(u64, text[at..end], 16);
 }
 
 fn embed(init: std.process.Init, arena: std.mem.Allocator, comptime file: []const u8, name: []const u8, bytes: []const u8) !void {

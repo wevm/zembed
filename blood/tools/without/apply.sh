@@ -15,11 +15,11 @@ case $2 in py) exit 0 ;; none | sh) ;; *) echo "without: no interpreters named $
 # The shell calls Python's DEFLATE codec, so its files stay. A package's own programs go with it.
 mkdir "$tree/python.new"
 mv "$tree/python/package.blood" "$tree/python/deflate" "$tree/python.new"
-rm -rf "$tree/python" "$tree/apps/py_probe"
+rm -rf "$tree/python" "$tree/apps/py_probe" "$tree/apps/pyimage"
 mv "$tree/python.new" "$tree/python"
 cp "$here/python.blood" "$tree/python/core.blood"
 cp "$here/python_host.blood" "$tree/python/host.blood"
-sed -i 's#"apps/py_probe", ##' "$tree/workspace.blood"
+sed -i 's#"apps/py_probe", ##; s#"apps/pyimage", ##' "$tree/workspace.blood"
 [ "$2" = none ] || exit 0
 mv "$tree/shell/package.blood" "$tree/shell.package"
 rm -rf "$tree/shell" "$tree/apps/shell_probe"

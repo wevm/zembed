@@ -18,7 +18,9 @@
 //!
 //! `ZEMBED_LINK_EXPORTS` names a file with one export a line. The module exports those functions and
 //! no other, so the optimizer drops what only Blood's own exports reach, such as the last trap's
-//! record. `ZEMBED_LINK_EXTRA` names bitcode that links with the program.
+//! record. `ZEMBED_LINK_EXTRA` names bitcode that links with the program. `ZEMBED_LINK_ARCHIVE` names
+//! a static library that receives the objects of the last link, for a program that has an allocator of
+//! its own (`blood/capi/heap.inc.h`).
 //!
 //! It gives the module the 16 MiB stack that `cellWasm` in `build.zig` gives the Zig module, since
 //! `ld_flags` admits no stack size. `link --self-test` runs each edit on a small module.
@@ -182,7 +184,12 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     const listed = tools.init.environ_map.get("ZEMBED_LINK_EXPORTS") orelse return error.MissingExports;
     var names = std.mem.tokenizeScalar(u8, try tools.read(listed), '\n');
     while (names.next()) |name| try rest.append(tools.arena, try tools.arena.print("--export={s}", .{name}));
-    if (bitcode.items.len == 0) return tools.run("wasm-ld", rest.items);
+    const archive = tools.init.environ_map.get("ZEMBED_LINK_ARCHIVE");
+    if (bitcode.items.len == 0) {
+        try tools.run("wasm-ld", rest.items);
+        if (archive) |path| try pack(tools, rest.items, try tools.read(listed), path);
+        return;
+    }
 
     // Blood keeps the module of this link when its own edit fails, without a word. That module then
     // lacks the second optimization, so `out` holds no module until Blood writes one.
@@ -195,6 +202,7 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     _ = try editText(tools, joined, text, hideExports);
     if (try editText(tools, text, text, inlineLoop) == 0) return error.NoLoop;
     if (try editText(tools, text, text, trapAtOnce) == 0) return error.NoTrap;
+    if (archive != null and try editText(tools, text, text, hostMemory) != hosted.len) return error.NoAllocator;
     try tools.run("llvm-as", &.{ text, "-o", edited });
     try tools.run("wasm-ld", try concat(tools, rest.items, &.{edited}));
     try std.Io.Dir.cwd().deleteFile(tools.init.io, out);
@@ -207,6 +215,101 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     const drops = try editText(tools, small, small, dropBuffers);
     try tools.run("opt", &.{ small, passes, "-o", whole });
     std.debug.print("link: {d} drops in one call\n", .{drops});
+}
+
+/// Archives the objects among `args` as one, which must leave the memory above `__heap_base` alone.
+/// Every symbol but the exports turns local, so a program may link its own `malloc` or `memcpy`.
+fn pack(tools: *const Tools, args: []const []const u8, exports: []const u8, path: []const u8) !void {
+    var command: std.ArrayList([]const u8) = .empty;
+    const whole = try tools.path("whole.o");
+    try command.appendSlice(tools.arena, &.{ "-r", "-o", whole });
+    for (args) |arg| {
+        if (!std.mem.endsWith(u8, arg, ".o") or arg[0] == '-') continue;
+        try command.append(tools.arena, arg);
+    }
+    if (command.items.len == 3) return error.NoObject;
+    try tools.run("wasm-ld", command.items);
+    const object = try tools.arena.dupe(u8, try tools.read(whole));
+    if (std.mem.indexOf(u8, object, "__heap_base") != null) return error.OwnsMemory;
+    if (try keepExports(object, exports) == 0) return error.NoSymbol;
+    try tools.write(whole, object);
+    try tools.run("llvm-ar", &.{ "rcsD", path, whole });
+}
+
+/// Reads the numbers and names of a Wasm object, which `wasm-ld` wrote.
+const Cursor = struct {
+    bytes: []u8,
+    at: usize = 0,
+
+    fn byte(cursor: *Cursor) !u8 {
+        if (cursor.at >= cursor.bytes.len) return error.UnreadableObject;
+        defer cursor.at += 1;
+        return cursor.bytes[cursor.at];
+    }
+
+    fn number(cursor: *Cursor) !u32 {
+        var value: u32 = 0;
+        for (0..5) |place| {
+            const next = try cursor.byte();
+            value |= @as(u32, next & 0x7f) << @intCast(7 * place);
+            if (next < 0x80) return value;
+        }
+        return error.UnreadableObject;
+    }
+
+    fn take(cursor: *Cursor, len: u32) ![]u8 {
+        if (len > cursor.bytes.len - cursor.at) return error.UnreadableObject;
+        defer cursor.at += len;
+        return cursor.bytes[cursor.at..][0..len];
+    }
+};
+
+/// Gives each symbol that `object` defines, and that `exports` lacks, local binding in the symbol table
+/// of its "linking" section (WebAssembly/tool-conventions, Linking.md). Returns the symbols changed.
+fn keepExports(object: []u8, exports: []const u8) !u32 {
+    const weak = 1;
+    const local = 2;
+    const undefined_symbol = 0x10;
+    const explicit_name = 0x40;
+    var sections: Cursor = .{ .bytes = object, .at = 8 };
+    const table = search: while (sections.at < object.len) {
+        const custom = try sections.byte() == 0;
+        var section: Cursor = .{ .bytes = try sections.take(try sections.number()) };
+        if (!custom or !std.mem.eql(u8, try section.take(try section.number()), "linking")) continue;
+        _ = try section.number();
+        while (section.at < section.bytes.len) {
+            const kind = try section.byte();
+            const part = try section.take(try section.number());
+            if (kind == 8) break :search part;
+        }
+    } else return error.NoSymbol;
+    var symbols: Cursor = .{ .bytes = table };
+    var changed: u32 = 0;
+    for (0..try symbols.number()) |_| {
+        const kind = try symbols.byte();
+        const place = symbols.at;
+        const flags = try symbols.number();
+        const defined = flags & undefined_symbol == 0;
+        if (kind == 3) {
+            _ = try symbols.number();
+            continue;
+        }
+        if (kind != 1) _ = try symbols.number();
+        if (kind != 1 and !defined and flags & explicit_name == 0) continue;
+        const name = try symbols.take(try symbols.number());
+        if (kind == 1 and defined) for (0..3) |_| {
+            _ = try symbols.number();
+        };
+        if (!defined or flags & local != 0) continue;
+        var kept = std.mem.tokenizeScalar(u8, exports, '\n');
+        while (kept.next()) |known| {
+            if (std.mem.eql(u8, known, name)) break;
+        } else {
+            table[place] = table[place] & ~@as(u8, weak) | local;
+            changed += 1;
+        }
+    }
+    return changed;
 }
 
 fn concat(tools: *const Tools, a: []const []const u8, b: []const []const u8) ![]const []const u8 {
@@ -259,6 +362,50 @@ fn trapAtOnce(_: Allocator, text: []const u8, w: *Writer) !u32 {
         \\}
         \\
     );
+    return changed;
+}
+
+/// What Blood's allocator calls in a library, each with the parameters of its definition.
+const hosted = [_]struct { name: []const u8, parameters: []const u8, body: []const u8 }{
+    .{
+        .name = "@__blood_wasm_alloc(",
+        .parameters = "i32 %size, i32 %align",
+        .body = "  %at = tail call ptr @zembed_heap_alloc(i32 %size, i32 %align)\n  ret ptr %at\n",
+    },
+    .{
+        .name = "@__blood_wasm_free(",
+        .parameters = "ptr %at",
+        .body = "  tail call void @zembed_heap_free(ptr %at)\n  ret void\n",
+    },
+    .{
+        .name = "@realloc(",
+        .parameters = "ptr %at, i32 %size",
+        .body = "  %moved = tail call ptr @zembed_heap_realloc(ptr %at, i32 %size)\n  ret ptr %moved\n",
+    },
+};
+
+/// Makes Blood's allocator call the functions of `heap.inc.h`. Returns the functions changed.
+fn hostMemory(_: Allocator, text: []const u8, w: *Writer) !u32 {
+    var changed: u32 = 0;
+    var inside = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (inside) {
+            inside = !std.mem.eql(u8, line, "}");
+            continue;
+        }
+        const function = for (hosted) |function| {
+            if (std.mem.startsWith(u8, line, "define ") and std.mem.indexOf(u8, line, function.name) != null) break function;
+        } else {
+            try w.print("{s}\n", .{line});
+            continue;
+        };
+        const open = std.mem.indexOf(u8, line, function.name).? + function.name.len;
+        const close = closing(line, open - 1) orelse return error.UnreadableFunction;
+        try w.print("{s}{s}{s}\n{s}}}\n", .{ line[0..open], function.parameters, line[close..], function.body });
+        inside = true;
+        changed += 1;
+    }
     return changed;
 }
 
@@ -602,6 +749,7 @@ const check =
     \\equal(e.told(0n, 0n), 0n);
     \\equal(e.told(0n, 9n), 1n);
     \\equal(e.checked(9), 0);
+    \\equal(e.hosted(3), 53);
     \\let trapped = false;
     \\try { e.checked(10); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
     \\equal(trapped, true);
@@ -613,12 +761,22 @@ fn selfTest(tools: *const Tools) !void {
     const source = try tools.path("self.ll");
     try tools.write(source, @embedFile("self.ll"));
     if (try editText(tools, source, source, trapAtOnce) != 1) return error.TrapNotAtOnce;
+    if (try editText(tools, source, source, hostMemory) != hosted.len) return error.NoAllocator;
     if (try editText(tools, source, source, dropBuffers) != 2) return error.DropNotMoved;
     if (std.mem.indexOf(u8, try tools.read(source), "@zembed_drop_header(ptr %header)") == null) return error.DropNotMoved;
     try tools.run("opt", &.{ source, "-S", passes, "-o", source });
     const object = try tools.path("self.o");
     const module = try tools.path("self.wasm");
     try tools.run("llc", &.{ "-O2", "-filetype=obj", "-mattr=" ++ features, source, "-o", object });
+    // A symbol left out of the library's exports stays callable inside it alone.
+    const library = try tools.path("self.a");
+    try pack(tools, &.{object}, "checked\n", library);
+    try tools.run("wasm-ld", &.{ library, "--no-entry", "--export=checked", "-o", module });
+    const linker = try tools.arena.print("{s}/wasm-ld", .{tools.bin});
+    const outside = try std.process.run(tools.arena, tools.init.io, .{
+        .argv = &.{ linker, library, "--no-entry", "--export=dropped", "-o", module },
+    });
+    if (std.mem.indexOf(u8, outside.stderr, "not found: dropped") == null) return error.SymbolNotLocal;
     try tools.run("wasm-ld", &.{ object, "--no-entry", "--export-all", "-o", module });
     const result = try std.process.run(tools.arena, tools.init.io, .{
         .argv = &.{ "node", "-e", check, module },

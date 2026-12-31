@@ -7,12 +7,12 @@
 #   x86_64-unknown-linux-gnu    x86_64-apple-darwin     x86_64-pc-windows-msvc     macos-arm64
 #   aarch64-unknown-linux-gnu   aarch64-apple-darwin    aarch64-pc-windows-msvc    macos-x86_64
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
-#   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
+#   aarch64-unknown-linux-musl  ios-arm64-simulator
 #
-# Run it from anywhere, on Linux or a Mac, after `zig build realm`, blood/tools/realm/realm.zig and
-# blood/tools/pylib/pylib.py, the first two of which select the image the library holds. It needs the
-# pinned `blood` (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's
-# and Microsoft's SDKs, and LLVM 22's tools.
+# Run it from anywhere, on Linux or a Mac, after `blood/tools/images.sh realm IMAGE`, which selects the
+# image the library holds, and `blood/tools/images.sh python`. It needs the pinned `blood`
+# (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's and Microsoft's
+# SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
 # sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
 set -eu
@@ -40,8 +40,8 @@ ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.
 x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
 aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
 wasm32-unknown-unknown)
-  case ${ZEMBED_INTERPRETERS:-none} in none) module=core ;; *) module=core-$ZEMBED_INTERPRETERS ;; esac
-  exec "$tools/wasm/build.sh" "$module" "$out"
+  case ${ZEMBED_INTERPRETERS:-py} in none) kind=lib ;; *) kind=lib-${ZEMBED_INTERPRETERS:-py} ;; esac
+  exec "$tools/wasm/build.sh" "$kind" "$out"
   ;;
 *) echo "release: no library for target $1" >&2; exit 1 ;;
 esac
@@ -79,6 +79,9 @@ if [ $format = elf ]; then
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
     export BLOOD_CC="$work/cc/clang"
+  elif [ "${target##*-}" = musl ] && [ "$(uname -m)" != "$arch" ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
+    "$tools/link/musl" "$triple" "$work/musl"
+    export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
   (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"

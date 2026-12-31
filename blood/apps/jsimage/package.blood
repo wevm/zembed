@@ -1,9 +1,8 @@
-/// The program `jsimage`, which records a realm image as the Zig build's tool does.
+/// The program `jsimage`, which records a realm image as the Zig build does and writes what `realm` links.
 Package {
     name: "jsimage"
     entry: "jsimage.main"
     caps: [.Env, .Fs, .Stdio]
     ffi: Ffi {}
     deps: [Dep { name: "intl" }, Dep { name: "js" }]
-    test_deps: [Dep { name: "realm", allow_ffi: true }]
 }
