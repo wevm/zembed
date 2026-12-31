@@ -620,16 +620,55 @@ diff -r /tmp/regr-zig /tmp/regr-blood
 # Drawn inputs of `fuzz-python`: 1,000 for each of the seeds 0 to 99, then the same for `run` and `lzma`.
 python3 blood/tools/pyprobe/fuzz.py /tmp/py-zig /tmp/py-blood compile 1000 0 99
 
-# The shell and Python schedules of `sim-durability` and `sim-budget`, over the C library of each engine.
+# All schedules of `sim-durability` and `sim-budget`, over the C library of each engine.
 zig build core --prefix /tmp/core
 blood/tools/release.sh x86_64-unknown-linux-gnu /tmp/core/blood.a
 cc -shared -o /tmp/zig.so -Wl,--whole-archive /tmp/core/lib/libzembedcore.a -Wl,--no-whole-archive
 cc -shared -o /tmp/blood.so -Wl,--whole-archive /tmp/core/blood.a -Wl,--no-whole-archive -lm -lpthread
 for engine in zig blood; do
-  python3 blood/tools/pyprobe/sims.py /tmp/$engine.so durability 0 62 --trace > /tmp/$engine.sim
+  python3 blood/tools/pyprobe/sims.py /tmp/$engine.so durability 0 129 --trace > /tmp/$engine.sim
   python3 blood/tools/pyprobe/sims.py /tmp/$engine.so budget 0 90 --trace >> /tmp/$engine.sim
 done
 diff /tmp/zig.sim /tmp/blood.sim
+```
+
+### Checks that run without Zig
+
+- **`tools/reference.sh [reference|recorders]` builds the frozen Zig engine**, release v0.46.1, in `~/.cache/zembed-reference` and prints the folder of its programs. Never change that engine. A second run builds nothing.
+- **`tests/replay` holds recordings of that engine.** `conform --replay` compares the Blood engine with them. The change that first alters fuel, the spec version or the heap's layout on purpose replaces the files it reaches.
+- **`python3 tools/tables.py --check` compares ten generated Blood tables with their sources.** Run it without `--check` after a source changes. A new native adds its line to `blood/tools/pylib/natives.txt`.
+- **A change to the engine's representation needs a new `LAYOUT`.** Append its pair in `js/engine/layout_tests.blood`, and never edit a pair that shipped.
+- **Set a cell's threshold through `vm.set_collect_after`.** A direct write to `collect_after` leaves `leave_after` stale.
+- **A loaded machine times out slow test262 files.** Run them alone with `conform --test ROOT NAME --all` before reading a timeout as a failure.
+- **Run checks with `repo run GROUP`.** Without a name it lists the groups, and `--show` prints their commands. Add a group as one line of `blood/apps/repo/groups.blood`.
+- **Add a shared code, name or bound to `src/abi/contract.blood`, then run `repo abi`.** Until the Zig tree goes, `contract.zon` needs the same edit. `repo run tidy` fails on a stale table.
+- **Plant bugs with `repo mutate TABLE [--only ID]`.** A mutant that does not build is a miss.
+- **`repo tlc JAVA JAR [--full] [-j N] [CONFIG...]` checks the TLA+ models.** When a Blood model's state count moves, update `COUNTS` in `blood/apps/repo/tlc.blood`.
+- **Name a law's Blood test as `blood:FOLDER/FILE#NAME`.**
+
+```sh
+# Each program, built once: conform, js_sim, corpus and repo.
+for app in conform js_sim corpus repo; do (cd blood && blood build apps/$app --release -o /tmp/$app); done
+
+# JavaScript: drawn cells, forged snapshots, type erasure and the fuel model.
+/tmp/js_sim sim 0 400
+/tmp/js_sim thaw 0 1000
+/tmp/js_sim types 0 5000
+/tmp/js_sim fuel $LEAN $FUEL_LEAN
+
+# test262, the recorded replies and the Intl cases. $NODE_CELL links the node-intl image.
+/tmp/conform suite vendor/test262 tests/test262/zembed-failures.txt
+/tmp/conform jsdiff $CELL tests/js --departures tests/js/departures.txt
+/tmp/conform intl $NODE_CELL tests/intl
+
+# Each release's checkpoints. ZEMBED_CHECKPOINTS_WRITE=1 writes a new version's files.
+(cd blood && blood test sdk/release_tests.blood)
+
+# The shell and Python corpora, and CPython's tests. Flags: --only P,.. --jobs N --shard K/N --update.
+/tmp/corpus shell tests/shell
+/tmp/corpus python tests/python
+/tmp/corpus regrtest tests/python/regrtest $LIB --shard 0/20 --out /tmp/regr-blood
+/tmp/corpus gen script 1 20
 ```
 
 ## Host APIs
