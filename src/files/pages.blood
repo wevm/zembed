@@ -10,7 +10,11 @@ const PAGE: u64 = 4096
 const STRIDE: u64 = 128
 const RANKS: u64 = 32
 const SLAB_PAGES: u32 = 64
-const SLAB_BYTES: u64 = 262144
+/// The bytes before a slab's first page. Allocators place a slab a few bytes behind a page of the
+/// machine, and a host's buffer often starts at one. A copy between two addresses that agree but
+/// for a few of their low 12 bits waits for its own stores, so the pages start half a page later.
+const LEAD: u64 = 2048
+const SLAB_BYTES: u64 = 264192
 const NO_PAGE: u32 = 0xFFFFFFFF
 pub const MAX_PAGES: u32 = 16384
 
@@ -38,7 +42,7 @@ pub fn Space.new() -> Space {
 priv fn slab_of(page: u32) -> u64 { (page >> 6).to_u64() }
 
 @inline
-priv fn page_at(page: u32) -> u64 { (page & 63).to_u64() * PAGE }
+priv fn page_at(page: u32) -> u64 { LEAD + (page & 63).to_u64() * PAGE }
 
 /// `len` bytes from `offset` of `page`, which may run on into the pages after it.
 @inline
