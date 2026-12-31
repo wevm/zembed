@@ -308,6 +308,14 @@ priv fn suspended_class(flags: u32) -> Option<python.Cls> {
     .None
 }
 
+/// Whether a call with `named` keywords and `count` other arguments gives each parameter its argument,
+/// with nothing to pack, to name or to take from the defaults.
+@inline
+priv fn takes_as_given(lay: python.code.Layout, named: u32, count: u64) -> bool {
+    let packs = python.code.FLAGS_VARARGS | python.code.FLAGS_VARKEYWORDS
+    named == 0 && lay.kwonly == 0 && lay.flags & packs == 0 && count == lay.argcount.to_u64()
+}
+
 /// Bind arguments to a fresh frame for `func`. A generator function returns its generator.
 pub fn call_function(
     mut vm: python.Vm, func: u32, self_: python.Value, a: Args,
@@ -322,14 +330,22 @@ pub fn call_function(
     }
     let c = vm.heap.get(func, python.FN_CODE).as_ref()
     let lay = vm.layout_of(c)
-    let frame = new_frame(mut vm, c, vm.heap.get(func, python.FN_GLOBALS).as_ref(), python.NONE)?
+    let frame = frame_of(mut vm, c, lay, vm.heap.get(func, python.FN_GLOBALS).as_ref(), python.NONE)?
     let args = a
     if self_ != python.EMPTY {
         assert a.self_ == python.EMPTY
         args.self_ = self_
     }
-    bind(mut vm, func, c, lay, frame, args)?
-    fill_cells(mut vm, c, frame, vm.heap.get(func, python.FN_CLOSURE))?
+    if takes_as_given(lay, a.names.n, args.count()) {
+        let locals = vm.heap.values(frame).from(lay.locals_base)
+        let bound = python.bit(args.self_ != python.EMPTY)
+        if bound != 0 { vm.heap.put(locals, 0, args.self_) }
+        vm.copy_values(locals.sub(bound, lay.argcount), args.pos)
+    } else {
+        bind(mut vm, func, c, lay, frame, args)?
+    }
+    let closure = vm.heap.get(func, python.FN_CLOSURE)
+    if lay.ncells != 0 || closure != python.NONE { fill_cells(mut vm, c, lay, frame, closure)? }
     let name = vm.heap.get(func, python.FN_NAME)
     let qualname = vm.heap.get(func, python.FN_QUALNAME)
     let .Some(g) = lazy_result(mut vm, frame, lay.flags, name, qualname)? else { return .Frame(frame) }
@@ -354,8 +370,15 @@ pub fn lazy_result(
 
 /// A frame for code `c`. Its handler blocks, locals and cells start as `EMPTY`,
 /// and its value stack stays unwritten, since nothing reads above the stack pointer.
+@inline
 pub fn new_frame(mut vm: python.Vm, c: u32, globals: u32, locals: python.Value) -> u32 fails { python.Error } {
-    let lay = vm.layout_of(c)
+    frame_of(mut vm, c, vm.layout_of(c), globals, locals)?
+}
+
+/// `new_frame` for the code `c` with the layout `lay`.
+priv fn frame_of(
+    mut vm: python.Vm, c: u32, lay: python.code.Layout, globals: u32, locals: python.Value,
+) -> u32 fails { python.Error } {
     let frame = vm.heap.alloc_uninit(.Frame, vm.class(.Frame), lay.frame_size)?
     let v = vm.heap.values(frame)
     assert v.n == lay.frame_size
@@ -542,8 +565,9 @@ priv fn too_many(mut vm: python.Vm, func: u32, c: u32, n: TooMany) -> python.Err
 }
 
 /// Creates the frame's cells for `c`'s cell variables and stores the closure's cells after them.
-pub fn fill_cells(mut vm: python.Vm, c: u32, frame: u32, closure: python.Value) fails { python.Error } {
-    let lay = vm.layout_of(c)
+pub fn fill_cells(
+    mut vm: python.Vm, c: u32, lay: python.code.Layout, frame: u32, closure: python.Value,
+) fails { python.Error } {
     let vals = vm.heap.values(frame)
     let params = vm.heap.get(c, python.C_CELL_PARAMS)
     for i in 0..lay.ncells {

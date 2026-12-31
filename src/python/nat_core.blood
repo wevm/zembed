@@ -1166,7 +1166,7 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
     let f = python.call.new_frame(mut vm, code, g.as_ref(), if l == g { python.NONE } else { l })?
     let closure = if is_eval { python.NONE } else { python.natives.opt(vm, a, 3, b"closure", python.NONE) }
     check_closure(mut vm, code, closure)?
-    python.call.fill_cells(mut vm, code, f, closure)?
+    python.call.fill_cells(mut vm, code, vm.layout_of(code), f, closure)?
     // The code of a generator function runs only when its generator does.
     let flags = vm.code_int(code, python.C_FLAGS)
     let own = vm.heap.get(code, python.C_NAME)
