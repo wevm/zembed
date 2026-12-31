@@ -359,19 +359,24 @@ priv fn Parser.decorated(mut p: Parser) -> u32 fails { python.Error } {
     fail p.fail_(b"invalid syntax")
 }
 
+/// An `if` and its `elif`s. Each `elif` is an `if` alone in the `else` of the one before it, so the
+/// nodes come from the last to the first, and a chain of any length needs a small stack.
 priv fn Parser.if_stmt(mut p: Parser) -> u32 fails { python.Error } {
-    let line = Parser.at(p.advance()?)
-    let cond = p.named_expression()?
-    let body = p.block()?
-    let else_body: python.List<u32> = python.List { at: 0, n: 0 }
-    if p.is_word(b"elif") {
-        let nested = p.if_stmt()?
-        let list = p.a.list_ids([nested])
-        else_body = list
-    } else if p.take_word(b"else")? {
-        else_body = p.block()?
+    let open: Vec<(ParserPos, u32, python.List<u32>)> = []
+    loop {
+        let line = Parser.at(p.advance()?)
+        let cond = p.named_expression()?
+        open.push((line, cond, p.block()?))
+        if !p.is_word(b"elif") { break }
     }
-    p.stmt(line, .If(python.ast.StmtIf { cond, body, else_body }))
+    let else_body: python.List<u32> = python.List { at: 0, n: 0 }
+    if p.take_word(b"else")? { else_body = p.block()? }
+    loop {
+        let (line, cond, body) = python.must(open.try_pop())
+        let s = p.stmt(line, .If(python.ast.StmtIf { cond, body, else_body }))
+        if open.is_empty() { return s }
+        else_body = p.a.list_ids([s])
+    }
 }
 
 priv fn Parser.while_stmt(mut p: Parser) -> u32 fails { python.Error } {
@@ -1328,53 +1333,58 @@ priv fn binary_op(text: [u8]) -> Option<(u32, python.ast.BinOp)> {
     }
 }
 
-const BINARY_LEVELS: u32 = 6
-
 priv fn Parser.bitwise_or(mut p: Parser) -> u32 fails { python.Error } { p.binary(0)? }
 
-priv fn Parser.binary(mut p: Parser, level: u32) -> u32 fails { python.Error } {
-    if level == BINARY_LEVELS { return p.factor()? }
-    let left = p.binary(level + 1)?
+/// Operands joined by operators of precedence `least` and tighter. One loop reads every level, so a
+/// parenthesis inside a parenthesis takes one frame here and not one for each level.
+priv fn Parser.binary(mut p: Parser, least: u32) -> u32 fails { python.Error } {
+    let left = p.factor()?
     while p.tok.kind == .Op {
-        let .Some(found) = binary_op(p.a.view(p.tok.text)) else { break }
-        if found.0 != level { break }
+        let .Some((level, op)) = binary_op(p.a.view(p.tok.text)) else { break }
+        if level < least { break }
         let line = Parser.start_of(p.a, left)
         let _ = p.advance()?
         let right = p.binary(level + 1)?
-        left = p.new(line, .Binop(python.ast.ExprBinop { op: found.1, left, right }))?
+        left = p.new(line, .Binop(python.ast.ExprBinop { op, left, right }))?
     }
     left
 }
 
-priv fn Parser.factor(mut p: Parser) -> u32 fails { python.Error } {
-    let line = p.here()
-    let op: Option<python.ast.UnaryOp> = if p.is_op(b"-") {
-        .Some(.Neg)
-    } else if p.is_op(b"+") {
-        .Some(.Pos)
-    } else if p.is_op(b"~") {
-        .Some(.Invert)
-    } else {
-        .None
-    }
-    if op is .Some(o) {
-        let _ = p.advance()?
-        p.deeper()?
-        let result = p.new(line, .Unary(python.ast.ExprUnary { op: o, operand: p.factor()? }))?
-        p.nest -= 1
-        return result
-    }
-    p.power()?
+/// A prefix operator, or the base of a `**`, whose operand comes next.
+priv enum Prefix { Unary(python.ast.UnaryOp), Power(u32) }
+
+priv fn Parser.sign(p: Parser) -> Option<python.ast.UnaryOp> {
+    if p.is_op(b"-") { return .Some(.Neg) }
+    if p.is_op(b"+") { return .Some(.Pos) }
+    if p.is_op(b"~") { return .Some(.Invert) }
+    .None
 }
 
-priv fn Parser.power(mut p: Parser) -> u32 fails { python.Error } {
-    let line = p.here()
-    let base = p.await_primary()?
-    if !p.take_op(b"**")? { return base }
-    p.deeper()?
-    let result = p.new(line, .Binop(python.ast.ExprBinop { op: .Pow, left: base, right: p.factor()? }))?
-    p.nest -= 1
-    result
+/// Signs and powers. Both bind to the operand on their right, so they wait in `open` until it ends.
+priv fn Parser.factor(mut p: Parser) -> u32 fails { python.Error } {
+    let open: Vec<(ParserPos, Prefix)> = []
+    let e: u32 = 0
+    loop {
+        let line = p.here()
+        if p.sign() is .Some(op) {
+            let _ = p.advance()?
+            p.deeper()?
+            open.push((line, .Unary(op)))
+            continue
+        }
+        e = p.await_primary()?
+        if !p.take_op(b"**")? { break }
+        p.deeper()?
+        open.push((line, .Power(e)))
+    }
+    while open.try_pop() is .Some((line, prefix)) {
+        e = p.new(line, match prefix {
+            .Unary(op) => .Unary(python.ast.ExprUnary { op, operand: e }),
+            .Power(base) => .Binop(python.ast.ExprBinop { op: .Pow, left: base, right: e }),
+        })?
+        p.nest -= 1
+    }
+    e
 }
 
 priv fn Parser.await_primary(mut p: Parser) -> u32 fails { python.Error } {
