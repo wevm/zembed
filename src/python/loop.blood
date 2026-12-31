@@ -550,34 +550,37 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         let arg = (word >> 32).to_u32()
         let op: python.code.Op = OPS[word & 0xFF]
         if fuel > fast_floor {
-            match vm.framed(op, w, pc, sp, arg) {
-                0 => {},
-                cost => {
-                    fuel -= cost
-                    w = vm.window()
-                    pc = w.saved_pc(vm)
-                    sp = w.saved_sp(vm)
-                    continue
+            match op {
+                .BinaryOp | .InplaceOp | .CompareOp | .ForIter | .Send | .LoadAttr => {
+                    let cost = vm.framed(op, w, pc, sp, arg)
+                    if cost != 0 {
+                        fuel -= cost
+                        w = vm.window()
+                        pc = w.saved_pc(vm)
+                        sp = w.saved_sp(vm)
+                        continue
+                    }
                 },
-            }
-            if op == .BuildSlice && fuel >= fast_floor + SLICE_COST {
-                let cost = vm.quick_slice(w, pc, sp, arg.to_u64())
-                if cost != 0 {
-                    fuel = fuel.saturating_sub(cost)
-                    // A store also takes the container and the value, and a read leaves its result.
-                    let is_store = w.word_at(vm, pc + 8) & 0xFF == python.code.Op.StoreSubscr.tag()
-                    sp -= arg.to_u64() + 2 * bit(is_store).to_u64()
-                    pc += 16
-                    continue
-                }
-            }
-            if op == .Call && fuel >= fast_floor + SUPER_COST {
-                if arg == 0 && vm.quick_super(w, pc, sp) {
-                    fuel -= SUPER_COST
-                    pc += 16
-                    sp += 1
-                    continue
-                }
+                .BuildSlice => {
+                    let cost = if fuel >= fast_floor + SLICE_COST { vm.quick_slice(w, pc, sp, arg.to_u64()) } else { 0 }
+                    if cost != 0 {
+                        fuel = fuel.saturating_sub(cost)
+                        // A store also takes the container and the value, and a read leaves its result.
+                        let is_store = w.word_at(vm, pc + 8) & 0xFF == python.code.Op.StoreSubscr.tag()
+                        sp -= arg.to_u64() + 2 * bit(is_store).to_u64()
+                        pc += 16
+                        continue
+                    }
+                },
+                .Call => {
+                    if arg == 0 && fuel >= fast_floor + SUPER_COST && vm.quick_super(w, pc, sp) {
+                        fuel -= SUPER_COST
+                        pc += 16
+                        sp += 1
+                        continue
+                    }
+                },
+                _ => {},
             }
         }
         let frame = vm.roots.frame

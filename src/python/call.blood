@@ -21,6 +21,7 @@ pub fn Args.count(a: Args) -> u64 {
 }
 
 /// Positional argument `i`, counting a bound receiver as the first.
+@inline
 pub fn Args.at(a: Args, vm: python.Vm, i: u64) -> python.Value {
     if a.self_ != python.EMPTY {
         if i == 0 { return a.self_ }
