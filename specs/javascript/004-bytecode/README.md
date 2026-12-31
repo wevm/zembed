@@ -143,25 +143,25 @@ execution time.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Encoding limits | [Compile-time checks](../../../src/bytecode.zig) | The opcode count stays below 256 and `jump` occupies five bytes. These checks do not freeze tag assignments. |
+| Encoding limits | [Compile-time checks](../../../src/js/bytecode.blood) | The opcode count stays below 256 and `jump` occupies five bytes. These checks do not freeze tag assignments. |
 | Binary fusion | [Lean `Register.lower`](../018-cells/lean/Execution.lean) | Proves ordered loads, conversion operands and optional destination writes for a supplied operator. It assumes no interior entry and does not parse bytes. |
-| Aliasing | [Register lab](../018-cells/lean/Execution.lean) via [proof runner](../../../build.zig) | Compares 144 subtraction programs with a stack model across both input slots and three destination choices. |
-| Conversion order | [Cell runner](../../../tools/jsdiff.zig), [case](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | `register-coercion` covers numbers, big integers and objects. Conversion logs `21,5`. It does not inspect the selected encoding. |
+| Aliasing | [Register lab](../018-cells/lean/Execution.lean) in `repo run proofs` | Compares 144 subtraction programs with a stack model across both input slots and three destination choices. |
+| Conversion order | [Cell runner](../../../src/apps/conform/jsdiff.blood), [case](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | `register-coercion` covers numbers, big integers and objects. Conversion logs `21,5`. It does not inspect the selected encoding. |
 | Restore | [Migration comparison](../../../tests/migration/check.mjs) | Compares valid native and WebAssembly continuations. It does not enumerate malformed operands or targets. |
 
 ```sh
 # Check the model and exercise generated and recorded programs.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=register-coercion
-zig build migration
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run test:hosts
 ```
 
 ## References
 
-- [Instruction definitions](../../../src/bytecode.zig): `Op`, `formatOf`, `effect`, `pollsOf`
-- [Rewrites](../../../src/peephole.zig): `thread`, `drop`, `registers`, `remap`, `moveLines`
-- [Depth propagation](../../../src/registers.zig) and [restore checks](../../../src/restore.zig): `Graph.solve`, `Program.check`, `Program.edges`
-- [Dispatch](../019-dispatch/README.md) and [instruction handlers](../../../src/run.zig)
+- [Instruction definitions](../../../src/js/bytecode.blood): `Op`, `formatOf`, `effect`, `pollsOf`
+- [Rewrites](../../../src/js/peephole.blood): `thread`, `drop`, `registers`, `remap`, `moveLines`
+- [Depth propagation](../../../src/js/registers.blood) and [restore checks](../../../src/js/snapshot/restore.blood): `Graph.solve`, `Program.check`, `Program.edges`
+- [Dispatch](../019-dispatch/README.md) and [instruction handlers](../../../src/js/run/run.blood)
 
 ### Research
 

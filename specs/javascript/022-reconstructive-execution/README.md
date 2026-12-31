@@ -46,7 +46,7 @@ no snapshot format for virtual objects.
 
 ### Known trip count
 
-The [numeric decoder](../../../src/loop.zig) uses `reserveLast` for a strict increasing loop.
+The [numeric decoder](../../../src/js/loop/loop.blood) uses `reserveLast` for a strict increasing loop.
 The index starts at integer $i$ and ends before integer $b$, with $0 \le i < b \le 2^{31}-1$.
 The body cannot write either operand before the final unit increment.
 
@@ -83,7 +83,7 @@ constructs the actual yielded object and runs the corresponding consumer path.
 
 ### Variable paths
 
-A **trace** records the operations and checks for one path through a loop. The [recorder](../../../src/trace.zig)
+A **trace** records the operations and checks for one path through a loop. The [recorder](../../../src/js/trace.blood)
 can follow eligible closures into their bytecode. It describes their local slots and
 expression operands with references to nodes, rather than creating live JavaScript frames.
 
@@ -108,7 +108,7 @@ duplicate keys and missing fields reject the path. Concatenations of known strin
 remain virtual up to 128 code units when no operation needs their contents.
 
 A restricted `every` callback can read a private row through a temporary capture box.
-[Array guards](../../../src/array_loop.zig) require the pinned method and a dense input of
+[Array guards](../../../src/js/array_loop.blood) require the pinned method and a dense input of
 1 to 256 entries. Replay updates the row before the predicate. Exit restores the heap top.
 
 ### One pending iteration
@@ -165,23 +165,24 @@ attempt. The bound concerns storage and extra work, not a measured speedup.
 | Reconstruction | [Lean `Trace.exit`](../018-cells/lean/Execution.lean) | Proved for any register-only step, fixed cost, prefix length, incoming material and continuation. It assumes the accepted prefix. It does not prove path selection, heap sufficiency or variable-cost replay. |
 | Exchange charge | [Lean `Trace.exchange`](../018-cells/lean/Execution.lean) and [mutations](../018-cells/lean/execution.mutations.json) | Proved for natural producer and consumer costs plus one call. `free_next` drops the call. `stale_record` omits the last construction in the exit model. |
 | Identity | [Case `register-literal-escape`](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | Compares fresh objects, reverses the store and comparison for arrays, and invokes an escaped closure after the loop. |
-| Side exits and resume | [Migration source](../../../tests/migration/main.zig) and [runner](../../../tests/migration/check.mjs) | `aggregate` encounters a getter at row 713 and a string at 897. `exchange` sends numeric feedback. Native and WASI restores compare the full report and remaining fuel. |
-| Variable cost | [Simulation `loopFuel`](../../../tests/sim/zembed.zig) and [workloads](../../../bench/workloads.zig) | The simulation varies slice size around `every` and a generator. `app-schema` and `app-generator` check answers and measure whole processes, not trace admission. |
+| Side exits and resume | [Migration source](../../../src/apps/cell_snap/exchange.blood) and [runner](../../../tests/migration/check.mjs) | `aggregate` encounters a getter at row 713 and a string at 897. `exchange` sends numeric feedback. Native and WASI restores compare the full report and remaining fuel. |
+| Variable cost | [Simulation `loopFuel`](../../../src/apps/js_sim/sim.blood) and [workloads](../../../src/apps/bench/tables.blood) | The simulation varies slice size around `every` and a generator. `app-schema` and `app-generator` check answers and measure whole processes, not trace admission. |
 
 ```sh
 # Check the model, live continuations and workload answers.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=register-literal-escape
-zig build migration
-zig build sim
-zig build bench -- --filter app- --rounds 3
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run test:hosts
+repo run sim
+bench/programs.sh /tmp/programs cells
+/tmp/programs/bench cells --zembed /tmp/programs/zembed-cell --filter app- --rounds 3
 ```
 
 ## References
 
-- [Fixed reservation and feedback](../../../src/loop.zig): `reserveLast`, `Literal`, `Decoder.exchange`, `Decoder.feedback`
-- [Path recorder](../../../src/trace.zig): `run`, `Trace.record`, `Trace.replay`, `evaluate`
-- [Predicate evaluator](../../../src/array_loop.zig): `prepare`, `every`, `predicate`
+- [Fixed reservation and feedback](../../../src/js/loop/loop.blood): `reserveLast`, `Literal`, `Decoder.exchange`, `Decoder.feedback`
+- [Path recorder](../../../src/js/trace.blood): `run`, `Trace.record`, `Trace.replay`, `evaluate`
+- [Predicate evaluator](../../../src/js/array_loop.blood): `prepare`, `every`, `predicate`
 - [Transient tiering](../014-transient-tiering/README.md), [fuel](../013-fuel/README.md) and [loop specialization](../021-loop-specialization/README.md)
 
 ### Research

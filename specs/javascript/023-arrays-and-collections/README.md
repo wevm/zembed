@@ -168,7 +168,7 @@ headers. A probe can inspect the entire index. These are layout and work bounds,
 
 ## Verification
 
-The [differential runner](../../../tools/jsdiff.zig) compares cell output with recorded replies.
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares cell output with recorded replies.
 The simulation instead compares schedules of the same engine.
 
 | Claim | Evidence | Scope |
@@ -177,24 +177,22 @@ The simulation instead compares schedules of the same engine.
 | Callback boundaries | [Builtin cases](../../../tests/js/builtins.js) | `array-map-grows`, `array-forEach-shrinks` and `array-species` change extent or result construction. |
 | Key and cursor stability | [Object cases](../../../tests/js/objects.js) and [replies](../../../tests/js/objects.out) | `map-churn` keeps a moving set of keys. `collection-iterate-across-compaction` retains iterators and generators through deletion and allocation pressure. |
 | Weak reachability | [Object cases](../../../tests/js/objects.js) | `weak-ephemeron-chains` exercises both directions of key dependencies. |
-| Fuel equivalence | [Simulation `loopFuel`](../../../tests/sim/zembed.zig) | Compares report and remaining fuel at slice settings 1, 0 and 503 on one mixed workload. |
+| Fuel equivalence | [Simulation `loopFuel`](../../../src/apps/js_sim/sim.blood) | Compares report and remaining fuel at slice settings 1, 0 and 503 on one mixed workload. |
 
 These checks do not prove all mutation schedules or bound hash distribution. The shrink case
 does not combine sealed buffer slots with higher nonconfigurable table indices.
 
 ```sh
 # Replay array and collection transitions and compare fuel schedules.
-zig build jsdiff -Djscase=array-length-shrink-fixed
-zig build jsdiff -Djscase=collection-iterate-across-compaction
-zig build jsdiff -Djscase=weak-ephemeron-chains
-zig build sim
+repo run test:js:cells
+repo run sim
 ```
 
 ## References
 
-- [Array storage](../../../src/vm.zig) and [descriptor transitions](../../../src/object.zig): `setIndex`, `setArrayLength`, `defineElement`, `defineLength`
-- [Callback methods](../../../src/builtins.js) and [guarded execution](../../../src/array_loop.zig): `speciesArray`, `resumeLoop`
-- [Collection index](../../../src/natives.zig), [iteration](../../../src/iter.zig) and [collector](../../../src/gc.zig): `probe`, `put`, `collectionNext`, `compact`, `ephemerons`
+- [Array storage](../../../src/js/vm.blood) and [descriptor transitions](../../../src/js/object.blood): `setIndex`, `setArrayLength`, `defineElement`, `defineLength`
+- [Callback methods](../../../src/builtins.js) and [guarded execution](../../../src/js/array_loop.blood): `speciesArray`, `resumeLoop`
+- [Collection index](../../../src/js/natives/natives.blood), [iteration](../../../src/js/iter.blood) and [collector](../../../src/js/gc/gc.blood): `probe`, `put`, `collectionNext`, `compact`, `ephemerons`
 - [Binary data](../024-binary-data/README.md) for fixed-width elements
 
 ### Research

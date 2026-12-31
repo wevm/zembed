@@ -35,7 +35,7 @@ keeps an integer distinct from a fractional Number with the same integral part.
 
 ## Evidence
 
-Inspect the [conversion loop](../../../../src/bigint.zig#L287-L314) and compare the
+Inspect the [conversion loop](https://github.com/wevm/zembed/blob/v0.46.1/src/bigint.zig#L287-L314) and compare the
 [recorded replies](../../../../tests/js/bigint.out) with `zig build jsdiff -Djscase=bigint-conversions`
 and `zig build jsdiff -Djscase=bigint-compare`. The [first case](../../../../tests/js/bigint.js#L30-L34)
 includes the tie at 2⁵³. A planted implementation that always rounded ties up failed it.

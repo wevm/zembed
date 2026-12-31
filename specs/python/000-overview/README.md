@@ -11,7 +11,7 @@ could repeat an earlier effect.
 ## Design
 
 `python()` registers the interpreter. `runtime.py.exec`, `python3` and `python` select the same tool.
-Build the parser, compiler, virtual machine and builtins from scratch in Zig. Native and Wasm
+Build the parser, compiler, virtual machine and builtins from scratch in Blood. Native and Wasm
 hosts run the same interpreter. Neither target needs a host Python installation.
 
 ```text

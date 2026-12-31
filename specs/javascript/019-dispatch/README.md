@@ -136,28 +136,28 @@ dispatch speedup.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Portable continuation | [Lean `Register.resume`](../018-cells/lean/Execution.lean) | Proves a switch after any prefix of modeled binary operations given the same state. It does not prove frame handoff in Zig. |
+| Portable continuation | [Lean `Register.resume`](../018-cells/lean/Execution.lean) | Proves a switch after any prefix of modeled binary operations given the same state. It does not prove frame handoff in the engine. |
 | Budget slicing | [Lean `sliced_matches_unsliced`](../018-cells/lean/Fuel.lean) | Assumes the same finite step sequence and a positive slice. It does not establish the cost of a native shortcut. |
-| Guard invalidation | [Differential runner](../../../tools/jsdiff.zig), [case](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | `register-leaf-guards` changes a returned parameter and replaces an inherited method with a getter. The final result records 409 getter reads. |
-| Retry accounting | [Shared simulation](../../../tests/sim/zembed.zig) | `retryFuel` forces collection during a global match. `recycledCalls` compares single-poll slices with whole runs. Seeded schedules do not cover every interruption. |
-| Host transfer | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | `pause` checks the sum after 5,000 iterations. Each host resumes two branches from the other's snapshot and compares output and fuel with uninterrupted execution. |
+| Guard invalidation | [Differential runner](../../../src/apps/conform/jsdiff.blood), [case](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | `register-leaf-guards` changes a returned parameter and replaces an inherited method with a getter. The final result records 409 getter reads. |
+| Retry accounting | [Shared simulation](../../../src/apps/js_sim/sim.blood) | `retryFuel` forces collection during a global match. `recycledCalls` compares single-poll slices with whole runs. Seeded schedules do not cover every interruption. |
+| Host transfer | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | `pause` checks the sum after 5,000 iterations. Each host resumes two branches from the other's snapshot and compares output and fuel with uninterrupted execution. |
 
 The [bounded cell model](../018-cells/README.md) checks the protocol around engine outcomes.
 It treats execution as a transition, not a model of individual dispatch handlers.
 
 ```sh
 # Check the models and compare guarded, sliced and cross-host execution.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=register-leaf-guards
-zig build sim
-zig build migration
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run sim
+repo run test:hosts
 ```
 
 ## References
 
-- [Dispatch and exits](../../../src/run.zig): `run`, `fast`, `step`, `nativeCall`, `unwind`
-- [Frame and site records](../../../src/vm.zig) and [collection](../../../src/gc.zig)
-- [Loop paths](../../../src/loop.zig), [array paths](../../../src/array_loop.zig) and [trace execution](../../../src/trace.zig)
+- [Dispatch and exits](../../../src/js/run/run.blood): `run`, `fast`, `step`, `nativeCall`, `unwind`
+- [Frame and site records](../../../src/js/vm.blood) and [collection](../../../src/js/gc/gc.blood)
+- [Loop paths](../../../src/js/loop/loop.blood), [array paths](../../../src/js/array_loop.blood) and [trace execution](../../../src/js/trace.blood)
 - [Promises and the job queue](../011-promises/README.md)
 
 ### Research

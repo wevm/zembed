@@ -38,9 +38,9 @@ invalidate a checkpoint even if its bytes fit the new heap.
 
 | Boundary | Implementation | Required check |
 | --- | --- | --- |
-| Template heap | [Realm encoder](../../../../src/realm.zig) groups similar fields. | Reconstruct the exact heap bytes before embedding. |
-| Linked Wasm | [Packer](../../../../tools/pack.zig) compresses active data segments. | Restore every original address before the first export runs. |
-| Stopped cell | [Snapshot writer](../../../../src/snapshot.zig) records live state against a base. | Validate the base and resume on a different host. |
+| Template heap | [Realm encoder](https://github.com/wevm/zembed/blob/v0.46.1/src/realm.zig) groups similar fields. | Reconstruct the exact heap bytes before embedding. |
+| Linked Wasm | [Packer](https://github.com/wevm/zembed/blob/v0.46.1/tools/pack.zig) compresses active data segments. | Restore every original address before the first export runs. |
+| Stopped cell | [Snapshot writer](https://github.com/wevm/zembed/blob/v0.46.1/src/snapshot.zig) records live state against a base. | Validate the base and resume on a different host. |
 
 ### Large closures exposed two decoder limits
 

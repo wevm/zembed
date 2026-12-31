@@ -1,15 +1,16 @@
 # Shell conformance corpus
 
-These cases measure Zembed's shell against GNU bash 5.3. Each case runs in a fresh private volume through `tools/shellspec.zig`. The runner compares the exit status, stdout and the files the case left with the case's bash golden. Stderr counts as a separate score.
+These cases measure Zembed's shell against GNU bash 5.3. Each case runs in a fresh private volume through `corpus shell` (`src/apps/corpus/shell.blood`). The runner compares the exit status, stdout and the files the case left with the case's bash golden. Stderr counts as a separate score.
 
 ```sh
-# Run every case and check the outcome against expected-failures.txt.
-zig build test:shell:conformance -j2
+# Build the runner, run every case and check the outcome against expected-failures.txt.
+blood build src/apps/corpus --release -o /tmp/corpus
+/tmp/corpus shell tests/shell --jobs 4
 # Rewrite expected-failures.txt and score.md after an intended change.
-zig build test:shell:conformance -Dshell-update -j2
+/tmp/corpus shell tests/shell --update --jobs 4
 # Run the cases whose id starts with a prefix, or show one case in full.
-zig build test:shell:conformance -Dshell-only=oils/quote -j2
-zig build shell-case -Dshell-case=oils/quote/3 -j2
+/tmp/corpus shell tests/shell --only oils/quote
+/tmp/corpus shell tests/shell --case oils/quote/3
 ```
 
 ## Provenance
@@ -70,24 +71,24 @@ The shell runs as `bash`, so its messages carry the golden's name. Oils' Python 
 
 ## Fuzzing
 
-`fuzz.zig` holds one fuzz target for each parser of script bytes: `script` and `parse` for the shell itself, then `awk`, `sed`, `jq`, `regex`, `glob`, `arith`, `printf`, `find`, `date`, `text`, `binary`, `compare`, `scalar`, `files` and `git`. Each input runs on a fresh volume with bounded fuel, memory and wall time. The `//!` comment of `fuzz.zig` states the oracle.
+`src/shell/corpora_tests.blood` runs each entry of `fuzz/<target>.txt`: `script` and `parse` for the shell itself, and `awk`, `sed`, `jq`, `regex`, `glob`, `arith`, `printf`, `find`, `date`, `text`, `binary`, `compare`, `scalar`, `files` and `git` for what reads a script's bytes. Each input runs on a fresh volume with bounded fuel and memory. The first comment of the module states what a run must hold.
 
 ```sh
-# Run every corpus once, as test-corpora does.
-zig build fuzz-shell
-# Search one target. The fuzzer searches only the first fuzz test of a binary.
-zig build fuzz-shell -Dshell-fuzz=awk --fuzz=100K
+# Run every corpus once.
+blood test shell -k "corpus:" --release
+# Search with drawn scripts, one test at a time.
+blood test shell -k "any script runs" --fuzz
 ```
 
-`fuzz/<target>.txt` holds each corpus. Its seeds come from the commands of the cases above, and the inputs of fixed crashes follow at its end.
+The seeds of each corpus come from the commands of the cases above, and the inputs of fixed crashes follow at its end.
 
 ## Differential fuzzing
 
-`tools/shellgen.zig` writes seeded cases in this corpus's form: whole scripts (`zig build shellgen -- script SEED COUNT`) or invocations of one utility (`zig build shellgen -- utils SEED COUNT UTILITY`). The cases read no clock, entropy or process id, so bash's output is a fixed function of the script.
+`corpus gen` writes seeded cases in this corpus's form: whole scripts (`corpus gen script SEED COUNT`) or invocations of one utility (`corpus gen utils SEED COUNT UTILITY`). The cases read no clock, entropy or process id, so bash's output is a fixed function of the script.
 
 1. Build psh's container from `docker/Dockerfile` at the commit above, and `psh-spec` with `cargo build --release -p psh-spec`.
 2. Write the generated file to `tests/utils/<utility>/<name>.test.sh` in a psh checkout.
 3. Record its goldens with `psh-spec --record --shell /usr/local/bin/bash --goldens OUT utils/<utility>/<name>` in the container.
-4. Copy the file and its golden here, and run `zig build test:shell:conformance -Dshell-only=utils/<utility>/<name>`.
+4. Copy the file and its golden here, and run `corpus shell tests/shell --only utils/<utility>/<name>`.
 
 `gen.test.sh` keeps generated cases for utilities with few cases. `fuzz.test.sh` keeps each mismatch a run found, cut to its smallest form, whether fixed or open.

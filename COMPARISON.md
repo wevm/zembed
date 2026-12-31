@@ -4,7 +4,7 @@
 
 ### Execution and persistence
 
-| Capability | [zembed](src/snapshot.zig) | [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) |
+| Capability | [zembed](src/js/snapshot/snapshot.blood) | [djs](https://github.com/earendil-works/djs/blob/21eda41a/ARCH.md) | [Ibex](https://github.com/expo/ibex/blob/d1f0cea/crates/ibex-vm/src/snapshot.rs) | [QuickJS-NG](https://github.com/quickjs-ng/quickjs/blob/a71d444b/quickjs.h) |
 | :--- | :---: | :---: | :---: | :---: |
 | Durable mid-loop snapshots | ✅ | ❌ | ❌ | ❌ |
 | Mid-loop serialization | ✅ | ✅¹ | ❌ | ❌ |
@@ -34,7 +34,7 @@ The tables show medians from 16 runs on one Linux x86-64 core. The last column d
 | Map churn memory | 3.54 MiB | 5.61 MiB | 16.31 MiB | 4.11 MiB | 1.16× |
 | 100,000 live objects | 11.43 MiB | 12.71 MiB | 18.33 MiB | 13.77 MiB | 1.11× |
 
-The [snapshot benchmark](bench/cell_snap.zig) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
+The [snapshot benchmark](src/apps/cell_snap/main.blood) keeps 20,000 objects live while a cell waits on a call. A fresh process restores the snapshot, settles the call and finishes the run.
 
 | Operation | zembed | djs | Zembed vs best |
 | :--- | ---: | ---: | ---: |
@@ -65,7 +65,7 @@ Node VFS requires `--experimental-vfs`. Both Node VFS and memfs accept `{ flag: 
 
 | Read a range | Zembed | Alternative |
 | :--- | :--- | :--- |
-| Zig | [`readFile(.{ .path = path, .offset = at, .buffer = buf })`](src/sdk/root.zig) returns a slice of `buf` | [LatticeDB MemoryVfs](bench/storage/lattice.zig) opens a file, reads with `file.read(at, buf)` and closes it. |
+| Zig | [`readFile(.{ .path = path, .offset = at, .buffer = buf })`](bindings/zig/src/files.zig) returns a slice of `buf` | [LatticeDB MemoryVfs](https://github.com/wevm/zembed/blob/v0.46.1/bench/storage/lattice.zig) opens a file, reads with `file.read(at, buf)` and closes it. |
 | Rust | [`read_file(path, Some((offset, len)))`](bindings/rust/src/runtime/files.rs) returns a `Vec<u8>` | [Wasmer virtual-fs](bench/storage/files.rs) opens a handle, seeks and reads asynchronously into a buffer. |
 
 ### Performance

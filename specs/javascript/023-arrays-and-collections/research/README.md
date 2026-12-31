@@ -29,7 +29,7 @@ allocation must leave the old length intact until the new property fits.
 
 ## Evidence
 
-[setIndex and sparseBuffer](../../../../src/vm.zig#L1341-L1384) check occupancy before growth.
+[setIndex and sparseBuffer](https://github.com/wevm/zembed/blob/v0.46.1/src/vm.zig#L1341-L1384) check occupancy before growth.
 When fewer than a quarter of the old slots hold values, the write can use an indexed
 property. A distant index also takes this route.
 

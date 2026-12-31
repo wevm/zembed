@@ -44,7 +44,7 @@ both cases that motivate the extra state.
 ## Evidence
 
 The [model](../tla/) varies ordered imports and bodies that finish, throw or wait on a gate.
-The [lab](../../../../tests/labs/modules_lab.zig) checks execution order and promise identity
+The [lab](https://github.com/wevm/zembed/blob/v0.46.1/tests/labs/modules_lab.zig) checks execution order and promise identity
 as well as settlement. A second evaluation after failure distinguishes a stored rejection
 from another attempt.
 

@@ -47,7 +47,7 @@ Neither theorem establishes delegation behavior.
 
 Run `zig build jsdiff -Djscase=async-gen-discarded` for the [queue lifetime case](../../../../tests/js/async.js).
 It resumes 200,000 generators and tries three invalid receivers. Run `zig build migration`
-for a [generator with a handler](../../../../tests/migration/main.zig) across a host wait.
+for a [generator with a handler](https://github.com/wevm/zembed/blob/v0.46.1/tests/migration/main.zig) across a host wait.
 These checks distinguish memory retention from incorrect handler placement.
 
 The realm-wide queue table actually exhausted the predecessor's heap on that workload.

@@ -23,7 +23,7 @@ curl -fLO --create-dirs --output-dir vendor/zembed \
 ZEMBED_LIB_DIR=vendor/zembed cargo build --locked --offline --release
 ```
 
-**Builds from source.** The `sqlite` feature and `wasm32-unknown-unknown` build the core from a checkout with Zig 0.17.1. `ZEMBED_BUILD=source` forces it.
+**Builds from source.** The `sqlite` feature and `wasm32-unknown-unknown` build the core from a checkout with the tools of `tools/ci/install.sh` and `tools/toolchain.sh`. `ZEMBED_BUILD=source` forces it.
 
 **Runs and actions.** Every run is a future that returns `Ok(Run)` or a `RunError` holding the output before the stop. An action returns a future of a JSON `Value`, and cancellation drops it.
 

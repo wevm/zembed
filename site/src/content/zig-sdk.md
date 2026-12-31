@@ -2,7 +2,7 @@
 
 The Zig SDK runs Zembed natively on the application's allocator and `Io`.
 
-The build links one JavaScript image, chosen with `lib` and `intl`. Create returns `error.Unsupported` for a library the build lacks.
+The build fetches one library of the release and links it. Its JavaScript image follows `lib` and `intl`. A build from a checkout names a local library with `-Dlibrary`. Create returns `error.Unsupported` for a library the build lacks.
 
 ```zig
 // build.zig: link the Node library into the executable's runtime.
@@ -56,10 +56,12 @@ std.debug.print("{d} orders\n", .{ledger.orders}); // 2 orders
 The host prints `2 orders`, one for each call the script made.
 
 ```sh
-# Run the native examples from the repository root.
-zig build examples
+# Build the library of a checkout, then run the examples on it.
+cd bindings/zig
+library=$(ZEMBED_SQLITE=1 ../../tools/host.sh lib host esnext)
+zig build examples -Dsqlite -Dlibrary="$library"
 ```
 
 > **More programs**
 >
-> The [SDK example](https://github.com/wevm/zembed/blob/main/examples/sdk.zig) covers manual calls, sessions and snapshots. The [files example](https://github.com/wevm/zembed/blob/main/examples/files.zig) covers the virtual filesystem.
+> The [SDK example](https://github.com/wevm/zembed/blob/main/bindings/zig/examples/sdk.zig) covers manual calls, sessions and snapshots. The [files example](https://github.com/wevm/zembed/blob/main/bindings/zig/examples/files.zig) covers the virtual filesystem.

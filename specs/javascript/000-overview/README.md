@@ -44,7 +44,7 @@ flowchart TD
 The [compiler](../003-compiler/README.md) turns source into [bytecode](../004-bytecode/README.md),
 a sequence of encoded instructions. Each active call has a **frame** that identifies its
 function, instruction position and part of the value stack. The stack is an array in host
-memory, separate from the stack the processor uses to run Zig.
+memory, separate from the stack the processor uses to run the engine.
 
 An instruction consumes and produces values. The compiler computes the number of operands
 at each reachable position. That count locates the top of a [register window](../005-register-stack/README.md)
@@ -117,18 +117,18 @@ Three proposed extensions differ from the shipped design:
 
 | Claim | Evidence | Limit |
 | --- | --- | --- |
-| Fuel slicing | [Lean model](../018-cells/lean/Fuel.lean) and [fuel lab](../../../tests/labs/fuel_lab.zig) | The proof concerns model steps. The finite comparison connects those steps to the protocol, not every instruction. |
+| Fuel slicing | [Lean model](../018-cells/lean/Fuel.lean) and [fuel lab](../../../src/apps/js_sim/fuel.blood) | The proof concerns model steps. The finite comparison connects those steps to the protocol, not every instruction. |
 | Protocol transitions | [Jobs](../011-promises/README.md), [modules](../012-modules/README.md) and [cells](../018-cells/README.md) | TLA+ checks bounded models. Labs compare implementation transitions on the resulting graphs. |
-| Scheduling | [Simulation](../../../tests/sim/zembed.zig) | Three schedules per seed vary slices, collection and restore. Memory exhaustion can exclude comparisons under faults. |
+| Scheduling | [Simulation](../../../src/apps/js_sim/sim.blood) | Three schedules per seed vary slices, collection and restore. Memory exhaustion can exclude comparisons under faults. |
 | Portability | [Migration comparison](../../../tests/migration/check.mjs) | Native and WASI processes exchange snapshots in both directions. Two branches resume from the same input. This tests selected workloads, not arbitrary versions. |
-| Language results | [Cell runner](../../../tools/jsdiff.zig) and [module runner](../../../tools/jsmod.zig) | Differential checks use recorded replies. Agreement on a corpus does not establish full language conformance. |
+| Language results | [Cell runner](../../../src/apps/conform/jsdiff.blood) and [module runner](../../../src/apps/conform/graphs.blood) | Differential checks use recorded replies. Agreement on a corpus does not establish full language conformance. |
 
 ```sh
 # Compare the hosts and check recorded results and scheduling.
-zig build migration jsdiff jsmod sim
+repo run test:hosts test:js:cells sim
 # Check the models with the repository toolchain.
-zig build proofs -Dlean="$(command -v lean)"
-zig build spec lab -Dtla2tools="$JAR" -Djava="$(command -v java)"
+LEAN="$(command -v lean)" repo run proofs
+TLA2TOOLS_JAR="$JAR" repo run spec
 ```
 
 ### Host calls and replay
@@ -151,7 +151,7 @@ fuel with the uninterrupted run.
 
 ## References
 
-- [Engine boundary](../../../src/zembed.zig), [machine state](../../../src/vm.zig) and [cell driver](../../../src/cell/cell.zig)
+- [Engine boundary](../../../src/js/engine/engine.blood), [machine state](../../../src/js/vm.blood) and [cell driver](../../../src/cell/cell.blood)
 - [Embedding](../017-embedding/README.md), [fuel](../013-fuel/README.md) and [shared realms](../008-shared-realms/README.md)
 
 ### Prior art

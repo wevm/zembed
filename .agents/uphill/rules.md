@@ -126,7 +126,7 @@ Run shell scripts in Zembed's runtime through the native Zig SDK: startup, inter
 
 ## Zig testing
 
-- Write no unit tests. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing).
+- Write no unit tests in the Zig binding. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing).
 
 ## Testing
 

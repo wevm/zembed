@@ -80,7 +80,7 @@ Splitting the high end instead hurt rotating sizes.
 Across 12 alternating pairs the pages run took 36.99 then 33.81 ms warm CPU. Peak RSS rose
 from 20,774 to 20,782 KiB. Do not combine these timings with the first experiment.
 
-Run `zig build sim` for [rotatingHeap and bufferResume](../../../../tests/sim/zembed.zig#L140).
+Run `zig build sim` for [rotatingHeap and bufferResume](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig#L140).
 Skipping the zero fill exposed dirty bytes after resume. Any larger free list must keep
 walks valid through collection and preserve the same zero-initialization guarantee.
 

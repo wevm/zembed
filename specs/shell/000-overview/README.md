@@ -10,7 +10,7 @@ make progress when one stage fills a pipe while another waits for a file.
 ## Design
 
 `sh()` registers the [shell](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html)
-and its utilities. `runtime.sh.exec` accepts source. Implement the shell and utilities in Zig from
+and its utilities. `runtime.sh.exec` accepts source. Implement the shell and utilities in Blood from
 scratch. Use the same code on native and Wasm hosts.
 Document the supported syntax and options separately from Bash and GNU utility compatibility.
 

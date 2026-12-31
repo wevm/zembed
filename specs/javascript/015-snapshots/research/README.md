@@ -36,10 +36,10 @@ and a second reader. Measure writer CPU and total bytes separately.
 
 ## Evidence
 
-The [LZ encoder](../../../../src/lz.zig) inserts eight positions in order within a bounded
+The [LZ encoder](https://github.com/wevm/zembed/blob/v0.46.1/src/lz.zig) inserts eight positions in order within a bounded
 ring. It falls back to scalar work at the ring boundary, at the input tail and in size builds.
 
-In [16 alternating pairs][batch] against `8792526`, the [snapshot workload](../../../../bench/cell_snap.zig)
+In [16 alternating pairs][batch] against `8792526`, the [snapshot workload](https://github.com/wevm/zembed/blob/v0.46.1/bench/cell_snap.zig)
 fell from 21.27 to 19.10 ms including object creation. Both writers produced 298,415 bytes.
 Restoring in the other build returned `20001` in both directions.
 

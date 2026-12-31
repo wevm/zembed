@@ -12,7 +12,7 @@ with the new revision. Repeating a stale replacement loses the same write.
 
 ### Current SDK
 
-The [private volume](../../../src/files/volume.zig) serves `readFile`, `writeFile`, `appendFile`,
+The [private volume](../../../src/files/volume.blood) serves `readFile`, `writeFile`, `appendFile`,
 `readText`, `writeText` and `edit`. The default owner installs it. A lite owner needs `fs()`.
 The rest of this chapter also describes proposed mounts, search and patches.
 
@@ -226,18 +226,14 @@ and suffix preservation for arbitrary byte lists. It assumes one binding, consis
 and a stable second attempt for the suffix theorem. Neither model proves store atomicity.
 
 ```sh
-# Build the native cell and the six Wasm variants for the TypeScript SDK.
-zig build install wasm wasm-ts -Dwasm-opt="$WASM_OPT"
-for lib in web node; do
-  zig build wasm wasm-ts -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
-done
-pnpm --dir bindings/ts install --frozen-lockfile
-pnpm --dir bindings/ts build
+# Build the TypeScript SDK on its core modules.
+repo run ts:build
 
 # Run all schedules under Node 24, then replay one lost acknowledgment.
 node specs/core/002-volume/dst/worker.ts
 node specs/core/002-volume/dst/worker.ts 16
-zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
 ```
 
 The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver.
@@ -255,7 +251,7 @@ second dispatch. Each run checks the pending call, terminal output, dispatch log
 revision after a fresh open. The host simulates process death, not disk loss.
 
 The [public acceptance test](../../../tests/sdk/os.ts) runs on the packed SDK without an interpreter.
-[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/src/runtime/files.test.rs) run the same
+[Zig](../../../bindings/zig/examples/files.zig) and [Rust](../../../bindings/rust/src/runtime/files.test.rs) run the same
 transcript, including a stale edit after the bytes revert.
 
 ```sh

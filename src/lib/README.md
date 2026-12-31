@@ -10,7 +10,7 @@ The Web and Node images include [Nanocode's WebAssembly runtime](https://github.
 under the [MIT license](wasm/LICENSE-MIT). It compiles guest modules to JavaScript inside the cell.
 It omits SIMD, threads, exceptions, memory64 and GC.
 
-`imageScripts` in `build.zig` follows the order in Nanocode's `crates/runtime/code-mode-engine/build.rs`.
+`library_scripts` in `src/apps/jsimage/library.blood` follows the order in Nanocode's `crates/runtime/code-mode-engine/build.rs`.
 It omits Nanocode's value helpers, tool setup, journal and startup hooks.
 Each library shares one private scope. Custom scripts run after it.
 
@@ -23,5 +23,5 @@ The Node library keeps `/tmp` private even with a workspace provider.
 Renames and hard links across this boundary fail with `EXDEV`.
 Without a provider, the cell owns the entire file system.
 
-Run `zig build test-lib -Dlib=node` for both hosts. Substitute `web` or `esnext` to check the smaller images.
+Run `node --no-warnings tests/lib/run.mjs node` for both hosts. Substitute `web` or `esnext` to check the smaller images.
 The [conformance corpus](../../tests/lib/) lists upstream sources and coverage limits.

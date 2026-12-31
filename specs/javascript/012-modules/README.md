@@ -16,7 +16,7 @@ The loader registers each compiled module before it follows requests. A cycle ca
 
 **Linking** connects imports to exported bindings. A **box** is a shared storage location for a binding. The importing environment points to the exporter's box, so a later assignment changes the value both read. A JSON record instead exposes the parsed value as its default export.
 
-The [host entry](../../../src/module.zig) starts evaluation through a [call](../../../src/execution.zig). The [native operations](../../../src/module_natives.zig) serve the JavaScript linker and dynamic imports inside an existing call. The laws below assume successful linking.
+The [host entry](../../../src/js/module.blood) starts evaluation through a [call](../../../src/js/execution.blood). The [native operations](../../../src/js/module.blood) serve the JavaScript linker and dynamic imports inside an existing call. The laws below assume successful linking.
 
 `evaluate` returns a promise for the evaluation. A **cycle root** represents a group of mutually reachable modules. Repeat requests for asynchronous or evaluated records use that root when present. If the selected record already owns a promise, the engine returns it without another walk.
 
@@ -68,16 +68,16 @@ The [model](tla/Modules.tla) enumerates linked graphs with synchronous, throwing
 
 The [lab configuration](tla/modules-lab.cfg) covers 225 combinations of graphs and bodies with two modules and up to two imports each. The [wide configuration](tla/modules-wide.cfg) permits three modules with one import each. Witnesses cover cycles, release after `await` and persistent errors.
 
-The [lab](../../../tests/labs/modules_lab.zig) compares execution logs, queue length, promise identity, state and errors. It checks every lab edge and 300 seeded paths of at most 40 steps.
+The [lab](../../../src/js/module_tests.blood) compares execution logs, queue length, promise identity, state and errors. It checks every lab edge and 300 seeded paths of at most 40 steps.
 
 The [graph corpus](../../../tests/js/modules.txt) covers `live-binding`, `json-key-apart-from-js-key` and `star-ambiguous-import` outside the evaluation model. The four modules in `failed-parent-without-cycle-root` exceed the model bounds. A second parent must still run when the first fails before it acquires a cycle root.
 
 ```sh
 # Check the model and walk its state graph with the engine.
-zig build spec lab -Dpackets=modules -Dtla2tools="$JAR" -Djava="$(command -v java)"
+TLA2TOOLS_JAR="$JAR" repo run spec
 
 # Compare the engine with the recorded outputs.
-zig build jsmod
+repo run test:js:cells
 ```
 
 ## References

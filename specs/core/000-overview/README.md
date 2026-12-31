@@ -39,7 +39,7 @@ Host -> Runtime.create({ tools, files, limits }) -> owner
 
 The host owns the agent loop, approvals and external effects. The SDK checks grants and
 [limits](../001-execution/README.md#limits), delivers calls and reports results. The standalone
-Zig engine and cell also work without `Runtime`.
+engine and cell also work without `Runtime`.
 
 ### Hands
 
@@ -87,9 +87,10 @@ Wasm hosts. It does not establish execution recovery.
 
 ```sh
 # Run the examples and check the five core models separately.
-zig build examples
-zig build spec trace -Dpackets=execution,volume,files,handoff,store -Dtla2tools="$TLA2TOOLS_JAR"
-zig build proofs -Dlean="$LEAN"
+repo run test:binding:esnext
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+LEAN="$LEAN" repo run proofs
 ```
 
 ### Performance
@@ -99,12 +100,13 @@ and resume with 1, 10 and 50 concurrent sessions. Record p50 and p95 latency, CP
 errors and timeouts per workload and target. Report 95% bootstrap intervals for paired differences.
 
 Measure native bytes, optimized Wasm bytes and separately loaded data for each tool mix.
-Keep the [standalone budgets](../../../bench/budgets.zon). Check the imports of a files-only build
+Keep the [standalone budgets](../../../bench/budgets.txt). Check the imports of a files-only build
 for interpreter dependencies. A faster workload cannot offset a slower one.
 
 ## References
 
-- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/runtime.rs) and [TypeScript](../../../bindings/ts/src/Runtime.ts)
+- Core: [Runtime](../../../src/sdk/machine.blood)
+- SDKs: [Zig](../../../bindings/zig/src/runtime.zig), [Rust](../../../bindings/rust/src/runtime.rs) and [TypeScript](../../../bindings/ts/src/Runtime.ts)
 - [Execution](../001-execution/README.md) and [private storage](../003-files/README.md#current-private-storage)
 
 ### Prior art

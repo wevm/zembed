@@ -16,14 +16,14 @@ targets: [
 ]
 ```
 
-**Other libraries need a local build.** Run `zig build swift` with Zig 0.17.1 and an option below, then add `bindings/swift` as a local package.
+**Other libraries need a local build.** Run `tools/host.sh swift` in a checkout with one of the images below in `ZEMBED_IMAGE`, then add `bindings/swift` as a local package.
 
-|Option|Links|
+|Image|Links|
 |---|---|
-|None|The default `esnext` library|
-|`-Dlib=web`|The Web library, such as `TextEncoder`|
-|`-Dlib=node`|The Node library, which includes `web`|
-|`-Dintl=true`|`Intl` and `Temporal`|
+|`esnext`|The default library|
+|`web`|The Web library, such as `TextEncoder`|
+|`node`|The Node library, which includes `web`|
+|`node-intl`|Any image with `-intl` adds `Intl` and `Temporal`|
 
 **Runs and actions.** A run returns a `Run` or throws a `RunError` with the output before the stop. An action takes `Json` or a `Decodable` input and throws `ToolError` to reject the call.
 
@@ -57,7 +57,7 @@ The script prints `42`. `runtime.close()` stops any remaining runs.
 
 ```sh
 # Build the xcframework, then run the runtime example from the zembed checkout.
-zig build swift
+tools/host.sh swift
 swift run --package-path bindings/swift RuntimeExample
 ```
 

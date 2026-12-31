@@ -24,7 +24,7 @@ checkpoint on every release.
 | Field | Changes when | Set by | Refusal |
 | --- | --- | --- | --- |
 | Format | The byte layout below changes | Hand, the fourth magic byte | `IncompatibleFormat` |
-| Spec version | Behavior a guest or host observes changes | Hand, `spec_version` in `src/abi/contract.zon` | `IncompatibleSpecVersion` |
+| Spec version | Behavior a guest or host observes changes | Hand, `SPEC_VERSION` in `src/abi/contract.blood` | `IncompatibleSpecVersion` |
 | Fingerprint | The engine's representation or base realm changes | The build | `IncompatibleFingerprint` |
 
 The spec version is separate from the package version. A release that changes no observable
@@ -53,15 +53,15 @@ bump adds the fixtures of [the corpus](#a-corpus-of-old-checkpoints).
 ### What the fingerprint covers
 
 The fingerprint is a 64-bit Wyhash of two digests the build derives. The first,
-[`js.layout`](../../../src/fingerprint.zig), comes from the engine's types at compile time:
+[`js.layout`](../../../src/js/engine/layout.blood), comes from the engine's types at compile time:
 
 - **Opcodes.** Each opcode's name and number, operand format, stack effect and fuel poll.
 - **Heap.** The cell kinds and classes, each extern struct's fields and offsets, and the flag
-  bits that `heap.zig` and `vm.zig` declare as fixed-width integers.
+  bits that `heap.blood` and `vm.blood` declare as fixed-width integers.
 - **Snapshot fields.** The fields of frames, handlers, paused runs and the realm that a
   snapshot writes, and the hand-bumped image and snapshot versions.
 
-The second comes from [`jsimage`](../../../tools/jsimage.zig): a hash of the realm after
+The second comes from [`jsimage`](../../../src/apps/jsimage/main.blood): a hash of the realm after
 `builtins.js` and the cell prelude ran, before any library script. Every library's image grows
 from that realm, so one value holds for each `-Dlib` selection. It covers the JavaScript
 builtins, their compiled bytecode, the order of the native table and the heap layout.
@@ -167,14 +167,14 @@ code `incompatible`. Rust returns `Error::Incompatible(reason)`, and Swift throw
 
 ### A corpus of old checkpoints
 
-[`tests/checkpoints`](../../../tests/checkpoints/check.zig) keeps the checkpoints each release
+[`tests/checkpoints`](../../../src/sdk/release_tests.blood) keeps the checkpoints each release
 wrote: a JavaScript cell, a shell script, a Python script and a cell with private files. A
 directory `v<spec>` holds one spec version's fixtures, and `zcp4` holds the format before this
 chapter. The header decides each fixture's outcome by the order above. A fixture this build
 accepts must resume and finish with the result its scenario states by hand.
 
 The directory of the current spec version must hold every scenario. A spec bump therefore
-fails the check until `zig build checkpoints -Dcheckpoints-write` writes the new fixtures. A
+fails the check until `ZEMBED_CHECKPOINTS_WRITE=1 repo run checkpoints` writes the new fixtures. A
 JavaScript fixture whose fingerprint differs checks the refusal instead. The same command
 refreshes it when a change should resume it again.
 
@@ -202,8 +202,8 @@ refreshes it when a change should resume it again.
 | Claim | Check | Evidence |
 | --- | --- | --- |
 | Each SDK names the reason | `test:sdk:conformance` ([parity](../../../tests/sdk/parity.ts)) | Conformance-tested: JavaScript and shell checkpoints with each changed field, in every SDK |
-| Header order and fingerprint presence | Zig SDK suite, `checkpoint: refuse another release's format, spec version and fingerprint by name` | Conformance-tested on the default and Node images |
-| Old checkpoints resume or refuse | `zig build checkpoints`, in `test-corpora` | 8 fixtures: 4 resumed at spec version 1, 4 refused by format |
+| Header order and fingerprint presence | Zig binding's suite, `checkpoint: refuse another release's format, spec version and fingerprint by name` | Conformance-tested on the default and Node images |
+| Old checkpoints resume or refuse | `repo run checkpoints` | 8 fixtures: 4 resumed at spec version 1, 4 refused by format |
 | A stamp binds its build | TypeScript `Image.test.ts` | A changed fingerprint byte reads as `invalid-image` |
 | A snapshot binds its locale files | `test:sdk:conformance` ([parity](../../../tests/sdk/parity.ts)) | Conformance-tested: differs, missing and extra across every SDK pair |
 | The fingerprint is target-independent | `js.layout` on x86_64 Linux, aarch64 macOS and wasm32-wasi, Debug and ReleaseSmall | Equal digests on all five builds |
@@ -217,10 +217,10 @@ Planted bugs, applied by hand and reverted:
 
 ## References
 
-- [Checkpoint writer and reader](../../../src/sdk/root.zig), `Checkpoint`
-- [Frame encoding](../../../src/sdk/checkpoint.zig)
-- [Engine digest](../../../src/fingerprint.zig) and [cell fingerprint](../../../src/cell/cell.zig)
-- [Contract](../../../src/abi/contract.zon), statuses and `incompatibilities`
+- [Checkpoint writer and reader](../../../src/sdk/machine.blood), `Checkpoint`
+- [Frame encoding](../../../src/sdk/frame.blood)
+- [Engine digest](../../../src/js/engine/layout.blood) and [cell fingerprint](../../../src/cell/cell.blood)
+- [Contract](../../../src/abi/contract.blood), statuses and `incompatibilities`
 - [JS-015 Snapshots](../../javascript/015-snapshots/README.md) and [JS-029 Realm images](../../javascript/029-realm-images/README.md)
 
 ### Prior art

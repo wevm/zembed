@@ -82,8 +82,8 @@ flowchart TD
 
 ### Other call paths
 
-A **native** implements an operation in Zig. A native that requires JavaScript transfers
-control to a frame rather than keeping a Zig callback on the stack. The dispatch paths
+A **native** implements an operation in Blood. A native that requires JavaScript transfers
+control to a frame rather than keeping a native callback on the stack. The dispatch paths
 agree on where the caller continues, not on how they arrange the inputs.
 
 | Path | Transfer |
@@ -169,28 +169,26 @@ collection. They do not measure the speed of any dispatch path.
 | Live prefix | [Lean `Window.keep`](../018-cells/lean/Execution.lean) | Proves preservation below a chosen limit across nested closes, not the interpreter's choice of limit. |
 | Argument rewrite | [Builtin cases](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `call-many-arguments` exercises a 3,000-element list, binding, spread, `apply` and construction. |
 | Guard fallback | [Basic cases](../../../tests/js/basics.js) and [replies](../../../tests/js/basics.out) | `register-leaf-guards` changes the selected parameter and installs a getter. |
-| Constructor error | [Class cases](../../../tests/js/classes.js) and [simulation](../../../tests/sim/zembed.zig) | `class-call-without-new` checks the diagnostic. `retryClassCall` forces collection. The [mutation](../../../tests/sim/zembed_run.mutations.json) removes rollback. |
-| Paused caller | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | Compares reports and fuel across native and WASI restores with a live left operand. |
+| Constructor error | [Class cases](../../../tests/js/classes.js) and [simulation](../../../src/apps/js_sim/sim.blood) | `class-call-without-new` checks the diagnostic. `retryClassCall` forces collection. The [mutation](../../../tests/sim/js.mutations.json) removes rollback. |
+| Paused caller | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | Compares reports and fuel across native and WASI restores with a live left operand. |
 
-The [differential runner](../../../tools/jsdiff.zig) compares recorded replies, not frame
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares recorded replies, not frame
 contents. No bounded state model checks all call rewrites or combinations of delivery flags.
 
 ```sh
 # Compare calls, exercise retries and check the prefix model.
-zig build jsdiff -Djscase=call-many-arguments
-zig build jsdiff -Djscase=register-leaf-guards
-zig build jsdiff -Djscase=class-call-without-new
-zig build sim -Dseed=7
-zig build migration
-zig build proofs -Dlean="$(command -v lean)"
+repo run test:js:cells
+repo run sim:js -- 7 1
+repo run test:hosts
+LEAN="$(command -v lean)" repo run proofs
 ```
 
 ## References
 
-- [Register stack](../005-register-stack/README.md) and [frame fields](../../../src/vm.zig): `Frame`, `Paused`
-- [Interpreter](../../../src/run.zig): `call`, `construct`, `invoke`, `enter`, `doReturn`, `unwind`
-- [Native dispatch](../../../src/builtins.zig): `callNative`, `redirect`, `save`, `callRewritten`
-- [Host entry and completion](../../../src/execution.zig): `call`, `finish`. [Resume](../../../src/zembed.zig): `proceed`
+- [Register stack](../005-register-stack/README.md) and [frame fields](../../../src/js/vm.blood): `Frame`, `Paused`
+- [Interpreter](../../../src/js/run/run.blood): `call`, `construct`, `invoke`, `enter`, `doReturn`, `unwind`
+- [Native dispatch](../../../src/js/builtins/builtins.blood): `callNative`, `redirect`, `save`, `callRewritten`
+- [Host entry and completion](../../../src/js/execution.blood): `call`, `finish`. [Resume](../../../src/js/engine/engine.blood): `proceed`
 
 ### Research
 

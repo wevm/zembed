@@ -114,7 +114,7 @@ Scope every lookup to the tenant and instance. Never recycle an instance ID or r
 Serialize reads and swaps of one head in real time. Return owned copies. Callers keep input
 bytes stable until completion. Never retain a borrowed Wasm view across a yield.
 
-Use raw 32-byte SHA-256 digests for blocks. The [private file codec](../../../src/files/storage.zig)
+Use raw 32-byte SHA-256 digests for blocks. The [private file codec](../../../src/files/image.blood)
 authenticates the `ZFS2` head with HMAC-SHA256. It binds the ID, directory, file grants,
 incarnation, owner generation, revision, catalog digest, edit receipts and the roots of the
 [network receipt journal](../007-takeover/README.md) under the tenant key.
@@ -275,8 +275,9 @@ bytes alone cannot classify every retry. The proofs assume exact byte comparison
 
 ```sh
 # Check the model and proofs with the pinned tools.
-zig build spec trace -Dpackets=store -Dtla2tools="$TLA2TOOLS_JAR"
-zig build proofs -Dlean="$LEAN"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+LEAN="$LEAN" repo run proofs
 
 # Run the storage probes with Node 24 from the repository root.
 node specs/core/005-store/dst/run.ts

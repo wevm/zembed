@@ -55,8 +55,8 @@ An alternating pair of distinct modules can miss a one-entry cache every time, e
 constant inputs. Measure hit runs and switches separately before extending that estimate
 to a session that interleaves scripts.
 
-The [simulation](../../../../tests/sim/zembed.zig) changes the stored input from 1 to 9.
-The expected result rises from 7632 to 7640. The [stale context mutation](../../018-cells/dst/zembed_cell.mutations.json)
+The [simulation](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig) changes the stored input from 1 to 9.
+The expected result rises from 7632 to 7640. The [stale context mutation](https://github.com/wevm/zembed/blob/v0.46.1/specs/javascript/018-cells/dst/zembed_cell.mutations.json)
 replaces input only on a hit. The [language control](../../../../tests/migration/typescript.mjs)
 keeps the source fixed and expects `false`, `false`, `42`, `42`, `false` across five starts.
 Neither comparison isolates preparation time from the surrounding process protocol.

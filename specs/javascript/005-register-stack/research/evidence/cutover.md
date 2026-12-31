@@ -60,7 +60,7 @@ One candidate accepted a malformed program with a fresh checksum. Another requir
 logical length of a closure's captures to match its allocation. A valid closure can have
 spare capacity. That check made simulation seed 1 fail to restore a valid cell.
 
-The two errors need opposite controls. The [edited snapshot corpus](../../../../../src/snapshot_fuzz.zig)
+The two errors need opposite controls. The [edited snapshot corpus](https://github.com/wevm/zembed/blob/v0.46.1/src/snapshot_fuzz.zig)
 tests rejection. The [host exchange](../../../../../tests/migration/check.mjs) requires acceptance
 and equal remaining fuel. A reader that rejects every unfamiliar record can pass rejection
 tests while losing the ability to resume work.

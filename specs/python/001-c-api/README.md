@@ -91,7 +91,7 @@ CALL c_func(args)
   5. on rerun, step 1 finds the pending result and skips to step 4
 ```
 
-Inside C, an allocation in the arena that finds it full collects in place. That is safe because C holds only handles and mirrors. Any collection or nested run inside a C call makes the calling instruction rerun after C returns, so no Zig frame reads an offset that moved.
+Inside C, an allocation in the arena that finds it full collects in place. That is safe because C holds only handles and mirrors. Any collection or nested run inside a C call makes the calling instruction rerun after C returns, so no frame of the interpreter reads an offset that moved.
 
 ### The C runtime's hooks
 
@@ -144,8 +144,8 @@ The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the h
 ## Verification
 
 - `Capi.tla` model-checks X1 to X7 with two objects, three collections and a C heap that holds two mirrors, which may reference each other. Each law has a mutation config that TLC must reject by its invariant.
-- `tests/sim/capi.zig` runs the test extension under drawn fuel slices, forced collections, allocation failures, a full C heap and preemption slices, and checks each law as a property. Its scripts build garbage cycles through lists and C nodes, and let other threads run inside C.
-- `zig build test:zig:capi` runs the test extension's cases through the Zig SDK. `test:zig:capi-core` runs them through a native core library's C ABI, and `test:ts:capi` through a wasm core and the TypeScript SDK. Each compares the output with CPython 3.15's.
+- `src/pyext/laws_tests.blood` runs the test extension under drawn fuel slices, forced collections, allocation failures, a full C heap and preemption slices, and checks each law as a property. Its scripts build garbage cycles through lists and C nodes, and let other threads run inside C.
+- `tools/pyext/test.sh` runs the test extension's cases in process. `repo run test:capi:native` runs them through a native library's C ABI, and `test:capi:wasm` through a Wasm core and the TypeScript SDK. Each compares the output with CPython 3.15's.
 - The conformance corpus is CPython's `Lib/test/test_capi`, run against CPython's `_testcapi` built into a test-only core, with an expected-failures ratchet.
 - Nightly builds pinned numpy and pandas sources into a core and scores part of their test suites.
 

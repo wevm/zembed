@@ -98,19 +98,21 @@ The cell emits `$42.00` from a formatter it never defined.
 
 **Images check their realm.** An image records its library and a hash of the realm it grew from. Creation rejects an image from another engine build or library. The bytes run on every host.
 
-**Build-time images link setup into the cell.** Pass one `-Dimage-script=PATH` per script to `zig build`, in order. `-Dimage-contract=ID` names the host operations, and a cell refuses snapshots of another contract.
+**Build-time images link setup into the cell.** `tools/host.sh` in a checkout takes the paths of the scripts from `ZEMBED_SCRIPTS`, in order, separated by spaces. `ZEMBED_CONTRACT` names the host operations, and a cell refuses snapshots of another contract.
 
-**Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host.
+**Example: build a ledger image.** The setup script [`image.js`](https://github.com/wevm/zembed/blob/main/tests/migration/image.js) defines a `ledger` that starts at five. Build it once per host.
 
 ```sh
-# TypeScript: the core modules for the module option.
-zig build core-wasm -Dimage-script=examples/image.js -Dimage-contract=ledger-1 -p zig-out/ledger
-# Zig: the sdk module and zembed-cell of this build.
-zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
-# Rust: the crate's build script passes these to zig build.
-ZEMBED_IMAGE_SCRIPTS="$PWD/examples/image.js" ZEMBED_IMAGE_CONTRACT=ledger-1 cargo build
+# Every command below reads these. Each prints the path it built.
+export ZEMBED_SCRIPTS="$PWD/tests/migration/image.js" ZEMBED_CONTRACT=ledger-1
+# TypeScript: the core module for the module option.
+cp "$(tools/host.sh core core esnext)" ledger.wasm
+# Zig: the library for -Dlibrary.
+tools/host.sh lib host esnext
+# Rust: the crate's build script runs tools/host.sh.
+ZEMBED_IMAGE_SCRIPTS="$ZEMBED_SCRIPTS" ZEMBED_IMAGE_CONTRACT=ledger-1 cargo build
 # Swift: the xcframework that bindings/swift links.
-zig build swift -Dimage-script=examples/image.js -Dimage-contract=ledger-1
+tools/host.sh swift
 ```
 
 Each program then calls the image's `ledger`.
@@ -122,7 +124,7 @@ import { Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const module = await WebAssembly.compile(
-  await readFile('zig-out/ledger/core-wasm/zembed-core.wasm'),
+  await readFile('ledger.wasm'),
 )
 await using runtime = await Runtime.create({
   tools: [javascript({ module })],
@@ -133,7 +135,7 @@ console.log(result.output) // [{ text: '12', type: 'text' }]
 ```
 
 ```zig
-// The sdk module of this build links the ledger image.
+// -Dlibrary names the library with the ledger image.
 var result = try runtime.js.exec("text(ledger.add(7))", .{}); // [!code highlight]
 defer result.deinit();
 

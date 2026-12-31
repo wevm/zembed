@@ -167,33 +167,33 @@ The transform preserves length and the packed result need not shrink.
 - **Model proof.** [Lean `Delta.undo` and `Delta.roundtrip`](../018-cells/lean/Execution.lean)
   prove cancellation and reconstruction for arbitrary lists, initial tables and hash functions.
   [The stale-base mutation](../018-cells/lean/execution.mutations.json) retains encoded words.
-  The proof excludes Zig layout, vector loads and LZ77.
-- **Simulation.** The [shared runner](../../../tests/sim/zembed.zig) checks immediate byte identity
+  The proof excludes the engine's layout, vector loads and LZ77.
+- **Simulation.** The [shared runner](../../../src/apps/js_sim/sim.blood) checks immediate byte identity
   after thaw and compares continued execution with an unsliced run. The
-  [`delta_sign` mutation](../../../tests/sim/zembed.mutations.json) subtracts during expansion.
-- **Malformed records.** The [snapshot fuzzer](../../../src/snapshot_fuzz.zig) edits records and
+  [`delta_sign` mutation](../../../tests/sim/js.mutations.json) subtracts during expansion.
+- **Malformed records.** The [snapshot fuzzer](../../../src/apps/js_sim/thaw.blood) edits records and
   refreshes the checksum. This exercises the integrated decoder, not every possible distance,
   extension count or overlap boundary.
-- **Measurement.** [The lifecycle runner](../../../bench/cells.zig) uses [the snapshot driver](../../../bench/cell_snap.zig)
+- **Measurement.** [The lifecycle runner](../../../src/apps/bench/metrics.blood) uses [the snapshot driver](../../../src/apps/cell_snap/main.blood)
   to save 20,000 objects at a host wait and check the resumed answer `20001`. `snapshot-size`
   covers the full record. `thaw` includes process startup, settlement and exit. Neither isolates
   the predictor's contribution.
 
 ```sh
 # Check the word model and integrated reader, then measure the whole cell.
-zig build proofs -Dlean="$(command -v lean)"
-zig build sim
-zig build mutate -Dpackets=sim-zembed
-zig build fuzz-snapshot --fuzz=10K
-zig build cell-metrics
+LEAN="$(command -v lean)" repo run proofs
+repo run sim
+repo mutate tests/sim/js.mutations.json
+repo run fuzz -- 0 10000
+repo run test:benchmarks
 ```
 
 ## References
 
-- [Shape transform](../../../src/snapshot.zig): `slot`, `earlier`, `deltaEncode`, `Decoder.expand`
-- [Heap header](../../../src/heap.zig): `Header`
-- [Byte codec](../../../src/lz.zig): `compress`, `writeSequence`, `decompress`, `copyMatch`
-- [Realm image filter](../../../src/zembed.zig): `filterImage` uses different predictors and a 512-candidate compression search for images.
+- [Shape transform](../../../src/js/snapshot/snapshot.blood): `slot`, `earlier`, `deltaEncode`, `Decoder.expand`
+- [Heap header](../../../src/js/heap.blood): `Header`
+- [Byte codec](../../../src/js/lz.blood): `compress`, `writeSequence`, `decompress`, `copyMatch`
+- [Realm image filter](../../../src/js/engine/engine.blood): `filterImage` uses different predictors and a 512-candidate compression search for images.
 
 ### Research
 

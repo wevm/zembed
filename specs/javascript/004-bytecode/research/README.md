@@ -52,6 +52,6 @@ in the destination too early would leave `7:1`. Restarting both conversions coul
 Run `zig build jsdiff -Djscase=register-coercion`. The [case](../../../../tests/js/basics.js#L80-L88)
 uses numbers, BigInts and objects that log conversions. [Register.lower](../../018-cells/lean/Execution.lean)
 proves equivalence for a supplied operation in the model. It does not check which byte
-sequences the [rewriter](../../../../src/peephole.zig) chooses.
+sequences the [rewriter](https://github.com/wevm/zembed/blob/v0.46.1/src/peephole.zig) chooses.
 
 [record]: https://github.com/wevm/zembed/blob/ec7fd122461c86788c3b13908cf49962abe48c8f/DECISIONS.md#L165-L190

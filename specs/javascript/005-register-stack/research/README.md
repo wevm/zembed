@@ -61,7 +61,7 @@ value, but an exception before the assignment can still expose it. The collector
 captured boxes and the temporary window. If scratch space or the pass limit runs out, it
 retains extra roots.
 
-The [map](../../../../src/registers.zig#L71-L85) costs one byte per byte of code until the
+The [map](https://github.com/wevm/zembed/blob/v0.46.1/src/registers.zig#L71-L85) costs one byte per byte of code until the
 maximum bound reaches 255. Then the entire function needs five bytes per byte of code.
 A single deep expression can trigger that increase. A sparse map would trade another lookup
 for less space when only a few instructions need wide bounds.
@@ -70,7 +70,7 @@ for less space when only a few instructions need wide bounds.
 
 ### Two distinct buffers exposed a dead root
 
-The [migration program](../../../../tests/migration/main.zig#L141-L182) fills two 256 KiB
+The [migration program](https://github.com/wevm/zembed/blob/v0.46.1/tests/migration/main.zig#L141-L182) fills two 256 KiB
 arrays with different sequences. It saves one scalar from the first and reads only the
 second array after `await`. Equal buffers hid retention because [delta compression](../../016-shape-delta-compression/research/)
 made the second copy cheap.
@@ -93,7 +93,7 @@ relates incoming values to normal and exceptional exits for supplied masks. None
 that the compiler chose the correct edges, masks or limit.
 
 Run `zig build proofs -Dlean="$(command -v lean)"` for the models and 144 subtraction programs.
-Run `zig build migration` for cross-host restores. Inspect [lowering](../../../../src/registers.zig)
-and [root selection](../../../../src/liveness.zig) for the bounds that the models assume.
+Run `zig build migration` for cross-host restores. Inspect [lowering](https://github.com/wevm/zembed/blob/v0.46.1/src/registers.zig)
+and [root selection](https://github.com/wevm/zembed/blob/v0.46.1/src/liveness.zig) for the bounds that the models assume.
 
 [cut]: https://github.com/wevm/zembed/blob/ec7fd122461c86788c3b13908cf49962abe48c8f/DECISIONS.md#L5-L65

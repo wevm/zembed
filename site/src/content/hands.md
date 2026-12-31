@@ -241,7 +241,7 @@ The script's own functions, a builtin such as `echo`, and `sh` still run in the 
 
 **Files move with the harness.** A hand has its own files. With a project mounted read-only in the runtime, `runtime.fs.changes()` returns the script's edits to send to the hand. `runtime.fs.apply()` merges the edits a hand sends back. [Backends](#backends) covers both.
 
-**A checkout can serve as the hand.** The reference adapter in [`examples/hand/checkout.zig`](https://github.com/wevm/zembed/blob/main/examples/hand/checkout.zig) writes `changes` onto a git checkout of the mount's commit. After a native command, it reads the checkout back as a record for `apply`, with the pushed record as `base`. The [`checkout` example](https://github.com/wevm/zembed/blob/main/examples/checkout.zig) runs a script there and merges its output.
+**A checkout can serve as the hand.** The reference adapter in [`hand/checkout.zig`](https://github.com/wevm/zembed/blob/main/bindings/zig/examples/hand/checkout.zig) writes `changes` onto a git checkout of the mount's commit. After a native command, it reads the checkout back as a record for `apply`, with the pushed record as `base`. The [`checkout` example](https://github.com/wevm/zembed/blob/main/bindings/zig/examples/checkout.zig) runs a script there and merges its output.
 
 **Choose before a script starts.** A harness can send a whole script to a hand instead. [`sh.inspect()`](#shell) reports which commands go to the harness. It takes the same `hostCommands`.
 

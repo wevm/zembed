@@ -143,23 +143,22 @@ linear compile time or constant scratch space.
 | --- | --- | --- |
 | Type erasure | [Typed cells](../../../tests/migration/typescript.mjs) | Compares native and Wasm outcomes, including ambiguous comparisons, excessive nesting and dynamic code. |
 | Binding lifetime | [Cell cases](../../../tests/js/basics.js) and [recorded replies](../../../tests/js/basics.out) | `closures` shares a counter. `loops` reports `0,1,2,10,20` across classic and iterable loops. |
-| Delayed errors | [Differential runner](../../../tools/jsdiff.zig) on the same cases | `captured-global-write` includes a write through two functions. `tdz` reports an uninitialized read at `1:6`, not the reentry case. |
-| Linker handoff | [Module runner](../../../tools/jsmod.zig) and [graphs](../../../tests/js/modules.txt) | `live-binding` observes an update through two imports. `hoisted-function-in-cycle` calls an export before its module body runs. |
+| Delayed errors | [Differential runner](../../../src/apps/conform/jsdiff.blood) on the same cases | `captured-global-write` includes a write through two functions. `tdz` reports an uninitialized read at `1:6`, not the reentry case. |
+| Linker handoff | [Module runner](../../../src/apps/conform/graphs.blood) and [graphs](../../../tests/js/modules.txt) | `live-binding` observes an update through two imports. `hoisted-function-in-cycle` calls an export before its module body runs. |
 
 These tests compare observable results, not emitted instructions. The [module model](../012-modules/README.md)
 starts after linking. It does not prove lexical resolution, parser resource bounds or setup order.
 
 ```sh
 # Compare cell replies and linked module graphs with their recorded results.
-zig build jsdiff
-zig build jsmod
+repo run test:js:cells
 ```
 
 ## References
 
-- [Token positions](../../../src/lexer.zig) and [compiler](../../../src/compiler.zig): `binary`, `materialize`, `resolve`, `emitEntry`, `finish`, `writeFunc`
-- [Local rewrites](../../../src/peephole.zig) and [heap publication](../../../src/execution.zig): `compile`, `newClosure`
-- [Module linker](../../../src/module.zig) and [module evaluation](../012-modules/README.md)
+- [Token positions](../../../src/js/lexer.blood) and [compiler](../../../src/js/compiler/entry.blood): `binary`, `materialize`, `resolve`, `emitEntry`, `finish`, `writeFunc`
+- [Local rewrites](../../../src/js/peephole.blood) and [heap publication](../../../src/js/execution.blood): `compile`, `newClosure`
+- [Module linker](../../../src/js/module.blood) and [module evaluation](../012-modules/README.md)
 
 ### Research
 

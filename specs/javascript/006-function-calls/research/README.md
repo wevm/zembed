@@ -43,7 +43,7 @@ overlapping lifetimes.
 
 Run `zig build proofs -Dlean="$(command -v lean)"`. [Window.keep](../../018-cells/lean/Execution.lean)
 proves preservation below a supplied limit for a list of intervening calls. It cannot select
-the limit for [unwinding](../../../../src/run.zig). The [migration workload](../../../../tests/migration/main.zig)
+the limit for [unwinding](https://github.com/wevm/zembed/blob/v0.46.1/src/run.zig). The [migration workload](https://github.com/wevm/zembed/blob/v0.46.1/tests/migration/main.zig)
 also exercises suspended callers across native and WASI execution.
 
 ### A cached return address and cached code have different lifetimes
@@ -53,7 +53,7 @@ can move. Reloading code, bytecode and constants on every return cost 17.6% of s
 the predecessor's recursive Fibonacci profile.
 
 One option was to repair every frame's cached offsets during collection. The implementation
-instead [checks the collection epoch](../../../../src/run.zig#L926-L954) on return. A stale
+instead [checks the collection epoch](https://github.com/wevm/zembed/blob/v0.46.1/src/run.zig#L926-L954) on return. A stale
 frame pays for a reload only when execution needs it. Omitting the check broke the program
 counter bound in simulation.
 

@@ -196,7 +196,7 @@ require a walk over the same child capture descriptors.
 
 ## Verification
 
-- **Rejection cases.** The [snapshot corpus](../../../src/snapshot_fuzz.zig) rewrites a frame
+- **Rejection cases.** The [snapshot corpus](../../../src/apps/js_sim/thaw.blood) rewrites a frame
   offset to the code length, flips the entry bound and replaces the first opcode with 255.
   Each fresh record must return `BadSnapshot` despite a valid checksum.
 - **Heap cases.** The same corpus plants an interior root, a split at `pinned`, invalid tags,
@@ -208,26 +208,26 @@ require a walk over the same child capture descriptors.
 - **Model proofs.** [Lean `Activation.first` and `Activation.move`](../018-cells/lean/Execution.lean)
   prove handler rebasing in a model. The first save assumes ownership. Neither theorem proves
   the parser or the register checks.
-- **Valid continuations.** The [migration workload](../../../tests/migration/main.zig) and
+- **Valid continuations.** The [migration workload](../../../src/apps/cell_snap/exchange.blood) and
   [host comparison](../../../tests/migration/check.mjs) resume nested calls and a wait on the
-  opposite host. The [simulation](../../../tests/sim/zembed.zig) varies stops and collections.
+  opposite host. The [simulation](../../../src/apps/js_sim/sim.blood) varies stops and collections.
   Neither checks every malformed edge or handler combination.
 
 ```sh
 # Run the rejection corpus and migration, then explore edits and schedules.
-zig build test
-zig build fuzz-snapshot --fuzz=10K
-zig build sim
-zig build proofs -Dlean="$(command -v lean)"
+repo run test:blood
+repo run fuzz -- 0 10000
+repo run sim
+LEAN="$(command -v lean)" repo run proofs
 ```
 
 ## References
 
-- [Record admission](../../../src/snapshot.zig): `readPopulated`, `readHeap`, `Decoder.decode`
-- [Heap checks](../../../src/gc.zig): `verifyHeap`, `cellShape`, `roots`, `fields`
-- [Program and continuation checks](../../../src/restore.zig): `Program`, `activation`, `handlerFits`, `valid`
-- [Instruction effects](../../../src/bytecode.zig) and [activation layout](../../../src/activation.zig)
-- [Host agreement](../../../src/cell/cell.zig): `Cell.thaw`
+- [Record admission](../../../src/js/snapshot/snapshot.blood): `readPopulated`, `readHeap`, `Decoder.decode`
+- [Heap checks](../../../src/js/gc/gc.blood): `verifyHeap`, `cellShape`, `roots`, `fields`
+- [Program and continuation checks](../../../src/js/snapshot/restore.blood): `Program`, `activation`, `handlerFits`, `valid`
+- [Instruction effects](../../../src/js/bytecode.blood) and [activation layout](../../../src/js/frames.blood)
+- [Host agreement](../../../src/cell/cell.blood): `Cell.thaw`
 
 ### Research
 

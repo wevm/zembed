@@ -50,11 +50,11 @@ testing for pauses, while retaining them in the total bill. A retry must restore
 (`c4c08d96`, `DECISIONS.md`, lines 793–801). Seed numbers refer to that corpus revision.
 
 The [fuel model](../../018-cells/lean/Fuel.lean) proves slice independence for finite lists
-of modeled steps and positive slice sizes. The [fuel lab](../../../../tests/labs/fuel_lab.zig)
+of modeled steps and positive slice sizes. The [fuel lab](https://github.com/wevm/zembed/blob/v0.46.1/tests/labs/fuel_lab.zig)
 compares 47,775 cases through five steps, costs 1 to 3, budgets 0 to 6 and slices 0 to 4.
 Slice zero selects unsliced execution in the lab.
 
-Run `zig build sim` for [retryFuel](../../../../tests/sim/zembed.zig) and `zig build migration`
+Run `zig build sim` for [retryFuel](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig) and `zig build migration`
 for cross-host charges. In the [migration experiment][record], omitting a generator poll
 left 4,063 extra units. Skipping a cached match charge left 3,202 extra units with identical
 text. The model assumes the interpreter supplies the right sequence of charges.

@@ -155,30 +155,30 @@ costs more than a direct copy. The format targets repeated reuse of an initial r
   stops and stage retention. The [base configuration](../018-cells/tla/cellrun.cfg) uses four
   fuel units, slices of two, one settlement and one crash. It models snapshots at pauses and
   waits, not terminal records.
-- **Simulation.** The [shared runner](../../../tests/sim/zembed.zig) compares scheduled runs with
-  unsliced execution and checks immediate reserialization byte for byte. [Mutations](../../../tests/sim/zembed.mutations.json)
+- **Simulation.** The [shared runner](../../../src/apps/js_sim/sim.blood) compares scheduled runs with
+  unsliced execution and checks immediate reserialization byte for byte. [Mutations](../../../tests/sim/js.mutations.json)
   drop overdraft, the job cursor or realm changes. This checks writer output, not canonical
   encoding of every accepted input.
-- **Differential execution.** The [workload](../../../tests/migration/main.zig) and
+- **Differential execution.** The [workload](../../../src/apps/cell_snap/exchange.blood) and
   [host comparison](../../../tests/migration/check.mjs) exchange `pause`, `capture`, `exchange`,
   `aggregate` and `wait` in both native and WASI directions. Two branches must match the
   uninterrupted report and remaining fuel. This does not test compatibility across versions.
 
 ```sh
 # Check the offset model, stop protocol, schedules and host exchanges.
-zig build proofs -Dlean="$(command -v lean)"
-zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"
-zig build sim
-zig build mutate -Dpackets=sim-zembed
-zig build migration
+LEAN="$(command -v lean)" repo run proofs
+TLA2TOOLS_JAR="$JAR" repo run spec
+repo run sim
+repo mutate tests/sim/js.mutations.json
+repo run test:hosts
 ```
 
 ## References
 
-- [Record format and heap runs](../../../src/snapshot.zig): `write`, `writeRealm`, `readPopulated`
-- [Engine records](../../../src/vm.zig) and [heap regions](../../../src/heap.zig)
-- [Cell envelope and ownership](../../../src/cell/cell.zig): `snapshot`, `thaw`, `writeWaiting`
-- [Stop transitions](../../../src/cell/cellrun.zig)
+- [Record format and heap runs](../../../src/js/snapshot/snapshot.blood): `write`, `writeRealm`, `readPopulated`
+- [Engine records](../../../src/js/vm.blood) and [heap regions](../../../src/js/heap.blood)
+- [Cell envelope and ownership](../../../src/cell/cell.blood): `snapshot`, `thaw`, `writeWaiting`
+- [Stop transitions](../../../src/cell/run_protocol.blood)
 
 ### Research
 

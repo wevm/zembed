@@ -15,7 +15,7 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
-The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Runtime.create({ tools: [javascript({ lib: ['node'] })] })` in TypeScript.
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `tools/host.sh lib host node`, enable the `node` Cargo feature or use `Runtime.create({ tools: [javascript({ lib: ['node'] })] })` in TypeScript.
 
 Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
@@ -115,7 +115,7 @@ Retrying uncertain operations trades possible lost work for duplicate effects.
 [Sandbox.lean](lean/Sandbox.lean) proves the host ceiling for arbitrary grant predicates
 and the exact intersection after any finite sequence of restores. It also proves that a cap
 on the remaining budget bounds the sum of fuel and overdraft without discarding usable fuel.
-Run `zig build proofs -Dlean="$LEAN"` to check the proofs and three planted faults.
+Run `repo run proofs` to check the proofs and three planted faults.
 
 The SDK caps the remaining balance. For a cumulative ceiling across policy changes the host
 must subtract prior charges first. Supply only saved grants that remain authorized at restore.
@@ -147,7 +147,7 @@ Run from the repository root. The baseline must pass. Each other row must violat
 
 ```sh
 # Check each TLC verdict against the table.
-zig build spec -Dpackets=sandbox -Dtla2tools="$TLA2TOOLS_JAR"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
 ```
 
 The model assumes correct identity comparison, scope classification and atomic records.
@@ -163,10 +163,10 @@ without replacing handlers. A denied call in a batch prevents dispatch of the en
 
 - [Tool options](../../../bindings/ts/src/tools/index.ts) and [cell API](../../../bindings/ts/src/Cell.ts)
 - [Wasm start and thaw](../../../bindings/ts/src/internal/Engine.ts)
-- [Cell fuel accounting](../../../src/cell/cell.zig) and [cell protocol](../018-cells/README.md)
+- [Cell fuel accounting](../../../src/cell/cell.blood) and [cell protocol](../018-cells/README.md)
 - [Realm images](../029-realm-images/README.md)
 - [Restore validation](../030-restore-validation/README.md)
-- [Shared TLC runner](../../../tools/tlc.zig)
+- [Shared TLC runner](../../../src/apps/repo/tlc.blood)
 
 ### Research
 

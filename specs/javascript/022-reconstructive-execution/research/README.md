@@ -37,11 +37,11 @@ distinct values, so comparing only arithmetic totals cannot establish that the s
 
 [Trace.exit](../../018-cells/lean/Execution.lean#L121-L145) proves equality after any modeled
 prefix and continuation when the step reads only registers. It assumes a fixed cost and
-cannot establish that the [decoder](../../../../src/loop.zig) selected a pure step.
+cannot establish that the [decoder](https://github.com/wevm/zembed/blob/v0.46.1/src/loop.zig) selected a pure step.
 
 Run `zig build jsdiff -Djscase=register-literal-escape`. The [case](../../../../tests/js/basics.js#L40)
 compares consecutive identities and examines the last pair. Run `zig build migration` for
-the [aggregation](../../../../tests/migration/main.zig#L49-L71) with a getter at index 713
+the [aggregation](https://github.com/wevm/zembed/blob/v0.46.1/tests/migration/main.zig#L49-L71) with a getter at index 713
 and a change of type at 897. These inputs force the assumptions to change within a run.
 
 ### Reusing one object is different from eliminating dead ones

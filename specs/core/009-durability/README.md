@@ -196,7 +196,7 @@ edit after the base, a split apply and an early report.
 Four faults violate their laws, and two witnesses reach a resend after a kill and a kept edit
 after a kill.
 
-[`tests/sim/durability.zig`](../../../tests/sim/durability.zig) drives the Zig SDK through
+[`sims.py`](../../../tools/pyprobe/sims.py) drives the C library through
 all 128 schedules. JavaScript, shell and Python cells wait on two Hand calls, with their files
 in memory or in a store, and each appends to the private tree before its first wait. A fourth
 Brain makes both Hand calls and its file calls synchronously, so each wait is a blocked call.
@@ -207,13 +207,14 @@ For shell and Python they also kill a script's commit at its wait, kill an `exec
 slices and rerun it, and run a fenced owner's script. Two block a synchronous Node read on a
 backend load and kill the Brain at that wait, and hold an answer behind a blocked call. The model checks one step without a
 store, so the resume over a landed apply and the script commits rest on the simulation alone. Each code mutation fails the
-simulation, which `zig build mutants -Dpackets=durability` requires.
+simulation, which `repo mutate` requires.
 
 ```sh
 # Model-check the packet, check traceability and run the simulation.
-zig build spec trace -Dpackets=durability -Dtla2tools="$TLA2TOOLS_JAR"
-zig build sim-durability
-zig build mutants -Dpackets=durability
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+repo run sim:durability -- 0 129
+repo mutate specs/core/009-durability/tla/mutations.json
 ```
 
 ## References

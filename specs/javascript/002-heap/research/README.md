@@ -66,5 +66,5 @@ committing more unused space at the frontier.
 
 The Zjs record (`c4c08d96`, `DECISIONS.md`, lines 70–81) reports the best of 15 interleaved
 runs for batched allocation, not a median. It gives no sample count for the nursery.
-The current [native heap](../../../../src/heap.zig#L309) uses 64 KiB granularity. The historical
+The current [native heap](https://github.com/wevm/zembed/blob/v0.46.1/src/heap.zig#L309) uses 64 KiB granularity. The historical
 comparison does not rank that setting against 256 KiB.

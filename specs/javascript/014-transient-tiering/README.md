@@ -34,7 +34,7 @@ One entry to fast                Local pc, closure shape, borrowed code
 One batch                        Decoded operations and temporary values
 ```
 
-The [run loop](../../../src/run.zig) uses `step` for each instruction on WebAssembly. Native
+The [run loop](../../../src/js/run/run.blood) uses `step` for each instruction on WebAssembly. Native
 execution normally enters `fast`, which can cross call and return boundaries. A pending
 collection retry forces the single-instruction path even natively.
 
@@ -48,7 +48,7 @@ Within `fast`, the last eligible closure supplies its code and frame requirement
 collection. A captured variable lives in a **box**, a shared mutable cell. Dispatch can
 remember the box but must still read its current value.
 
-The [VM](../../../src/vm.zig) also holds 256 method sites. A **site** identifies an instruction
+The [VM](../../../src/js/vm.blood) also holds 256 method sites. A **site** identifies an instruction
 by code and offset. Its entry records the lookup start, holder, key, property index and
 collection count. The holder is the object that supplied the property.
 
@@ -57,7 +57,7 @@ and holes, and reads the current value. For inherited data, the start must remai
 link to the holder directly or through one empty plain intermediate object.
 
 The collection count identifies an **epoch** during which heap offsets stay valid. A changed
-epoch forces fresh code or lookup information. A [snapshot](../../../src/snapshot.zig) omits frame
+epoch forces fresh code or lookup information. A [snapshot](../../../src/js/snapshot/snapshot.blood) omits frame
 cache fields and the method table. Restore marks the frame cache invalid.
 
 ### Admission at a back edge
@@ -84,8 +84,8 @@ flowchart TD
 
 1. **Check collection.** If bytes above the pinned heap prefix exceed `collect_after`, save `dest` and leave dispatch for collection.
 2. **Sample.** Increment a counter shared across frames in this `run`. Reset at 61. Try a batch on reset, or at count one for a generator frame.
-3. **Try known loops.** For code in the pinned prefix, try [array builtins](../../../src/array_loop.zig) first. Then try the [register decoder](../../../src/loop.zig) on the current locals.
-4. **Try a path.** If neither spent fuel, consider a [trace](../../../src/trace.zig), a record of one guarded path. This requires ordinary or host flags and no expression temporaries.
+3. **Try known loops.** For code in the pinned prefix, try [array builtins](../../../src/js/array_loop.blood) first. Then try the [register decoder](../../../src/js/loop/loop.blood) on the current locals.
+4. **Try a path.** If neither spent fuel, consider a [trace](../../../src/js/trace.blood), a record of one guarded path. This requires ordinary or host flags and no expression temporaries.
 5. **Resume dispatch.** Set `pc` to `dest` regardless of acceptance. A failed attempt needs no separate resume instruction.
 
 The counter samples opportunities, not the popularity of a particular function. A slow
@@ -140,23 +140,23 @@ Frame-relative register windows now describe ordinary execution even when no bat
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Instruction handoff | [Lean `Register.resume`](../018-cells/lean/Execution.lean) | Proved for lists of modeled binary instructions, including conversion and uninitialized operands. It assumes restoration of the same state. |
-| Current method | [Lean `Lookup.hit`](../018-cells/lean/Execution.lean) and [mutations](../018-cells/lean/execution.mutations.json) | Proved for ordinary empty links and a current data slot. `shadowed_method` removes the emptiness check. This does not prove the Zig guards. |
+| Current method | [Lean `Lookup.hit`](../018-cells/lean/Execution.lean) and [mutations](../018-cells/lean/execution.mutations.json) | Proved for ordinary empty links and a current data slot. `shadowed_method` removes the emptiness check. This does not prove the engine's guards. |
 | Mutation at a call site | [Case `register-leaf-guards`](../../../tests/js/basics.js) and [reply](../../../tests/js/basics.out) | Replaces a closure, changes an inherited method and installs a getter whose read count affects the report. |
-| Cross-tier continuation | [Workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | Differential (2 hosts), native and WASI. Compares reports and remaining fuel in both directions, with two restores per checkpoint. |
-| Slice sensitivity | [Simulation `loopFuel`](../../../tests/sim/zembed.zig) | Compares one-unit, unsliced and 503-unit runs. Equal output does not establish which blocks ran or why a guard missed. |
+| Cross-tier continuation | [Workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | Differential (2 hosts), native and WASI. Compares reports and remaining fuel in both directions, with two restores per checkpoint. |
+| Slice sensitivity | [Simulation `loopFuel`](../../../src/apps/js_sim/sim.blood) | Compares one-unit, unsliced and 503-unit runs. Equal output does not establish which blocks ran or why a guard missed. |
 
 ```sh
 # Check the models and compare ordinary and eligible native paths.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=register-leaf-guards
-zig build migration
-zig build sim
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run test:hosts
+repo run sim
 ```
 
 ## References
 
-- [Dispatch and admission](../../../src/run.zig): `run`, `fast`, `EntryGuard`, `inherited`, `siteValue`
-- [Frames and sites](../../../src/vm.zig) and [snapshot fields](../../../src/snapshot.zig)
+- [Dispatch and admission](../../../src/js/run/run.blood): `run`, `fast`, `EntryGuard`, `inherited`, `siteValue`
+- [Frames and sites](../../../src/js/vm.blood) and [snapshot fields](../../../src/js/snapshot/snapshot.blood)
 - [Loop specialization](../021-loop-specialization/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 
 ### Research

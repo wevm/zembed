@@ -170,13 +170,13 @@ cell costs work proportional to its extent. An inline table saves 32 bytes again
 
 | Claim | Evidence and limits |
 | --- | --- |
-| Layout sizes | [Compile-time assertions](../../../src/heap.zig) check `Header`, `Object`, `Prop`, `Code` and the inline start. They do not check each allocation site. |
+| Layout sizes | [Compile-time assertions](../../../src/js/heap.blood) check `Header`, `Object`, `Prop`, `Code` and the inline start. They do not check each allocation site. |
 | Split storage | [Lean `Realm`](../018-cells/lean/Execution.lean) proves isolation, immutable reads, transfer and the first private byte for a common base and cut. It does not model page mappings. |
-| Walk and bounds | The [snapshot corpus](../../../src/snapshot_fuzz.zig) puts `pinned` inside a cell and overruns inline and external tables. Each read must return `BadSnapshot`. |
-| Refusal and retry | The [simulation](../../../tests/sim/zembed.zig) varies capacity and injects `NeedGc` despite spare space. `retryClassCall` forces a failure during error construction. |
-| Relocation across hosts | The [migration workload](../../../tests/migration/main.zig) retains a mutable object across a pause. The [comparison](../../../tests/migration/check.mjs) checks reports and fuel after native and WASI restores. |
+| Walk and bounds | The [snapshot corpus](../../../src/apps/js_sim/thaw.blood) puts `pinned` inside a cell and overruns inline and external tables. Each read must return `BadSnapshot`. |
+| Refusal and retry | The [simulation](../../../src/apps/js_sim/sim.blood) varies capacity and injects `NeedGc` despite spare space. `retryClassCall` forces a failure during error construction. |
+| Relocation across hosts | The [migration workload](../../../src/apps/cell_snap/exchange.blood) retains a mutable object across a pause. The [comparison](../../../tests/migration/check.mjs) checks reports and fuel after native and WASI restores. |
 
-The [memory workloads](../../../bench/workloads.zig) retain 1,000 to 100,000 objects. The
+The [memory workloads](../../../src/apps/bench/tables.blood) retain 1,000 to 100,000 objects. The
 [16-round Linux x86-64 measurements](../../../bench/README.md) report median peak resident
 memory of 2.29 and 11.51 MiB at those endpoints. These process figures include more than
 the heap and do not isolate inline storage savings.
@@ -187,21 +187,21 @@ exhaustion. No bounded TLA+ model checks the allocator or all boundary sizes.
 
 ```sh
 # Check the split model, heap corpus, schedules and host transfer.
-zig build proofs -Dlean="$(command -v lean)"
-zig build test
-zig build sim
-zig build migration
+LEAN="$(command -v lean)" repo run proofs
+repo run test:blood
+repo run sim
+repo run test:hosts
 # Measure the current workloads, not just the arena.
-zig build cell-metrics
+repo run test:benchmarks
 ```
 
 ## References
 
-- [Arena and cell types](../../../src/heap.zig): `Heap.init`, `bind`, `region`, `allocate`, `raw`
-- [Object storage](../../../src/vm.zig): `newPlainObject`, `props`, `setOwn`
-- [Image restore](../../../src/zembed.zig), [compilation](../../../src/execution.zig) and [instruction retry](../../../src/run.zig)
-- [Cell memory policy](../../../src/cell/cell.zig): `Layout.plan`, `mapRealm`, `startPopulating`
-- [Image partition and cell traversal](../../../src/gc.zig): `partitionImage`, `fields`, `inlineProps`
+- [Arena and cell types](../../../src/js/heap.blood): `Heap.init`, `bind`, `region`, `allocate`, `raw`
+- [Object storage](../../../src/js/vm.blood): `newPlainObject`, `props`, `setOwn`
+- [Image restore](../../../src/js/engine/engine.blood), [compilation](../../../src/js/execution.blood) and [instruction retry](../../../src/js/run/run.blood)
+- [Cell memory policy](../../../src/cell/cell.blood): `Layout.plan`, `mapRealm`, `startPopulating`
+- [Image partition and cell traversal](../../../src/js/gc/gc.blood): `partitionImage`, `fields`, `inlineProps`
 
 ### Research
 

@@ -37,7 +37,7 @@ number can collide with the prefix.
 including both signs of zero. Floating-point loads from binary buffers also cross this
 boundary. Constructing a number changes neither the buffer nor its underlying bytes.
 
-`isNumber` tests only the prefix. For a number, `tag()` returns Zig `null`, not the
+`isNumber` tests only the prefix. For a number, `tag()` returns no tag, not the
 JavaScript null tag. `asNumber()` requires a number and `payload()` requires a tagged word.
 Neither operation converts between JavaScript types.
 
@@ -142,7 +142,7 @@ all operators constant-time or preserve NaN payloads through a numeric round tri
 
 ## Verification
 
-The [differential runner](../../../tools/jsdiff.zig) compares cell replies with recorded
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares cell replies with recorded
 results. These cases check observable distinctions, not the exact bit pattern in a slot.
 
 | Claim | Case and evidence |
@@ -151,7 +151,7 @@ results. These cases check observable distinctions, not the exact bit pattern in
 | Signed zero survives a numeric load | [`typed-methods`](../../../tests/js/typed.js) checks the first sorted zero with `Object.is` in the [recorded reply](../../../tests/js/typed.out). |
 | Symbol identity | [`symbol-2`](../../../tests/js/iteration.js) distinguishes registry membership from a local symbol in the [recording](../../../tests/js/iteration.out). |
 | Integer comparison | [`bigint-compare`](../../../tests/js/bigint.js) distinguishes strict and loose equality across numeric types in the [recording](../../../tests/js/bigint.out). |
-| Malformed references | The [snapshot corpus](../../../src/snapshot_fuzz.zig) requires `BadSnapshot` for tag 255 and an object with payload zero. |
+| Malformed references | The [snapshot corpus](../../../src/apps/js_sim/thaw.blood) requires `BadSnapshot` for tag 255 and an object with payload zero. |
 
 The [Lean register model](../018-cells/lean/Execution.lean) distinguishes integers, other
 identities and holes. It does not model binary64 or prove the encoding. No bounded TLA+
@@ -159,19 +159,16 @@ model checks the word layout, and these cases do not enumerate NaN payloads.
 
 ```sh
 # Compare the recorded replies and run the snapshot corpus.
-zig build jsdiff -Djscase=map-many-keys
-zig build jsdiff -Djscase=typed-methods
-zig build jsdiff -Djscase=symbol-2
-zig build jsdiff -Djscase=bigint-compare
-zig build test
+repo run test:js:cells
+repo run test:blood
 ```
 
 ## References
 
-- [Word constructors and string comparison](../../../src/heap.zig): `Tag`, `Value`, `Heap.strEql`
-- [Comparisons and conversions](../../../src/vm.zig): `strictEquals`, `sameValue`, `sameValueZero`, `toBool`
-- [Binary loads](../../../src/typed.zig), [integer digits](../../../src/bigint.zig) and [constant tables](../../../src/compiler.zig)
-- [Local reads](../../../src/run.zig), [snapshot fields](../../../src/snapshot.zig) and [reference checks](../../../src/gc.zig)
+- [Word constructors and string comparison](../../../src/js/heap.blood): `Tag`, `Value`, `Heap.strEql`
+- [Comparisons and conversions](../../../src/js/vm.blood): `strictEquals`, `sameValue`, `sameValueZero`, `toBool`
+- [Binary loads](../../../src/js/typed/typed.blood), [integer digits](../../../src/js/bigint.blood) and [constant tables](../../../src/js/compiler/entry.blood)
+- [Local reads](../../../src/js/run/run.blood), [snapshot fields](../../../src/js/snapshot/snapshot.blood) and [reference checks](../../../src/js/gc/gc.blood)
 
 ### Research
 

@@ -190,32 +190,32 @@ from registers and the async queue. It is not a memory measurement.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Handler relocation | [Lean `Activation.first` and `Activation.move`](../018-cells/lean/Execution.lean) | Proves the initial round trip under handler ownership and repeated rebasing in the model. No Zig memory or capacity proof. |
+| Handler relocation | [Lean `Activation.first` and `Activation.move`](../018-cells/lean/Execution.lean) | Proves the initial round trip under handler ownership and repeated rebasing in the model. It proves nothing about the engine's memory or capacity. |
 | Exchange cost | [Lean `Trace.exchange`](../018-cells/lean/Execution.lean) | Proves subtraction of producer, consumer and one call cost equals a combined debit. It does not establish decoder guards. |
 | Resume modes | [Generator cases](../../../tests/js/generators.js) and [replies](../../../tests/js/generators.out) | `generator-2`, `generator-8`, `generator-10` and `generator-13` cover incoming values, yield during return, reentry and parameter failure. |
-| Delegation | [Differential runner](../../../tools/jsdiff.zig) | `yield-star-5`, `yield-star-8` and `yield-star-13` cover absent `throw`, nonfinal `return` and result identity. |
+| Delegation | [Differential runner](../../../src/apps/conform/jsdiff.blood) | `yield-star-5`, `yield-star-8` and `yield-star-13` cover absent `throw`, nonfinal `return` and result identity. |
 | Async delegation | [Async cases](../../../tests/js/async.js) and [replies](../../../tests/js/async.out) | `async-yield-star` checks a throwing `done` getter and iterator cleanup. |
-| Portable suspension | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | `counter` retains a handler and `ledger` exchanges values. The comparison checks reports and remaining fuel across native and WASI runs. |
+| Portable suspension | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | `counter` retains a handler and `ledger` exchanges values. The comparison checks reports and remaining fuel across native and WASI runs. |
 
-The [test262 runner](../../../tools/test262.zig) checks generator prototypes and
+The [test262 runner](../../../src/apps/conform/test262.blood) checks generator prototypes and
 synchronous `yield*` accessors. The bounded [job model](../011-promises/README.md)
 does not model the generator method table or the async request queue.
 
 ```sh
 # Check the activation model, recorded replies and cross-host execution.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff
-zig build migration
-zig build test262 -Dtest262=vendor/test262 -Dtest262-only=language/expressions/yield/
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run test:hosts
+repo run test:js -- --only language/expressions/yield/
 ```
 
 ## References
 
-- [Compiler](../../../src/compiler.zig) and [dispatch](../../../src/run.zig): `gen_start`, `yield`, `ret`
-- [Generator states](../../../src/generator.zig): `start`, `saveYield`, `nextFrame`, `resumeGen`, `complete`
-- [Activation storage](../../../src/activation.zig): `suspendFrame`, `fits`, `resumeFrame`
-- [Iterator protocol](../../../src/protocol.zig): `delegate`, `delegateResult`, `directYield`, `advanceGenerator`
-- [Loop decoder](../../../src/loop.zig): `exchange`, `feedback`
+- [Compiler](../../../src/js/compiler/entry.blood) and [dispatch](../../../src/js/run/run.blood): `gen_start`, `yield`, `ret`
+- [Generator states](../../../src/js/generator.blood): `start`, `saveYield`, `nextFrame`, `resumeGen`, `complete`
+- [Activation storage](../../../src/js/frames.blood): `suspendFrame`, `fits`, `resumeFrame`
+- [Iterator protocol](../../../src/js/protocol.blood): `delegate`, `delegateResult`, `directYield`, `advanceGenerator`
+- [Loop decoder](../../../src/js/loop/loop.blood): `exchange`, `feedback`
 - [Async methods](../../../src/builtins.js): `asyncRequest`, `asyncDrain`, `asyncInner`, `asyncResume`, `asyncSettle`
 
 ### Research

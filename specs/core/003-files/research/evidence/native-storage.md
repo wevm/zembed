@@ -20,7 +20,7 @@ or peak DRAM bandwidth. Compare within each row, since the drivers use different
 
 ## Rust beats Wasmer at both replacement sizes
 
-The [native loop](../../../../../src/files/blocks.zig) prefetches two cache lines per
+The [native loop](https://github.com/wevm/zembed/blob/v0.46.1/src/files/blocks.zig) prefetches two cache lines per
 128 bytes, up to 2 KiB ahead. It clamps the hints to the source. The same loads supply
 the streaming stores, newline counts and ASCII checks. One fence precedes publication.
 
@@ -35,7 +35,7 @@ result allocator. These trials measure the changes together.
 | Zig | 64 KiB | 1.439 | 1.440 | LatticeDB 2.253 | 15/36 | 36/36 |
 | Zig | 8 MiB | 620 | 553 | LatticeDB 956 | 31/36 | 36/36 |
 
-The [Rust](../../../../../bench/storage/files.rs) and [Zig](../../../../../bench/storage/workload.zig)
+The [Rust](../../../../../bench/storage/files.rs) and [Zig](https://github.com/wevm/zembed/blob/v0.46.1/bench/storage/workload.zig)
 drivers alternate the original and reversed buffers. Check the final length and every byte.
 Rotate and reverse the order of three fresh processes. Pool both series per SDK, 21 + 21
 trials for Rust and 15 + 21 for Zig.
@@ -134,7 +134,7 @@ had no filesystem SDK. Neither build measures cold storage, durable commits or p
 
 ### Include the first text operation
 
-The [Zig driver](../../../../../bench/files.zig) changes a byte on the penultimate line,
+The [Zig driver](https://github.com/wevm/zembed/blob/v0.46.1/bench/files.zig) changes a byte on the penultimate line,
 replaces the file and requests that line. It checks the bytes or the expected error on
 every iteration. All six combinations took less time in seven of seven paired trials.
 

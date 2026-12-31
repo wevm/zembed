@@ -120,13 +120,14 @@ Compare path operations on one warm `/work/log` with one writer. The [results an
 separate caller buffers in Zig from owned results in Rust. The controls live outside both SDK builds.
 
 ```sh
-# Build the Zig control from its unmodified sources with Zig 0.17.1.
+# Build the Zig control of v0.46.1 from its unmodified sources with Zig 0.17.1.
 L=$(mktemp -d)
-git clone https://github.com/jeffhajewski/latticedb.git "$L"
-git -C "$L" checkout --detach 921f123783c2e75012d20a84a9f9cb635f3ef0b9
-zig build-exe -OReleaseSafe -fstrip --dep lattice -Mroot=bench/storage/lattice.zig \
-  -OReleaseSafe --dep compat -Mlattice="$L/src/storage/memory_vfs.zig" \
-  -OReleaseSafe -Mcompat="$L/src/compat.zig" -femit-bin="$L/bench-lattice"
+git worktree add --detach "$L/zembed" v0.46.1
+git clone https://github.com/jeffhajewski/latticedb.git "$L/lattice"
+git -C "$L/lattice" checkout --detach 921f123783c2e75012d20a84a9f9cb635f3ef0b9
+zig build-exe -OReleaseSafe -fstrip --dep lattice -Mroot="$L/zembed/bench/storage/lattice.zig" \
+  -OReleaseSafe --dep compat -Mlattice="$L/lattice/src/storage/memory_vfs.zig" \
+  -OReleaseSafe -Mcompat="$L/lattice/src/compat.zig" -femit-bin="$L/bench-lattice"
 
 # Build the Rust controls before pinning the timed processes.
 cargo bench --locked --manifest-path bench/storage/Cargo.toml --bench files --no-run
@@ -147,7 +148,7 @@ python3 bench/summary.py fs
 taskset -c 2 node --import ./bindings/ts/scripts/resolve.ts bindings/ts/scripts/files.ts
 ```
 
-The [Zig workload](storage/workload.zig) and [Rust driver](storage/files.rs) seed 64 KiB and
+The [Zig workload](https://github.com/wevm/zembed/blob/v0.46.1/bench/storage/workload.zig) and [Rust driver](storage/files.rs) seed 64 KiB and
 8 MiB files with distinct 64-byte ASCII lines. Each process reports the median of seven batch
 means after one warm-up. Setup, resets and result checks after a batch fall outside timing.
 
@@ -163,7 +164,7 @@ For read length `n`, shift `s` and file size `b`, use `windows = floor((b - s) /
 offset `((i * 7919) % windows) * n + s`. Divide bytes per read by nanoseconds per read for
 decimal GB/s. The copy control measures this working set, not peak DRAM bandwidth.
 
-The [Zig](files.zig) and [TypeScript](../bindings/ts/scripts/files.ts) drivers also time four
+The [Zig](../bindings/zig/bench/files.zig) and [TypeScript](../bindings/ts/scripts/files.ts) drivers also time four
 SDK operations in batches of 4,096. `read-line` selects the penultimate line. `read-edit`
 changes one byte there. `resize-first` alternates one-byte growth and shrinkage on the first
 line. `append-stream` grows the same file by 2 MiB across eight batches.
@@ -207,7 +208,9 @@ Each child seeds 1,457 files: 384 source files of 2 KiB in 24 directories, 1,071
 ```sh
 # Compile the SDK as the package ships, then run seven trials on two cores.
 pnpm --dir bench/fs install
-node bindings/ts/scripts/wasm.ts
+for kind in core core-sh core-py; do
+  cp "$(tools/host.sh core $kind esnext)" bindings/ts/src/internal/
+done
 pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
 cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 ZEMBED_BENCH_TS=/tmp/zembed-ts taskset -c 2,3 node --experimental-vfs bench/fs/compare.mjs 7 \
@@ -223,7 +226,7 @@ Every call awaits a promise. Zembed, Node VFS, memfs and tmpfs return a new buff
 
 | Interpreter | Version | Build | Command |
 | --- | --- | --- | --- |
-| Zembed | this checkout | Zig 0.17.1 ReleaseSafe, stripped | [`python/host.zig`](python/host.zig): `Runtime.create` with `python()`, then `runtime.py.exec` |
+| Zembed | this checkout | Zig 0.17.1 ReleaseSafe, stripped | [`python/host.zig`](https://github.com/wevm/zembed/blob/v0.46.1/bench/python/host.zig): `Runtime.create` with `python()`, then `runtime.py.exec` |
 | CPython | 3.14.7 | `uv python install 3.14` | `python3.14 FILE` |
 | PyPy | 7.3.23 for Python 3.11.15 | `uv python install pypy3.11` | `pypy3.11 FILE` |
 | RustPython | 0.6.0 | `cargo install rustpython --locked`, Rust 1.100.1 | `rustpython FILE` |
@@ -261,12 +264,12 @@ taskset -c 2 "$BIN/bench" metrics --zembed "$BIN/zembed-cell" --snap "$BIN/cell-
   --djs "$DJS" --ibex "$IBEX" --wasm zembed="$BIN/zembed-cell.wasm"
 for n in 1 100 1000 10000; do taskset -c 2 "$BIN/bench" memory $n; done
 taskset -c 2 node --no-warnings tests/migration/fleet.mjs "$BIN/zembed-cell.wasm" 512
-taskset -c 2 node --no-warnings bench/compilation.mjs "$BIN/zembed-cell-ts.wasm"
+taskset -c 2 node --no-warnings bench/compilation.mjs "$(tools/host.sh cell wasm-ts esnext)"
 ```
 
 The [output](measurements.txt) starts with the 12-round benchmark, then the single-run Uphill metrics, native fleets, Node fleet and compiler probe. Snapshot writes include startup and object creation. Each round writes a fresh image and verifies the resumed output. Size refers to the last image.
 
-Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) compiles sources that throw first, so none of them runs. It alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
+Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
 
 CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `bench compare` applies that bound to every row, measures a row past it twice, and requires at least nine rounds.
 
@@ -285,7 +288,9 @@ git clone https://github.com/earendil-works/psh ../psh
 git -C ../psh checkout 234d9a999dd82bed91046b018feedb2a2016a123
 cargo build --manifest-path ../psh/Cargo.toml --release -p psh
 (cd ../psh && rustup target add wasm32-unknown-unknown && scripts/build-wasm)
-node bindings/ts/scripts/wasm.ts
+for kind in core core-sh core-py; do
+  cp "$(tools/host.sh core $kind esnext)" bindings/ts/src/internal/
+done
 pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
 cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 pnpm --dir bench/shells install

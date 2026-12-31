@@ -38,11 +38,11 @@ Only `Cell.start` runs or reuses the prelude and introduces source 2, the cell m
 
 ### Custom images
 
-Pass `-Dimage-script` once per trusted JavaScript file, in execution order. The builder runs each script once before it records the image. Bundle module imports into a classic script first. Use `globalThis` for shared names and call `tools` only from a running cell.
+Name the trusted JavaScript files in `ZEMBED_SCRIPTS`, in execution order, and the host contract ID in `ZEMBED_CONTRACT`, for any build of `tools/host.sh`. The builder runs each script once before it records the image. Bundle module imports into a classic script first. Use `globalThis` for shared names and call `tools` only from a running cell.
 
-For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, run `zig build wasm` with the same flags and register the compiled module with `Runtime.create({ tools: [javascript({ image })] })`.
+For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, run `tools/host.sh core core esnext` with the same variables and register the compiled module with `Runtime.create({ tools: [javascript({ image })] })`.
 
-For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `zig build core` in `DEP_ZEMBED_ROOT` with the image flags and link the resulting `zembedcore` static library. Only one crate can supply the image per binary.
+For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `tools/host.sh lib` in `DEP_ZEMBED_ROOT` with those variables and link the `zembedcore` library whose path it prints. Only one crate can supply the image per binary.
 
 Keep setup synchronous and deterministic. Setup shares 10 million fuel units and a 16 MiB heap, with at most 4 MiB per script. The builder rejects queued jobs, clock reads and calls to `Math.random`. Supply time, entropy and session data at run time.
 
@@ -56,7 +56,7 @@ Change the contract ID when tool semantics change. Restore requires matching scr
 
 Let $R$ count the fields of `vm.Realm` in declaration order, $H=4(6+R)$ and $P$
 denote the used heap length in bytes. The header consists of little-endian 32-bit words.
-The writer emits fields individually, not the memory layout of a Zig structure.
+The writer emits fields individually, not the memory layout of a structure.
 The `lexical` word names the script environment for global lexical bindings. It stays zero until a script declares one.
 
 ```text
@@ -183,10 +183,10 @@ storage costs from the implementation, not measurements of download size or star
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Exact expansion | [Encoder](../../../tools/jsencode.zig) in the [build](../../../build.zig) | Decodes the compressed heap and compares it byte for byte with the partitioned heap. A difference returns `RealmMismatch`. This checks the current build input, not all streams. |
-| Same snapshot base | [Migration driver](../../../tests/migration/check.mjs) and [workload](../../../tests/migration/main.zig) | Differential (2 hosts): `pause`, `capture`, `exchange`, `aggregate` and `wait` cross native and WASI in both directions. Two resumed branches must match the uninterrupted report and fuel. |
-| Base-relative changes | [Lean `overlay`](../018-cells/lean/Execution.lean) | Proves reconstruction from changed 128-bit blocks given the same base. It does not prove hash uniqueness, compression or the Zig parser. |
-| Artifact limits | [Linux budgets](../../../bench/budgets.zon) | `budget` caps the stripped native cell at 2,175,000 bytes, JavaScript Wasm at 780,000 bytes and dual-parser Wasm at 796,000 bytes. These limits cover whole artifacts. |
+| Exact expansion | [Encoder](../../../src/apps/jsimage/main.blood) | Decodes the compressed heap and compares it byte for byte with the partitioned heap. A difference returns `RealmMismatch`. This checks the current build input, not all streams. |
+| Same snapshot base | [Migration driver](../../../tests/migration/check.mjs) and [workload](../../../src/apps/cell_snap/exchange.blood) | Differential (2 hosts): `pause`, `capture`, `exchange`, `aggregate` and `wait` cross native and WASI in both directions. Two resumed branches must match the uninterrupted report and fuel. |
+| Base-relative changes | [Lean `overlay`](../018-cells/lean/Execution.lean) | Proves reconstruction from changed 128-bit blocks given the same base. It does not prove hash uniqueness, compression or the engine's parser. |
+| Artifact limits | [Linux budgets](../../../bench/budgets.txt) | `budget` caps the stripped native cell at 2,175,000 bytes, JavaScript Wasm at 780,000 bytes and dual-parser Wasm at 796,000 bytes. These limits cover whole artifacts. |
 
 The migration comparison uses one build. It does not establish compatibility between
 revisions. A snapshot from the earlier binary tests that separate claim. The build's heap
@@ -194,22 +194,21 @@ comparison does not include the separately compressed source text.
 
 ```sh
 # Record both encodings and exchange snapshots between hosts.
-zig build
-zig build migration
+repo run test:hosts
 # Check the abstract overlay and Linux artifact limits.
-zig build proofs -Dlean="$(command -v lean)"
-zig build budget
+LEAN="$(command -v lean)" repo run proofs
+repo run budget
 ```
 
-`zig build test-image` checks custom images across native and Wasm processes.
+`repo run test:image` checks custom images across native and Wasm processes.
 
 ## References
 
-- [Initialization and format](../../../src/zembed.zig): `init`, `writeImage`, `filterImage`, `decodeImage`, `restore`
-- [Heap records](../../../src/heap.zig) and [image partition](../../../src/gc.zig)
-- [Stream codec](../../../src/lz.zig): `compress`, `decompress`
-- [Cell template](../../../src/cell/cell.zig): `realmHeap`, `create`, `start`
-- [Snapshot base check](../../../src/snapshot.zig): `readHeap`
+- [Initialization and format](../../../src/js/engine/engine.blood): `init`, `writeImage`, `filterImage`, `decodeImage`, `restore`
+- [Heap records](../../../src/js/heap.blood) and [image partition](../../../src/js/gc/gc.blood)
+- [Stream codec](../../../src/js/lz.blood): `compress`, `decompress`
+- [Cell template](../../../src/cell/cell.blood): `realmHeap`, `create`, `start`
+- [Snapshot base check](../../../src/js/snapshot/snapshot.blood): `readHeap`
 
 ### Research
 

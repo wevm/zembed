@@ -38,9 +38,9 @@ whether the host already resumed a later checkpoint.
 
 ## Evidence
 
-The [fuzz target](../../../../src/snapshot_fuzz.zig) edits a snapshot of a paused call and
-recomputes its checksum. This lets edits reach the [heap](../../../../src/gc.zig) and
-[continuation](../../../../src/restore.zig) checks. On acceptance it checks the heap before
+The [fuzz target](https://github.com/wevm/zembed/blob/v0.46.1/src/snapshot_fuzz.zig) edits a snapshot of a paused call and
+recomputes its checksum. This lets edits reach the [heap](https://github.com/wevm/zembed/blob/v0.46.1/src/gc.zig) and
+[continuation](https://github.com/wevm/zembed/blob/v0.46.1/src/restore.zig) checks. On acceptance it checks the heap before
 and after collection. It never executes the edited program.
 
 Run `zig build test` for the corpus and `zig build fuzz-snapshot --fuzz=10K` for a search.

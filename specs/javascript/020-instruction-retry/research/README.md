@@ -36,9 +36,9 @@ external operation whose result never reached the engine.
 The [Await operation](https://tc39.es/ecma262/#await) can adopt an object with a user-defined
 `then`. Repeating adoption can enqueue the same callback twice.
 
-Run `zig build sim`. The [retryAwait case](../../../../tests/sim/zembed.zig#L267-L282)
+Run `zig build sim`. The [retryAwait case](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig#L267-L282)
 awaits one thenable 32 times. Each callback increments a counter before resolving. The
-[allocation schedule](../../../../src/heap.zig#L351-L365) uses seed 1993, a threshold of
+[allocation schedule](https://github.com/wevm/zembed/blob/v0.46.1/src/heap.zig#L351-L365) uses seed 1993, a threshold of
 512 out of 4,096 and at most 64 injections.
 
 Before the [fix][fix], one `await` could call `then` twice. Keeping the adopted

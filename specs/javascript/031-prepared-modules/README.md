@@ -170,10 +170,10 @@ owned native storage with an entry. This policy does not imply a speedup for eve
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Language isolation | [Native and Wasm checks](../../../tests/migration/typescript.mjs) | Five native starts with identical bytes switch from JavaScript to TypeScript and back. They report `false`, `false`, `42`, `42`, `false`. |
-| Fresh execution | [Simulation `recycledCalls`](../../../tests/sim/zembed.zig) | Four starts each with slice 1 and no slicing check prototype isolation, three settlements per start and equal remaining fuel. Changing stored input from 1 to 9 changes the expected result from 7632 to 7640. |
-| Hit path sensitivity | [Cell mutations](../018-cells/dst/zembed_cell.mutations.json) and [simulation check](../../../tests/sim/zembed_check.sh) | `stale_context` substitutes empty input specifically on a hit. The simulation must reject that change. |
+| Fresh execution | [Simulation `recycledCalls`](../../../src/apps/js_sim/sim.blood) | Four starts each with slice 1 and no slicing check prototype isolation, three settlements per start and equal remaining fuel. Changing stored input from 1 to 9 changes the expected result from 7632 to 7640. |
+| Hit path sensitivity | [Cell mutations](../018-cells/dst/mutations.json) and [simulation check](../../../src/apps/js_sim/main.blood) | `stale_context` substitutes empty input specifically on a hit. The simulation must reject that change. |
 | Protocol after setup | [Lean fuel model](../018-cells/lean/Fuel.lean) and [TLA+ configuration](../018-cells/tla/cellrun.cfg) | Lean proves slicing equivalence for a common step list. The bounded model checks budget 4, slice 2, at most one settlement and one crash. Neither establishes the saved setup charge. |
-| Repeated requests | [Session driver](../../../bench/sessions.zig) | `session-warm` checks 100 identical stores. `session-store` and `session-store-long` check counters across 100 and 1,000 starts. Measurements include the process protocol, not just preparation. |
+| Repeated requests | [Session driver](../../../src/apps/bench/sessions.blood) | `session-warm` checks 100 identical stores. `session-store` and `session-store-long` check counters across 100 and 1,000 starts. Measurements include the process protocol, not just preparation. |
 
 The fixed simulation runs before the seeded schedules. It does not count hits or exhaust
 the size boundaries. The mutation checks sensitivity to a wrong context, not every copied
@@ -181,22 +181,23 @@ field. Neither the protocol model nor the session timings establish clock repair
 
 ```sh
 # Exercise reuse and require the planted context error to fail.
-zig build sim
-zig build mutate -Dpackets=sim-zembed
+repo run sim
+repo mutate tests/sim/js.mutations.json
 # Check the downstream fuel model and bounded protocol.
-zig build proofs -Dlean="$(command -v lean)"
-zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"
+LEAN="$(command -v lean)" repo run proofs
+TLA2TOOLS_JAR="$JAR" repo run spec
 # Measure repeated modules through the native process.
-zig build bench -- --filter session-warm --rounds 12
-zig build bench -- --filter session-store --rounds 12
+bench/programs.sh /tmp/programs cells
+/tmp/programs/bench cells --zembed /tmp/programs/zembed-cell --filter session-warm --rounds 12
+/tmp/programs/bench cells --zembed /tmp/programs/zembed-cell --filter session-store --rounds 12
 ```
 
 ## References
 
-- [Cell setup and reuse](../../../src/cell/cell.zig): `Prepared.capture`, `Prepared.load`, `recycle`, `startWithLanguage`, `launch`
-- [Context initializer](../../../src/cell/prelude.js) and [clock initialization](../../../src/web.zig)
-- [Native process lifetime](../../../src/cell/main.zig): `fresh`, `retire`
-- [Run transitions](../../../src/cell/cellrun.zig) and [protocol model](../018-cells/tla/Cellrun.tla)
+- [Cell setup and reuse](../../../src/cell/cell.blood): `Prepared.capture`, `Prepared.load`, `recycle`, `startWithLanguage`, `launch`
+- [Context initializer](../../../src/cell/prelude.js) and [clock initialization](../../../src/js/web.blood)
+- [Native process lifetime](../../../src/apps/zembed_cell/main.blood): `fresh`, `retire`
+- [Run transitions](../../../src/cell/run_protocol.blood) and [protocol model](../018-cells/tla/Cellrun.tla)
 
 ### Research
 

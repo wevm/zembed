@@ -25,7 +25,7 @@ A worker needs only `execute`, and the mount's binding is optional. A mount with
 
 The claiming view's own permissions grant the mount. A read needs a read grant on the file. An append or a replacement needs read and write grants, since its reply holds the file's bytes. A view without the fs tool claims nothing. A scope only narrows permissions, and the mount's byte cap never grows.
 
-The [guard](../../../src/files/live.zig) accepts canonical UTF-8 paths below the mount point, up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Only a replacement takes a positive expected revision. The worker receives each path below the mount point, so `/w/log` reaches it as `/log`.
+The [guard](../../../src/files/live.blood) accepts canonical UTF-8 paths below the mount point, up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Only a replacement takes a positive expected revision. The worker receives each path below the mount point, so `/w/log` reaches it as `/log`.
 
 The worker checks its own authority and the epoch at publication and at receipt lookup. It keys each effect by binding and nonempty ID, and matches path, operation, bytes and expected revision exactly. It never equates two requests by file contents alone.
 
@@ -61,13 +61,14 @@ Mapping guest `writeFile` onto effects would need IDs that survive a restarted r
 
 The [Lean model](lean/Mounts.lean) proves three claims. A successful retry preserves every peer append. Replay preserves live bytes for every confirmed prefix. No accepted chain of scopes widens either right or the byte cap. These claims assume authenticated observations and exact journal matches.
 
-The [model](tla/Mounts.tla) covers all 96 observations, not the worker's transaction. Its overlay config walks one directory and one child under a backend that grows and shrinks between lookups. The [lab](../../../tests/labs/mounts_lab.zig) walks 192 edges. [`examples/files.zig`](../../../examples/files.zig) writes below an opaque directory, counts the backend's answers and reads a file the backend gained there. The [Zig example](../../../examples/live.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision. `tests/sdk/parity.ts` runs one transcript through TypeScript, Zig, Rust and Swift.
+The [model](tla/Mounts.tla) covers all 96 observations, not the worker's transaction. Its overlay config walks one directory and one child under a backend that grows and shrinks between lookups. The [model test](../../../src/files/live_tests.blood) follows 192 edges. [`files.zig`](../../../bindings/zig/examples/files.zig) writes below an opaque directory, counts the backend's answers and reads a file the backend gained there. The [Zig example](../../../bindings/zig/examples/live.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision. `tests/sdk/parity.ts` runs one transcript through TypeScript, Zig, Rust and Swift.
 
 ```sh
 # Run the decision lab, the planted bugs and the proofs.
-zig build spec lab mutate trace -Dpackets=mounts -Dtla2tools="$JAR"
-zig build mutants -Dpackets=mounts
-zig build proofs -Dlean="$(which lean)"
+TLA2TOOLS_JAR="$JAR" repo run spec
+repo mutate specs/core/008-mounts/tla/mutations.json
+repo run trace
+LEAN="$(which lean)" repo run proofs
 ```
 
 ## References

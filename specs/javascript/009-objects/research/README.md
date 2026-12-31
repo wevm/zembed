@@ -45,7 +45,7 @@ with the suffix cache took 1.005, 0.963 and 1.047 s. This measures a particular 
 
 Run `zig build jsdiff -Djscase=numeric-property-shift`. The [case](../../../../tests/js/objects.js)
 mixes indices, aliases and symbols. Removing invalidation in `deleteOwn` stopped execution
-on the first lookup after deletion. Inspect [property storage](../../../../src/vm.zig) for the
+on the first lookup after deletion. Inspect [property storage](https://github.com/wevm/zembed/blob/v0.46.1/src/vm.zig) for the
 fallback when the cache no longer applies.
 
 ### A successful lookup can still allocate too much
@@ -59,7 +59,7 @@ then took 96 bytes instead of 64 + 80 bytes. Hidden classes could also share key
 but would have required changes across the 63 property readers. That was a design tradeoff,
 not a measured loss for hidden classes.
 
-Moving the owner now moves its table. Skipping the [collector repair](../../../../src/gc.zig#L479-L498)
+Moving the owner now moves its table. Skipping the [collector repair](https://github.com/wevm/zembed/blob/v0.46.1/src/gc.zig#L479-L498)
 corrupted a switch value in simulation. The combined layout, index and reservation changes
 reduced peak memory from 48.7 to 27.8 MB on the object workload. The Zjs record does not
 isolate layout alone (`c4c08d96`, `DECISIONS.md`, lines 127–157 and 406–435).

@@ -41,7 +41,7 @@ flowchart TD
 
 A **checkpoint** drains the queue between scripts. Each job runs in enqueue order. Jobs created during a checkpoint join the tail of the same queue. A fuel stop suspends the drain under the [cell protocol](../018-cells/README.md).
 
-An `await` reaction retains an [activation](../../../src/activation.zig), the suspended frame's registers and handlers. Its job restores that frame and supplies the fulfillment value or throws the rejection reason. The [generator](../010-generators/README.md) uses the same storage without the promise queue for synchronous yields.
+An `await` reaction retains an [activation](../../../src/js/frames.blood), the suspended frame's registers and handlers. Its job restores that frame and supplies the fulfillment value or throws the rejection reason. The [generator](../010-generators/README.md) uses the same storage without the promise queue for synchronous yields.
 
 For a thenable whose `then` requires a JavaScript getter or proxy, the engine defers the read to the adoption job. ECMA-262 specifies the read during resolution. This difference can change when getter side effects occur.
 
@@ -65,21 +65,21 @@ The shared queue encodes that order directly. During settlement, the source reac
 
 The [TLA+ model](tla/Jobs.tla) treats a checkpoint as one atomic drain. The [default configuration](tla/jobs.cfg) covers two promises and three reactions. The [wide configuration](tla/jobs-wide.cfg) covers three and four. Witnesses exercise late registration and both settlement outcomes.
 
-The [lab](../../../tests/labs/jobs_lab.zig) walks every edge of the default-size lab graph and 300 seeded paths of at most 40 steps. It compares promise states, reaction counts, queue length and handler order. Repeated settlement probes J1.
+The [lab](../../../src/js/promise_tests.blood) walks every edge of the default-size lab graph and 300 seeded paths of at most 40 steps. It compares promise states, reaction counts, queue length and handler order. Repeated settlement probes J1.
 
 The model's handlers only log. The [async corpus](../../../tests/js/async.js) covers chained jobs, `await` and adoption outside that model. The [job cases](../../../tests/js/jobs.js) compare observable results with [recorded output](../../../tests/js/jobs.out).
 
 ```sh
 # Check the model and walk its state graph with the engine.
-zig build spec lab -Dpackets=jobs -Dtla2tools="$JAR" -Djava="$(command -v java)"
+TLA2TOOLS_JAR="$JAR" repo run spec
 
 # Compare the engine with the recorded outputs.
-zig build jsdiff
+repo run test:js:cells
 ```
 
 ## References
 
-- [Promise representation and dispatch](../../../src/promise.zig): `resolve`, `settle`, `addReaction`, `runJobs`
+- [Promise representation and dispatch](../../../src/js/promise.blood): `resolve`, `settle`, `addReaction`, `runJobs`
 - [ECMA-262: Promise objects](https://tc39.es/ecma262/#sec-promise-objects) and [HostEnqueuePromiseJob](https://tc39.es/ecma262/#sec-hostenqueuepromisejob)
 - [Model verdicts](tla/check.tsv) and [implementation mutations](tla/mutations.json)
 

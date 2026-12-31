@@ -198,7 +198,7 @@ zig-testing:
   # One item per Zig file of the binding, which passes without a named test outside the fuzz tests.
   unit-tests:
     title: "No unit tests"
-    description: "Write no unit tests. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing)."
+    description: "Write no unit tests in the Zig binding. Test through a host: a jsdiff case, a module graph, test262, a public binding, an example, or the simulation (AGENTS.md, Testing)."
 
 testing:
   # Whole-result comparisons use toStrictEqual or assert_eq! as well as inline snapshots.

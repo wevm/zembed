@@ -44,7 +44,7 @@ The [historical profile][record] counted 491,522 field misses across two calls o
 and five across two calls of `j1-1shape`. Mixing the field count into the index hash targeted
 that collision. These counts describe the original workloads, not a general miss rate.
 
-Inspect [native dispatch](../../../../src/run.zig) and run `zig build jsdiff -Djscase=register-leaf-guards`.
+Inspect [native dispatch](https://github.com/wevm/zembed/blob/v0.46.1/src/run.zig) and run `zig build jsdiff -Djscase=register-leaf-guards`.
 The [case](../../../../tests/js/basics.js#L89) replaces an inherited method with a getter and
 records 409 reads. It checks observable fallback, not the number of native dispatches.
 

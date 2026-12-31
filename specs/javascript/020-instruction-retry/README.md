@@ -5,10 +5,10 @@
 ## Motivation
 
 An instruction can run out of heap space after several allocations. Collection can move
-every object that the instruction still needs. Resuming in the middle of a Zig helper would
+every object that the instruction still needs. Resuming in the middle of a native helper would
 require the collector to find and repair every temporary reference in that helper.
 
-An operation in Zig can also require a JavaScript conversion. The conversion can call
+A native operation can also require a JavaScript conversion. The conversion can call
 user code, stop on fuel or throw. Keeping a native call open across that evaluation would
 give the interpreter a second stack to preserve at a pause.
 
@@ -181,13 +181,13 @@ These bounds exclude collection and user code. Fuel equivalence does not imply e
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Match arithmetic | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equivalence of split and combined debits when costs fit and the initial charge fits 64 bits. It does not prove rollback in Zig. |
-| Slice accounting | [Fuel lab](../../../tests/labs/fuel_lab.zig) and [Lean model](../018-cells/lean/Fuel.lean) | Compares the cell protocol on programs up to five steps, budgets through six and slices through four. The abstract engine has no collector. |
-| Host transitions | [TLA+ model](../018-cells/tla/Cellrun.tla), [lab bounds](../018-cells/tla/cellrun-lab.cfg) and [walk](../../../tests/labs/cellrun_lab.zig) | Budget 3, slice 1, at most one settlement and one crash. This checks the enclosing protocol, not instruction retry. |
-| Actual allocation retry | [Simulation](../../../tests/sim/zembed.zig) | `retryFuel` compares remaining fuel for 40 global matches on default and 1 MiB heaps with soft collection disabled. |
-| Effect preservation | [Simulation](../../../tests/sim/zembed.zig) | `retryClassCall` interrupts error construction. `retryAwait` requires 32 calls to `then` for 32 awaits under injected allocation failures. |
-| Sensitivity | [Run mutations](../../../tests/sim/zembed_run.mutations.json) and [shared check](../../../tests/sim/zembed_check.sh) | `retry_charges_twice` refunds only the poll. `retry_enters_constructor` omits frame rollback. |
-| Conversion | [Differential runner](../../../tools/jsdiff.zig), [cases](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `primitive-conversion-natives` exercises JavaScript `valueOf` and `toString` in native operations. |
+| Match arithmetic | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equivalence of split and combined debits when costs fit and the initial charge fits 64 bits. It does not prove rollback in the engine. |
+| Slice accounting | [Fuel lab](../../../src/apps/js_sim/fuel.blood) and [Lean model](../018-cells/lean/Fuel.lean) | Compares the cell protocol on programs up to five steps, budgets through six and slices through four. The abstract engine has no collector. |
+| Host transitions | [TLA+ model](../018-cells/tla/Cellrun.tla), [lab bounds](../018-cells/tla/cellrun-lab.cfg) and [walk](../../../src/cell/run_protocol_tests.blood) | Budget 3, slice 1, at most one settlement and one crash. This checks the enclosing protocol, not instruction retry. |
+| Actual allocation retry | [Simulation](../../../src/apps/js_sim/sim.blood) | `retryFuel` compares remaining fuel for 40 global matches on default and 1 MiB heaps with soft collection disabled. |
+| Effect preservation | [Simulation](../../../src/apps/js_sim/sim.blood) | `retryClassCall` interrupts error construction. `retryAwait` requires 32 calls to `then` for 32 awaits under injected allocation failures. |
+| Sensitivity | [Run mutations](../../../tests/sim/js.mutations.json) and [shared check](../../../src/apps/js_sim/main.blood) | `retry_charges_twice` refunds only the poll. `retry_enters_constructor` omits frame rollback. |
+| Conversion | [Differential runner](../../../src/apps/conform/jsdiff.blood), [cases](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `primitive-conversion-natives` exercises JavaScript `valueOf` and `toString` in native operations. |
 
 The simulation runs the three directed retry checks before the seeded schedules. Injection
 can force `NeedGc` even with free space. Collection inhibits further injection until a step
@@ -195,21 +195,21 @@ completes. These checks do not enumerate all allocation sites or nested conversi
 
 ```sh
 # Run the directed checks, one seeded schedule and the independent models.
-zig build sim -Dseed=7
-zig build mutate -Dpackets=sim-zembed
-zig build jsdiff -Djscase=primitive-conversion-natives
-zig build proofs -Dlean="$(command -v lean)"
-zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"
+repo run sim:js -- 7 1
+repo mutate tests/sim/js.mutations.json
+repo run test:js:cells
+LEAN="$(command -v lean)" repo run proofs
+TLA2TOOLS_JAR="$JAR" repo run spec
 ```
 
 ## References
 
-- [Dispatch](../../../src/run.zig): `run`, `nativeCall`, `convert`, `forget`, `doAwait`
-- [Instruction polls](../../../src/bytecode.zig), [allocation](../../../src/heap.zig) and [collection](../../../src/gc.zig)
-- [Conversion lookup](../../../src/vm.zig), [helper](../../../src/builtins.js) and [record insertion](../../../src/natives.zig)
-- [Call rewrite](../../../src/builtins.zig): `save`, `callRewritten`
-- [Match debit](../../../src/strings.zig): `chargeMatch`
-- [Host entry](../../../src/execution.zig), [job entry](../../../src/promise.zig) and [snapshot boundary](../../../src/snapshot.zig)
+- [Dispatch](../../../src/js/run/run.blood): `run`, `nativeCall`, `convert`, `forget`, `doAwait`
+- [Instruction polls](../../../src/js/bytecode.blood), [allocation](../../../src/js/heap.blood) and [collection](../../../src/js/gc/gc.blood)
+- [Conversion lookup](../../../src/js/vm.blood), [helper](../../../src/builtins.js) and [record insertion](../../../src/js/natives/natives.blood)
+- [Call rewrite](../../../src/js/builtins/builtins.blood): `save`, `callRewritten`
+- [Match debit](../../../src/js/strings/strings.blood): `chargeMatch`
+- [Host entry](../../../src/js/execution.blood), [job entry](../../../src/js/promise.blood) and [snapshot boundary](../../../src/js/snapshot/snapshot.blood)
 
 ### Research
 

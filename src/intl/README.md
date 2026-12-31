@@ -1,12 +1,12 @@
 # Native Intl
 
-`src/intl` resolves and formats Intl.getCanonicalLocales, Intl.Locale, Intl.NumberFormat, Intl.PluralRules, Intl.Collator with String.prototype.localeCompare, and Intl.DateTimeFormat for the Intl image. `src/lib/intl/native.js` reads each constructor's options in ECMA-402 order and calls `intl.zig` through the `%Intl%` native. The design follows djs's `builtins/intl.ts` and `crates/djs-core/src/builtins/intl` at nanocode `3696f9d0` (MIT or Apache-2.0, Copyright Earendil Inc, [`LICENSE-djs`](LICENSE-djs)).
+`src/intl` resolves and formats Intl.getCanonicalLocales, Intl.Locale, Intl.NumberFormat, Intl.PluralRules, Intl.Collator with String.prototype.localeCompare, and Intl.DateTimeFormat for the Intl image. `src/lib/intl/native.js` reads each constructor's options in ECMA-402 order and calls `intl.blood` through the `%Intl%` native. The design follows djs's `builtins/intl.ts` and `crates/djs-core/src/builtins/intl` at nanocode `3696f9d0` (MIT or Apache-2.0, Copyright Earendil Inc, [`LICENSE-djs`](LICENSE-djs)).
 
 The module is pure. It reads no clock, opens no file and allocates nothing. Every buffer has a fixed size, and the reply goes to a buffer the engine supplies.
 
 ## Data
 
-`data/*.zint` hold the tables: one file of number and date data and collation tailorings per locale, `locale.zint` for the locale-wide tables, plural rules included, `collation.zint` for the root collation order, and `zones.zint` for the time zone and calendar tables every locale shares. A cell reads them in place, with no copy and no decode. `data.Source` takes a locale's bytes as a borrowed slice. `tags.zig` lists every locale with a file.
+`data/*.zint` hold the tables: one file of number and date data and collation tailorings per locale, `locale.zint` for the locale-wide tables, plural rules included, `collation.zint` for the root collation order, and `zones.zint` for the time zone and calendar tables every locale shares. A cell reads them in place, with no copy and no decode. `data.blood` lists every locale with a file.
 
 **Native builds embed every file, and Wasm modules embed English alone.** `data.Embedded(true)` holds the 59 locale files and `locale.zint` (7,952,918 bytes) in read-only data. `data.Embedded(false)` holds `en`, the five `en-*` files and `locale.zint` (872,358 bytes). Every build embeds `collation.zint` (300,492 bytes) and `zones.zint` (247,732 bytes) once, beside them, and only the Intl modules link any of them. A bare native cell, `zembed-cell` and the image builder format over every embedded file.
 
@@ -14,7 +14,7 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 
 **A native runtime can name every embedded file.** `data.Builtin` lists the 59 locale files as supplied files, which the SDKs offer as `locales.builtin`. A build with the formatter borrows each file in place, and one without holds each 96-byte header, which binds snapshots alike. Wasm modules lack the files, so they lack the list.
 
-**The list skips `data.check`.** A comptime pass checks each header's magic, version, kind and tag, and `zig build tidy` checks each body against its header's SHA-256. A snapshot then binds each tag and sum as supplying the file by hand does.
+**The list skips `data.check`.** `repo tidy` checks each body against its header's SHA-256. A snapshot then binds each tag and sum as supplying the file by hand does.
 
 **A missing locale falls back to English.** Negotiation reads the set, so `supportedLocalesOf('de-DE')` returns an empty list without a `de` file. `resolvedOptions().locale` then reads `en-US`, as ECMA-402's ResolveLocale returns the default locale.
 
@@ -36,13 +36,13 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 
 Each cell is a u16, a string id or a small number as its table defines. String 0 is empty. The string ends are u32 offsets into the UTF-8 pool. Row tables of a locale fall back to its parent row by row, and the parent chain ends at English.
 
-**Date tables take ids 20 to 53 in a locale file.** Ids below 20 hold numbers, and ids 80 to 86 collation. `datedata.zig` names each date table and column: names, pattern keys and rows, styles, zone names, calendars (40, 41) and ranges (50 to 53). `en.zint` adds English's own pattern tables (28 to 32). `zones.zint` holds the zone list, aliases, offset history and name tuples since 1800 (60 to 68), and the Chinese, Korean and Hijri years (70 to 73). The format version stays 1, since a reader of version 1 ignores tables it does not know.
+**Date tables take ids 20 to 53 in a locale file.** Ids below 20 hold numbers, and ids 80 to 86 collation. `datedata.blood` names each date table and column: names, pattern keys and rows, styles, zone names, calendars (40, 41) and ranges (50 to 53). `en.zint` adds English's own pattern tables (28 to 32). `zones.zint` holds the zone list, aliases, offset history and name tuples since 1800 (60 to 68), and the Chinese, Korean and Hijri years (70 to 73). The format version stays 1, since a reader of version 1 ignores tables it does not know.
 
 **A locale's dates come from the first file of its parent chain with date tables,** and English formats the rest. DateTimeFormat supports the languages of djs's list that have a file. Amharic has none, so it formats as English.
 
 ## Collation
 
-`collate.zig` reads the root order of `collation.zint`, and `collator.zig` resolves options and compares. Both port djs's `collate.rs` and `ducet.rs`. A comparison streams collation elements from both strings at once and stops at the first difference, so it holds no sort key. The root tables come from CLDR's `FractionalUCA_SHORT.txt`, the data ICU builds its root collator from.
+`collate.blood` reads the root order of `collation.zint`, and `collator.blood` resolves options and compares. Both port djs's `collate.rs` and `ducet.rs`. A comparison streams collation elements from both strings at once and stops at the first difference, so it holds no sort key. The root tables come from CLDR's `FractionalUCA_SHORT.txt`, the data ICU builds its root collator from.
 
 **A locale file carries its tailorings.** Tables 80 to 86 of a locale file hold its collation row (flags, script reorder, tailoring and Han order ids), its tailored letters, its Han orders and its Korean syllable keys. A host that supplies `de.zint` supplies German collation with it. A language without table 80 falls back to English, the root order.
 
@@ -56,7 +56,7 @@ Each cell is a u16, a string id or a small number as its table defines. String 0
 
 The number and locale generators read Node's ICU, so the tables follow the Node that runs them. The recorded files come from Node v26.15.1 with ICU 78.3 and CLDR 48.0, whose JSON release `locales.mjs` also reads.
 
-`dates.mjs` re-encodes djs's generated Rust tables, which djs's scripts/intl-dtf, intl-cal and intl-tz probed from Node v22 with ICU 78.3. V8 now writes a space where those tables hold U+202F, and `dtf.zig` maps it at output.
+`dates.mjs` re-encodes djs's generated Rust tables, which djs's scripts/intl-dtf, intl-cal and intl-tz probed from Node v22 with ICU 78.3. V8 now writes a space where those tables hold U+202F, and `datefmt.blood` maps it at output.
 
 ```sh
 # Number data for each locale, the locale tables from the CLDR JSON in DIR, then the date

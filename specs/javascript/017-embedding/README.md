@@ -77,7 +77,7 @@ Native functions take a direct invocation path instead of a bytecode frame.
 ### Keep references valid
 
 A **root** is a location the collector visits to find live values and update references.
-A Zig local is not a root. After collection a surviving object can occupy a different
+A local of the engine is not a root. After collection a surviving object can occupy a different
 offset. The host must reload the reference from a root before using it again.
 
 The VM exposes four `extra_roots` slots. The cell layer uses these itself. A direct
@@ -151,20 +151,20 @@ when the host needs one.
 
 | Contract | Evidence | Gap |
 | --- | --- | --- |
-| Direct embedding | [Evaluation example](../../../examples/evaluate.zig) builds a realm, evaluates a definition and checks the sum of squares through six, `91`. | Does not exercise every buffer limit or allocator lifetime. |
-| Job continuation | [Cell simulation](../../../tests/sim/zembed.zig) compares scheduled runs with a reference under collection and fuel changes. | Cell refusals do not establish safe misuse of the lower-level API. |
-| Host replacement | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) resume selected computations across native and WASI hosts. | Neither test proves arbitrary host callbacks equivalent. |
+| Direct embedding | [Evaluation example](../../../src/apps/zembed_cell/server.blood) builds a realm, evaluates a definition and checks the sum of squares through six, `91`. | Does not exercise every buffer limit or allocator lifetime. |
+| Job continuation | [Cell simulation](../../../src/apps/js_sim/sim.blood) compares scheduled runs with a reference under collection and fuel changes. | Cell refusals do not establish safe misuse of the lower-level API. |
+| Host replacement | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) resume selected computations across native and WASI hosts. | Neither test proves arbitrary host callbacks equivalent. |
 
 ```sh
 # Run both public examples and compare selected continuations.
-zig build examples migration sim
+repo run test:binding:esnext test:hosts sim
 ```
 
 ## References
 
-- [Public surface](../../../src/zembed.zig): `Buffers`, `runJobs`, `proceed`
-- [Execution](../../../src/execution.zig): `Outcome`, `compile`, `evaluate`, `call`, `finish`
-- [VM state](../../../src/vm.zig), [collector roots](../../../src/gc.zig) and [job drain](../../../src/promise.zig)
+- [Public surface](../../../src/js/engine/engine.blood): `Buffers`, `runJobs`, `proceed`
+- [Execution](../../../src/js/execution.blood): `Outcome`, `compile`, `evaluate`, `call`, `finish`
+- [VM state](../../../src/js/vm.blood), [collector roots](../../../src/js/gc/gc.blood) and [job drain](../../../src/js/promise.blood)
 - [Promise jobs](../011-promises/README.md) and [fuel](../013-fuel/README.md)
 
 ### Research

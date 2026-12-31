@@ -132,25 +132,25 @@ additional index or search.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Window decoding | [Lean `Window.decode`](../018-cells/lean/Execution.lean) | Proves the model's bound calculation for both widths. It does not verify byte parsing in Zig. |
+| Window decoding | [Lean `Window.decode`](../018-cells/lean/Execution.lean) | Proves the model's bound calculation for both widths. It does not verify byte parsing in the engine. |
 | Prefix preservation | [Lean `Window.keep`](../018-cells/lean/Execution.lean) | Proves preservation below a supplied limit across nested iterator closes. It does not prove the choice of limit. |
-| Execution equivalence | [Register lab](../../../build.zig) | Compares 144 generated programs with a stack model. This finite corpus does not establish all compiler boundary cases. |
-| Suspended caller | [Migration workload](../../../tests/migration/main.zig) and [host comparison](../../../tests/migration/check.mjs) | Compares the report and remaining fuel after native and WASI restores with uninterrupted execution. |
+| Execution equivalence | [Register lab](../018-cells/lean/Execution.lean) | Compares 144 generated programs with a stack model. This finite corpus does not establish all compiler boundary cases. |
+| Suspended caller | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [host comparison](../../../tests/migration/check.mjs) | Compares the report and remaining fuel after native and WASI restores with uninterrupted execution. |
 | Specialized calls | [Guard cases](../../../tests/js/basics.js) and [recorded results](../../../tests/js/basics.out) | Checks changes to the returned parameter and replacement of a method by a getter. |
 
 ```sh
 # Check the models and compare execution across hosts.
-zig build proofs -Dlean="$(command -v lean)"
-zig build migration
-zig build jsdiff -Djscase=register-leaf-guards
+LEAN="$(command -v lean)" repo run proofs
+repo run test:hosts
+repo run test:js:cells
 ```
 
 ## References
 
-- [Instruction effects](../../../src/bytecode.zig) and [function allocation](../../../src/compiler.zig)
-- [Depth propagation and encoding](../../../src/registers.zig): `Graph.solve`, `Graph.edge`, `lower`, `size`, `window`
-- [Frame representation](../../../src/vm.zig) and [dispatch](../../../src/run.zig): `Frame`, `enter`, `registerEnd`
-- [Local root analysis](../../../src/liveness.zig): `prune`
+- [Instruction effects](../../../src/js/bytecode.blood) and [function allocation](../../../src/js/compiler/entry.blood)
+- [Depth propagation and encoding](../../../src/js/registers.blood): `Graph.solve`, `Graph.edge`, `lower`, `size`, `window`
+- [Frame representation](../../../src/js/vm.blood) and [dispatch](../../../src/js/run/run.blood): `Frame`, `enter`, `registerEnd`
+- [Local root analysis](../../../src/js/liveness.blood): `prune`
 
 ### Research
 

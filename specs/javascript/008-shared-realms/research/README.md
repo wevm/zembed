@@ -58,16 +58,16 @@ It estimated a 0.1 ms gain from lazy builtins without implementing that alternat
 
 ### Isolation needs a positive and a negative control
 
-Run `zig build cell-memory -Dcells=512` on Linux. The [fleet probe](../../../../bench/memory.zig)
+Run `zig build cell-memory -Dcells=512` on Linux. The [fleet probe](https://github.com/wevm/zembed/blob/v0.46.1/bench/memory.zig)
 assigns distinct prototype tags, stops cells at tool calls and checks isolation through reuse.
 Compare proportional set size across phases. Resident size counts the same mapped page once
 per mapping.
 
 The [WASI fleet](../../../../tests/migration/fleet.mjs) exercises two rounds of 128 cells.
-The [migration case](../../../../tests/migration/main.zig#L170-L182) checks that tag `73`
+The [migration case](https://github.com/wevm/zembed/blob/v0.46.1/tests/migration/main.zig#L170-L182) checks that tag `73`
 survives a wait and disappears on recycle. A test of only the second property would accept
 a host that discarded all private state on every stop.
 
 The [Lean realm model](../../018-cells/lean/Execution.lean) proves isolation and transfer for
-a supplied boundary and common base. It does not prove that the [partitioner](../../../../src/gc.zig)
+a supplied boundary and common base. It does not prove that the [partitioner](https://github.com/wevm/zembed/blob/v0.46.1/src/gc.zig)
 found every mutable reference or that a particular host actually shares pages.

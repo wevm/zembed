@@ -18,7 +18,7 @@ fall between the loop test and the jump back to it.
 
 [Transient tiering](../014-transient-tiering/README.md) supplies the bytes from the loop
 head up to, but not including, the backward jump. That jump already spent its unit. The
-[decoder](../../../src/loop.zig) considers at most 96 bytes and emits at most 96 operations.
+[decoder](../../../src/js/loop/loop.blood) considers at most 96 bytes and emits at most 96 operations.
 
 A register here holds a raw double, not a tagged JavaScript value. The decoder simulates
 the expression stack with register numbers. A load can supply a register number directly.
@@ -155,7 +155,7 @@ which can omit a series of objects only when their intermediate identities need 
 
 ### Builtin array loops
 
-[Array specialization](../../../src/array_loop.zig) resumes an existing builtin frame. It
+[Array specialization](../../../src/js/array_loop.blood) resumes an existing builtin frame. It
 matches pinned code, source position, slot count and loop operands. The original code runs
 setup, including any result constructor. The fast path does not replace that setup.
 
@@ -196,23 +196,22 @@ These estimates exclude heap growth from real records.
 | --- | --- | --- |
 | Fixed charge | [Lean `Register.batch`](../018-cells/lean/Execution.lean) and [mutation `extra_iteration`](../018-cells/lean/execution.mutations.json) | Proved for positive constant cost and arbitrary natural counts and fuel. It assumes the decoder chose the correct cost and trip count. |
 | Numeric order and guards | [Cases](../../../tests/js/basics.js) and [replies](../../../tests/js/basics.out) | `numeric-back-edges` covers descending updates and masks. `register-field-guards` changes key order, inserts a getter and exercises inheritance and conversion. `register-string-length` includes a nonstring. |
-| Whole-prefix accounting | [Simulation `loopFuel`](../../../tests/sim/zembed.zig) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. It also covers scaled sums, squares on both sides of the exactness bound and a getter that changes the next element. |
-| Workload cost | [Session workloads](../../../bench/sessions.zig) and [driver](../../../bench/cells.zig) | `session-numeric` and `session-objects` measure whole processes. Reuse of a prepared module also affects repeated runs. The timings do not isolate decoding. |
+| Whole-prefix accounting | [Simulation `loopFuel`](../../../src/apps/js_sim/sim.blood) | Compares reports and fuel across slices 1, 0 and 503 for insertions, deletions, balanced stack operations and an array pipeline. It also covers scaled sums, squares on both sides of the exactness bound and a getter that changes the next element. |
+| Workload cost | [Session workloads](../../../src/apps/bench/sessions.blood) and [driver](../../../src/apps/bench/metrics.blood) | `session-numeric` and `session-objects` measure whole processes. Reuse of a prepared module also affects repeated runs. The timings do not isolate decoding. |
 
 ```sh
 # Compare model arithmetic, concrete replies and process costs.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=numeric-back-edges
-zig build jsdiff -Djscase=register-field-guards
-zig build jsdiff -Djscase=register-string-length
-zig build sim
-zig build bench -- --filter session-numeric --rounds 12
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run sim
+bench/programs.sh /tmp/programs cells
+/tmp/programs/bench cells --zembed /tmp/programs/zembed-cell --filter session-numeric --rounds 12
 ```
 
 ## References
 
-- [Back-edge admission](../../../src/run.zig) and [block decoder](../../../src/loop.zig): `decode`, `foldSeries`, `reduce`, `Projection`, `Leaf`
-- [Array code](../../../src/builtins.js) and [specialized bodies](../../../src/array_loop.zig)
+- [Back-edge admission](../../../src/js/run/run.blood) and [block decoder](../../../src/js/loop/loop.blood): `decode`, `foldSeries`, `reduce`, `Projection`, `Leaf`
+- [Array code](../../../src/builtins.js) and [specialized bodies](../../../src/js/array_loop.blood)
 - [Transient tiering](../014-transient-tiering/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 
 ### Research

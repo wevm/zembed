@@ -1,6 +1,6 @@
 # Intl and Temporal images
 
-`zig build -Dintl=true` records `runtime.js`, `native.js` and `warm.js` in that order, and
+`tools/images.sh realm esnext-intl` records `runtime.js`, `native.js` and `warm.js` in that order, and
 `javascript({ lib: ['esnext.intl'] })` selects the result. `native.js` replaces the polyfill's
 `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales`,
 `Intl.DateTimeFormat` and the `toLocaleString` methods of numbers and dates, and adds
@@ -41,6 +41,7 @@ Run the full Test262 corpus from the repository root. Scripts run in both modes 
 
 ```sh
 # Use the Test262 revision in oracle.lock.
-zig build test262 -Dtest262=vendor/test262 -Dtest262-all \
-  -Dimage-script=src/lib/intl/runtime.js -Dimage-script=src/lib/intl/native.js
+tools/images.sh realm esnext-intl
+blood build src/apps/conform --release -o /tmp/conform
+/tmp/conform suite vendor/test262 tests/test262/zembed-failures.txt --all
 ```

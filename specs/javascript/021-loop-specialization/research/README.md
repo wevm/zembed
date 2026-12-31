@@ -48,7 +48,7 @@ In [16 paired runs][fold] against `8792526`, 20 numeric cells took 8.069 then 0.
 Summing 1 through 500,000 returned `125000250000`. Node agreed on 3,300 additional inputs.
 The same change also optimized byte and JSON array sums. The timing covers the combination.
 
-Compare the [loop interpreter](../../../../src/loop.zig) with ordinary execution across slice
+Compare the [loop interpreter](https://github.com/wevm/zembed/blob/v0.46.1/src/loop.zig) with ordinary execution across slice
 sizes. Check the result and remaining fuel. The simulation caught one extra term. The
 JavaScript differential cases caught a lost negative zero.
 

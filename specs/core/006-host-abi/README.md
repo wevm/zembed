@@ -1,14 +1,14 @@
 # 006. Host ABI
 
-**One Zig core owns the runtime, and each SDK drives it by step and settle across a C ABI.**
+**One core owns the runtime, and each SDK drives it by step and settle across a C ABI.**
 
 The core holds admission, grants, budgets, the run driver, sessions, cells and files. Each SDK
 adapts its language to the core and runs only the user's code and the host's effects.
 
 ## Motivation
 
-The TypeScript, Rust and Zig SDKs each reimplement the same driver over the engine's ABI.
-A rule written three times drifts, and parity cases catch the drift only after it ships.
+An SDK that implements the driver itself repeats each rule in its language. A rule written
+once per SDK drifts, and parity cases catch the drift only after it ships.
 
 The core must run natively and in single-threaded Wasm. It cannot block, read a clock or start
 a thread. It also cannot await a host's async handler, so the host must report each result.
@@ -54,12 +54,12 @@ dispatches a call just to reconstruct it.
 
 ### Codes
 
-`src/abi/contract.zon` holds every code, name and bound the SDKs share. `zig build abi` writes
-`include/zembed.h` and each SDK's table from it. `zig build abi-check` fails on a stale table.
+`src/abi/contract.blood` holds every code, name and bound the SDKs share. `repo abi` writes
+`include/zembed.h` and each SDK's table from it. `repo run abi-check` fails on a stale table.
 
 | Table | Readers |
 | --- | --- |
-| File statuses, operations and backend replies | `src/abi/exports.zig`, every SDK's file calls |
+| File statuses, operations and backend replies | `src/capi`, every SDK's file calls |
 | Cell states and limit names | every SDK's run results |
 | Defaults, bounds, libraries, events, reserved names | every SDK's admission |
 
@@ -90,13 +90,14 @@ config that TLC must reject by that law's invariant.
 
 ```sh
 # Check the model's verdicts and the law links. The packet has no lab yet.
-zig build spec trace -Dpackets=abi -Dtla2tools="$TLA2TOOLS_JAR"
-zig build abi-check
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+repo run abi-check
 # Bound the bytes per answer and compare delivery orders across the SDKs.
-zig build test-abi test:sdk:conformance
+repo run test:binding:esnext test:sdk:conformance
 ```
 
 ## References
 
-- [Contract](../../../src/abi/contract.zon) and [generator](../../../tools/abi.zig)
-- [Runtime execution](../001-execution/README.md) and [cell driver](../../../src/cell/cellrun.zig)
+- [Contract](../../../src/abi/contract.blood) and [generator](../../../src/apps/repo/abi.blood)
+- [Runtime execution](../001-execution/README.md) and [cell driver](../../../src/cell/run_protocol.blood)

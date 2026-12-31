@@ -210,32 +210,30 @@ Repeated references can expand a small input graph into much larger output.
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Recognition and replay | [JSON cases](../../../tests/js/json.js) and [recorded replies](../../../tests/js/json.out) via [jsdiff](../../../tools/jsdiff.zig) | `json-integer-array` checks negative zero and malformed tails. `json-parse-positions` covers multibyte text and line breaks. `json-parse-independence` mutates nested results across repeated parses. It does not count tape hits. |
+| Recognition and replay | [JSON cases](../../../tests/js/json.js) and [recorded replies](../../../tests/js/json.out) via [jsdiff](../../../src/apps/conform/jsdiff.blood) | `json-integer-array` checks negative zero and malformed tails. `json-parse-positions` covers multibyte text and line breaks. `json-parse-independence` mutates nested results across repeated parses. It does not count tape hits. |
 | Source and callback order | [Reviver and replacer cases](../../../tests/js/json.js) | `reviver-32` repeats a key. `reviver-33` changes a later element. `json-stringify-replacer-calls` records the order of `toJSON` and the replacer. |
 | Cycles and raw text | [JSON cases](../../../tests/js/json.js), [web cases](../../../tests/js/web.js) and [web replies](../../../tests/js/web.out) | `json-stringify-circular` contrasts sharing with cycles. `w1-35` through `w1-38` cover the wrapper and rejected spellings. |
-| Conformance | [test262 runner](../../../tools/test262.zig) and [failure list](../../../tests/test262/zembed-failures.txt) | Active cases cover nonconfigurable properties during revival and conversion of boxed values and indentation. The list permits no failures. |
-| Retry and suspension | [Cell simulation](../../../tests/sim/zembed.zig) | Odd seeds select corpus cases. Schedules vary collections, allocation failures, snapshots and fuel. No fixed seed here guarantees a particular JSON path. |
-| Measurement | [`cpu-json`](../../../bench/cells.zig) | Times 20 round trips of 2,000 rows. The expected total is 40,000 rows, not a comparison of every field or separate parse and write timings. |
+| Conformance | [test262 runner](../../../src/apps/conform/test262.blood) and [failure list](../../../tests/test262/zembed-failures.txt) | Active cases cover nonconfigurable properties during revival and conversion of boxed values and indentation. The list permits no failures. |
+| Retry and suspension | [Cell simulation](../../../src/apps/js_sim/sim.blood) | Odd seeds select corpus cases. Schedules vary collections, allocation failures, snapshots and fuel. No fixed seed here guarantees a particular JSON path. |
+| Measurement | [`cpu-json`](../../../src/apps/bench/metrics.blood) | Times 20 round trips of 2,000 rows. The expected total is 40,000 rows, not a comparison of every field or separate parse and write timings. |
 
 No Lean proof or bounded TLA+ model covers these walks. The differential cases check visible
 results, not the internal allocation boundary or every transition between output paths.
 
 ```sh
 # Compare recorded replies, run the active JSON tests and exercise shared cell workloads.
-zig build jsdiff -Djscase=json-parse-independence
-zig build jsdiff -Djscase=reviver-33
-zig build jsdiff -Djscase=json-stringify-replacer-calls
-zig build test262 -Dtest262=vendor/test262 -Dtest262-only=built-ins/JSON/
-zig build sim
-zig build cell-metrics
+repo run test:js:cells
+repo run test:js -- --only built-ins/JSON/
+repo run sim
+repo run test:benchmarks
 ```
 
 ## References
 
-- [Native parser and writer](../../../src/json.zig): `parse`, `closeContainer`, `replay`, `run`, `walk`
+- [Native parser and writer](../../../src/js/json/json.blood): `parse`, `closeContainer`, `replay`, `run`, `walk`
 - [JavaScript builtins](../../../src/builtins.js): `jsonRecords`, `internalize`, `jsonCheck`, `serialize`
-- [Heap layout](../../../src/heap.zig) and [number conversion](../../../src/number.zig)
-- [Cell input](../../../src/cell/cell.zig): `parseValue` and [cell protocol](../018-cells/README.md)
+- [Heap layout](../../../src/js/heap.blood) and [number conversion](../../../src/js/number.blood)
+- [Cell input](../../../src/cell/cell.blood): `parseValue` and [cell protocol](../018-cells/README.md)
 - [Regular expression scratch](../027-regular-expressions/README.md)
 - ECMA-262 §25.5, the JSON object. The test262 corpus revision is `7ab7fafa`.
 

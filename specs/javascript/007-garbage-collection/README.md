@@ -45,7 +45,7 @@ High survival postpones another expensive walk. The smaller allowance covers one
 replacement plus temporaries.
 
 When both heap use above the realm and the requested capacity reach 896 KiB, a
-[buffer constructor](../../../src/typed.zig) checks their sum. If it exceeds the threshold,
+[buffer constructor](../../../src/js/typed/typed.blood) checks their sum. If it exceeds the threshold,
 the constructor requests collection before allocation. The retry checks only the hard limit.
 
 After allocation, a constructor with at least 896 KiB of capacity leaves at least
@@ -259,40 +259,37 @@ work bounds, not measured pause times.
 
 | Claim | Evidence and scope |
 | --- | --- |
-| Reads across exceptional exits | [Lean `Roots.transfer`](../018-cells/lean/Execution.lean) proves agreement for supplied read, write, normal and abrupt masks. It does not prove the Zig solver or opcode masks. |
+| Reads across exceptional exits | [Lean `Roots.transfer`](../018-cells/lean/Execution.lean) proves agreement for supplied read, write, normal and abrupt masks. It does not prove the engine's solver or opcode masks. |
 | Conditional reachability | [`weak-ephemeron-chains`](../../../tests/js/objects.js) inserts chains in opposite orders. The [recording](../../../tests/js/objects.out) reports `3000,3000`. `weak-churn` also creates value-to-key cycles. |
-| Spare capacity and cursors | [`array-shrink-releases` and `collection-iterate-across-compaction`](../../../tests/js/objects.js) cover four ways to shrink arrays and both direct and suspended iteration. The [runner](../../../tools/jsdiff.zig) compares replies, not reclaimed byte counts. |
-| Root and retry schedules | The [simulation](../../../tests/sim/zembed.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
-| Rotating buffers and rows | On Linux, [`rotatingHeap`](../../../tests/sim/zembed.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
-| Elements traced in place | [`elementPrototypes`](../../../tests/sim/zembed.zig) collects while only array elements hold their prototypes. The [mutation table](../../../tests/sim/zembed_gc.mutations.json) omits that edge, and the simulation must detect it. |
-| Dead pinned storage | The [mutation table](../../../tests/sim/zembed_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../../tests/sim/zembed_check.sh) must detect it within 200 seeds. |
+| Spare capacity and cursors | [`array-shrink-releases` and `collection-iterate-across-compaction`](../../../tests/js/objects.js) cover four ways to shrink arrays and both direct and suspended iteration. The [runner](../../../src/apps/conform/jsdiff.blood) compares replies, not reclaimed byte counts. |
+| Root and retry schedules | The [simulation](../../../src/apps/js_sim/sim.blood) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
+| Rotating buffers and rows | On Linux, [`rotatingHeap`](../../../src/apps/js_sim/sim.blood) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
+| Elements traced in place | [`elementPrototypes`](../../../src/apps/js_sim/sim.blood) collects while only array elements hold their prototypes. The [mutation table](../../../tests/sim/js.mutations.json) omits that edge, and the simulation must detect it. |
+| Dead pinned storage | The [mutation table](../../../tests/sim/js.mutations.json) omits the raw byte flag reset. The [simulation check](../../../src/apps/js_sim/main.blood) must detect it within 200 seeds. |
 | Overflow and offsets | A quarter of the simulation's schedules mark with a stack of 64 to 512 words. The same table skips pending cells, marks only a cell's first 16 bytes and drops the live granules below $M$ from the first table entry, and the simulation must detect each. |
-| Heap shape | The [snapshot target](../../../src/snapshot_fuzz.zig) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |
+| Heap shape | The [snapshot target](../../../src/apps/js_sim/thaw.blood) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |
 
-The [build](../../../build.zig) selects 400 gate seeds or 4,000 full seeds. Neither the
+The [groups](../../../src/apps/repo/groups.blood) run 400 gate seeds, and Nightly 4,000 seeds. Neither the
 simulation nor the differential cases enumerate all graphs or force every overflow order.
 No bounded TLA+ model covers the collector. The Lean transfer law does not establish
 end-to-end reachability or relocation.
 
 ```sh
 # Check local transfer, recorded runs, schedules and the heap reader.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=weak-ephemeron-chains
-zig build jsdiff -Djscase=weak-churn
-zig build jsdiff -Djscase=array-shrink-releases
-zig build jsdiff -Djscase=collection-iterate-across-compaction
-zig build sim
-zig build sim -Dfull
-zig build mutate -Dpackets=sim-zembed
-zig build fuzz-snapshot --fuzz=10K
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run sim
+repo run sim:js -- 0 4000
+repo mutate tests/sim/js.mutations.json
+repo run fuzz -- 0 10000
 ```
 
 ## References
 
-- [Trace, rewrite, slide and verify](../../../src/gc.zig): `collect`, `roots`, `fields`, `finish`, `ephemerons`, `compact`, `buildTable`, `relocate`, `verifyHeap`
-- [Local liveness](../../../src/liveness.zig): `prune`, `solve` and [instruction formats](../../../src/bytecode.zig)
-- [Frame and threshold state](../../../src/vm.zig), [dispatch](../../../src/run.zig) and [snapshot policy](../../../src/cell/cell.zig)
-- [Weak references, registry and collection indexes](../../../src/natives.zig)
+- [Trace, rewrite, slide and verify](../../../src/js/gc/gc.blood): `collect`, `roots`, `fields`, `finish`, `ephemerons`, `compact`, `buildTable`, `relocate`, `verifyHeap`
+- [Local liveness](../../../src/js/liveness.blood): `prune`, `solve` and [instruction formats](../../../src/js/bytecode.blood)
+- [Frame and threshold state](../../../src/js/vm.blood), [dispatch](../../../src/js/run/run.blood) and [snapshot policy](../../../src/cell/cell.blood)
+- [Weak references, registry and collection indexes](../../../src/js/natives/natives.blood)
 
 ### Research
 

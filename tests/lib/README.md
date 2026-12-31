@@ -84,7 +84,7 @@ The runner checks all 4,197 WPT cases without a failure allowance.
 The URL constructor checks distinguish a `TypeError` from any other exception.
 
 Multipart boundaries require random bytes. Only `response-init-contenttype` uses the
-[native SDK driver](harness/entropy.zig) and a separate Wasm cell with host entropy.
+[native SDK driver](../../bindings/zig/tests/entropy.zig) and a separate Wasm cell with host entropy.
 Neither grants filesystem or network access.
 
 Opaque paths encode only the last space before a query or fragment.

@@ -37,7 +37,7 @@ Skipping the cached charge left 3,202 extra units with identical text in the
 [migration experiment][record]. Run `zig build jsdiff -Djscase=regexp-ordered-groups` and
 `zig build migration` to check these distinct observables.
 
-The [retry schedule](../../../../tests/sim/zembed.zig) compares 40 global matches on the
+The [retry schedule](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig) compares 40 global matches on the
 default heap and a 1 MiB heap. [Match.replay](../../018-cells/lean/Execution.lean) proves
 the charge calculation for successful matches with sufficient budget. It assumes the right
 cache entry and does not prove the matcher's choice of captures.
@@ -51,7 +51,7 @@ different choice even if the same run of characters appears available.
 
 The predecessor spent 8% of one replacement profile constructing a start set repeatedly.
 Embedding the set in every compiled pattern would change images and snapshots. The
-[one-entry cache](../../../../src/strings.zig#L775-L794) instead favors repeated searches
+[one-entry cache](https://github.com/wevm/zembed/blob/v0.46.1/src/strings.zig#L775-L794) instead favors repeated searches
 of one program. Alternating programs can evict it every time.
 
 The combined start and run changes cut digit replacement from 2.3 to 0.9 ms per round.

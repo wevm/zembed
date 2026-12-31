@@ -96,17 +96,18 @@ repay what is left, with each run one level below its caller.
 A child paid from nothing, a repay of the whole loan and an uncounted level violate their
 laws. Two witnesses reach a run at the deepest level and a spent grant.
 
-[`tests/sim/budget.zig`](../../../tests/sim/budget.zig) drives the Zig SDK through fans of
+[`sims.py`](../../../tools/pyprobe/sims.py) drives the C library through fans of
 shell and Python loops in turn, as siblings and in child cells, chains of 12 to 16 cells, and
 manual shells that run `python -c` and background jobs. It measures each loop's cost alone on
 the host first. The loops that ended must cost less than the root's fuel together. Each code
-mutation fails the simulation, which `zig build mutants -Dpackets=budget` requires.
+mutation fails the simulation, which `repo mutate` requires.
 
 ```sh
 # Model-check the packet, check traceability and run the simulation.
-zig build spec trace -Dpackets=budget -Dtla2tools="$TLA2TOOLS_JAR"
-zig build sim-budget
-zig build mutants -Dpackets=budget
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+repo run sim:budget -- 0 90
+repo mutate specs/core/011-budget/tla/mutations.json
 ```
 
 ## References

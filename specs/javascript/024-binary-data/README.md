@@ -179,7 +179,7 @@ bound their combined payload by their sum. These are derived storage costs, not 
 
 ## Verification
 
-The [differential runner](../../../tools/jsdiff.zig) compares the [binary cases](../../../tests/js/typed.js)
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares the [binary cases](../../../tests/js/typed.js)
 with [recorded replies](../../../tests/js/typed.out). Migration checks a separate property across hosts.
 
 | Claim | Evidence | Scope |
@@ -188,7 +188,7 @@ with [recorded replies](../../../tests/js/typed.out). Migration checks a separat
 | Conversion and refusal | `typed-construct`, `typed-elements`, `typed-errors` | Cover all twelve constructors, negative zero keys, BigInt truncation, misalignment, detachment and immutable fill. |
 | Byte interpretation | `typed-dataview`, `typed-base64` | Exercise both byte orders, alternate alphabets, partial input and malformed text. |
 | User code | `typed-slow-paths`, `typed-species` | Exercise object conversions and result constructors. |
-| Live bytes across hosts | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | `roots` keeps one of two 65,536-element `Uint32Array` buffers live. The runner requires a snapshot below 384 KiB and checks both ends after restore in both directions. |
+| Live bytes across hosts | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | `roots` keeps one of two 65,536-element `Uint32Array` buffers live. The runner requires a snapshot below 384 KiB and checks both ends after restore in both directions. |
 
 Migration checks selected elements, not every byte. The cases do not establish overlap safety
 for every displacement of equal-kind `set` or tracking through every custom constructor.
@@ -196,17 +196,15 @@ No model proof of the byte operations follows from these comparisons.
 
 ```sh
 # Replay buffer transitions and conversions, then exchange snapshots across hosts.
-zig build jsdiff -Djscase=typed-resizable
-zig build jsdiff -Djscase=typed-elements
-zig build jsdiff -Djscase=typed-dataview
-zig build migration
+repo run test:js:cells
+repo run test:hosts
 ```
 
 ## References
 
-- [Buffer and view operations](../../../src/typed.zig): `newBuffer`, `transferOf`, `viewOn`, `span`, `viewBytes`, `set`
-- [Indexed descriptors](../../../src/object.zig) and [JavaScript methods](../../../src/builtins.js): `defineTyped`, `typedSpecies`, `typedSet`
-- [Heap cells](../../../src/heap.zig), [reference tracing](../../../src/gc.zig) and [snapshot storage](../../../src/snapshot.zig)
+- [Buffer and view operations](../../../src/js/typed/typed.blood): `newBuffer`, `transferOf`, `viewOn`, `span`, `viewBytes`, `set`
+- [Indexed descriptors](../../../src/js/object.blood) and [JavaScript methods](../../../src/builtins.js): `defineTyped`, `typedSpecies`, `typedSet`
+- [Heap cells](../../../src/js/heap.blood), [reference tracing](../../../src/js/gc/gc.blood) and [snapshot storage](../../../src/js/snapshot/snapshot.blood)
 - [Arrays and collections](../023-arrays-and-collections/README.md) for arrays of JavaScript values
 
 ### Research

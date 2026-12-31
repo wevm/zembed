@@ -17,7 +17,7 @@ Each library holds the one inside it. `esnext` is the default. `esnext.intl` add
 
 **A library supplies APIs and grants nothing.** Node's `fs` reads the virtual filesystem, and `process.env` reads only the runtime's `env`. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions).
 
-**Native hosts pick the library at build time.** Zig and Swift build with `-Dlib`, and Rust enables a feature. Creation fails as unsupported when the build lacks the library.
+**Native hosts pick the library at build time.** Zig builds with `-Dlib`, Rust enables a feature, and Swift links an xcframework [built for it](#swift-sdk). Creation fails as unsupported when the build lacks the library.
 
 **Example: measure UTF-8 text under `web`.** `TextEncoder` comes with `web`.
 

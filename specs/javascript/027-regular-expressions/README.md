@@ -179,34 +179,33 @@ search bound.
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Aggregate charge | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proves equal final balances and saturated charge for a list of costs whose sum fits, with initial charge below $2^{64}$. It does not prove cache selection or matcher costs. |
-| Retry | [Simulation `retryFuel`](../../../tests/sim/zembed.zig) and [overdraft mutation](../../../tests/sim/zembed_strings.mutations.json) | Compares remaining fuel for 40 global matches on the default heap and a 1 MiB heap that forces collection. The mutation removes access to the reserve. |
+| Retry | [Simulation `retryFuel`](../../../src/apps/js_sim/sim.blood) and [overdraft mutation](../../../tests/sim/js.mutations.json) | Compares remaining fuel for 40 global matches on the default heap and a 1 MiB heap that forces collection. The mutation removes access to the reserve. |
 | Protocol and character boundaries | [Builtin cases](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `regexp-indices`, `regexp-empty-unicode-advance`, `regexp-symbol-protocol` and `regexp-unicode-sets` cover absent captures, pairs, overrides and string sets. |
-| Replacement | [Span cases](../../../tests/js/regexp.js) and [replies](../../../tests/js/regexp.out) through [jsdiff](../../../tools/jsdiff.zig) | `regexp-ordered-groups` changes reference order and subject text. `regexp-capture-spans` crosses the 32-reference plan limit. Output alone cannot establish a cache hit. |
-| Language conformance | [test262 runner](../../../tools/test262.zig) | Compares active cases with the [failure list](../../../tests/test262/zembed-failures.txt). The built-in prefix excludes syntax tests and the runner skips legacy features. |
-| Measurement | [`cpu-regexp`](../../../bench/cells.zig) | Measures global matching and replacement on 20,000 words, not adversarial backtracking or a separate cache speedup. |
+| Replacement | [Span cases](../../../tests/js/regexp.js) and [replies](../../../tests/js/regexp.out) through [jsdiff](../../../src/apps/conform/jsdiff.blood) | `regexp-ordered-groups` changes reference order and subject text. `regexp-capture-spans` crosses the 32-reference plan limit. Output alone cannot establish a cache hit. |
+| Language conformance | [test262 runner](../../../src/apps/conform/test262.blood) | Compares active cases with the [failure list](../../../tests/test262/zembed-failures.txt). The built-in prefix excludes syntax tests and the runner skips legacy features. |
+| Measurement | [`cpu-regexp`](../../../src/apps/bench/metrics.blood) | Measures global matching and replacement on 20,000 words, not adversarial backtracking or a separate cache speedup. |
 
 No bounded TLA+ model checks the matcher trail. The differential cases compare cell output
 with recorded replies, not all paths through the compiler or every resource boundary.
 
 ```sh
 # Check charge arithmetic, run the retry schedule and compare selected searches.
-zig build proofs -Dlean="$(command -v lean)"
-zig build sim
-zig build mutate -Dpackets=sim-zembed
-zig build jsdiff -Djscase=regexp-ordered-groups
-zig build jsdiff -Djscase=regexp-unicode-sets
-zig build test262 -Dtest262=vendor/test262 -Dtest262-only=built-ins/RegExp/
-zig build cell-metrics
+LEAN="$(command -v lean)" repo run proofs
+repo run sim
+repo mutate tests/sim/js.mutations.json
+repo run test:js:cells
+repo run test:js -- --only built-ins/RegExp/
+repo run test:benchmarks
 ```
 
 ## References
 
-- [Literal compilation](../../../src/compiler.zig): `regexpLiteral`
-- [Program and matcher](../../../src/regexp.zig): `Parser`, `Header`, `Subject`, `Vm`, `exec`
-- [Unicode properties](../../../src/unicode.zig) and [table generator](../../../tools/unicode.zig)
-- [Native methods](../../../src/strings.zig): `compileRegExp`, `execRaw`, `run`, `replaceSpans`
+- [Literal compilation](../../../src/js/compiler/entry.blood): `regexpLiteral`
+- [Program and matcher](../../../src/js/regexp/regexp.blood): `Parser`, `Header`, `Subject`, `Vm`, `exec`
+- [Unicode properties](../../../src/js/unicode.blood) and [table generator](../../../src/js/unicode_data.blood)
+- [Native methods](../../../src/js/strings/strings.blood): `compileRegExp`, `execRaw`, `run`, `replaceSpans`
 - [JavaScript protocol](../../../src/builtins.js): `regexpExec`, `pristine`, `regexpMethods`
-- [Instruction retry](../../../src/run.zig) and [cell budgets](../018-cells/README.md)
+- [Instruction retry](../../../src/js/run/run.blood) and [cell budgets](../018-cells/README.md)
 - ECMA-262 §§22.1.3, 22.2 and Annex B. The test262 corpus revision is `7ab7fafa`.
 
 ### Research

@@ -24,7 +24,7 @@ uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 
 | Shell | Revision | Build | How a script runs |
 | --- | --- | --- | --- |
-| Zembed, native | this checkout | Zig 0.17.1 ReleaseSafe, stripped, `smp_allocator` | [`host.zig`](host.zig): `Runtime.create` with `sh()`, then `runtime.sh.exec` |
+| Zembed, native | this checkout | Zig 0.17.1 ReleaseSafe, stripped, `smp_allocator` | [`host.zig`](https://github.com/wevm/zembed/blob/v0.46.1/bench/shells/host.zig): `Runtime.create` with `sh()`, then `runtime.sh.exec` |
 | Zembed, Wasm | this checkout | `zembed-core-sh.wasm`, `wasm-opt -Oz`, the SDK compiled by `tsc` as the package ships | [`host.mjs`](host.mjs): the TypeScript SDK's `Runtime.create` and `sh.exec` |
 | just-bash | [3.6.5](https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9) (`d24d395c`) | npm package, [`pnpm-lock.yaml`](pnpm-lock.yaml) | `new Bash({ files, cwd })` and `bash.exec` |
 | psh, native | [`234d9a99`](https://github.com/earendil-works/psh/tree/234d9a999dd82bed91046b018feedb2a2016a123) | Rust 1.100.1, `cargo build --release -p psh` | `psh SCRIPT` on a copy of the files |

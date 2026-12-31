@@ -12,7 +12,7 @@ and position. A short read must not copy a whole file across Wasm.
 
 ### Current private storage
 
-The [volume](../../../src/files/volume.zig) maps canonical paths to stable file indices.
+The [volume](../../../src/files/volume.blood) maps canonical paths to stable file indices.
 The name table holds at most 16,384 entries and 4 MiB of path bytes. Each path fits in
 4,096 bytes. Each grant list fits in 8,192 bytes including separators.
 
@@ -20,7 +20,7 @@ The volume caches one canonical name and file index. A hit still checks the call
 and any required revision. The TypeScript host reuses path bytes only for the same string
 and scope. It copies each result before another call can change the volume.
 
-Each file holds up to 16 MiB. The [page pool](../../../src/files/blocks.zig) permits 16,384
+Each file holds up to 16 MiB. The [page pool](../../../src/files/blocks.blood) permits 16,384
 live 4 KiB payloads. This bounds live data, not peak memory. Allocator overhead, staging,
 metadata, host buffers and scratch space cost extra.
 
@@ -215,7 +215,8 @@ zeroes every later byte on regrowth. It assumes absent blocks read as zero.
 
 ```sh
 # Check the identity model, its two witnesses and six faults.
-zig build spec trace -Dpackets=files -Dtla2tools="$TLA2TOOLS_JAR"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
 ```
 
 | Mandatory host case | Expected result |
@@ -236,7 +237,7 @@ in the deterministic simulation. Check reclaimable space against live references
 ## References
 
 - [Execution](../001-execution/README.md) and [handoff](../004-handoff/README.md)
-- [Existing cell filesystem](../../../src/lib/fs.js) and [synchronous bridge](../../../src/builtins.zig)
+- [Existing cell filesystem](../../../src/lib/fs.js) and [synchronous bridge](../../../src/js/builtins/builtins.blood)
 - [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html) and [dup](https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html)
 
 [sync]: https://github.com/littlefs-project/littlefs/blob/6cb4e86540eca0d9ba62500a298385c9d863c8be/lfs.c#L3434-L3479

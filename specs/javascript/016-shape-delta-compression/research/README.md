@@ -59,12 +59,12 @@ base. A dead pinned object still occupied space until the cell ended.
 
 Those figures precede later format changes. The [register experiment][record] measured
 296,357 bytes for a later whole checkpoint. It did not repeat the codec comparison.
-Run `zig build cell-metrics` for the [current workload](../../../../bench/cell_snap.zig),
+Run `zig build cell-metrics` for the [current workload](https://github.com/wevm/zembed/blob/v0.46.1/bench/cell_snap.zig),
 which includes the realm and execution state and checks `20001` after resume.
 
 [Delta.roundtrip](../../018-cells/lean/Execution.lean) proves reconstruction in the word model
 for arbitrary input lists, initial tables and hash functions. It excludes LZ77 and byte layout.
-The [simulation mutation](../../../../tests/sim/zembed.mutations.json) reverses the sign during
+The [simulation mutation](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.mutations.json) reverses the sign during
 expansion to test the actual reader.
 
 [record]: https://github.com/wevm/zembed/blob/ec7fd122461c86788c3b13908cf49962abe48c8f/DECISIONS.md#L28-L36

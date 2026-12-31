@@ -1,15 +1,16 @@
 # Python conformance corpus
 
-These cases measure Zembed's Python against CPython 3.15. Each case runs in a fresh machine through `tools/pyspec.zig`, with its suite directory as the files under `/work/<suite>`. The runner compares the exit status and stdout with the case's CPython golden. The last line of stderr, the exception CPython printed, counts as a separate score.
+These cases measure Zembed's Python against CPython 3.15. Each case runs in a fresh machine through `corpus python` (`src/apps/corpus/python.blood`), with its suite directory as the files under `/work/<suite>`. The runner compares the exit status and stdout with the case's CPython golden. The last line of stderr, the exception CPython printed, counts as a separate score.
 
 ```sh
-# Run every case and check the outcome against expected-failures.txt.
-zig build test:python:conformance -Dpython-jobs=4
+# Build the runner, run every case and check the outcome against expected-failures.txt.
+blood build src/apps/corpus --release -o /tmp/corpus
+/tmp/corpus python tests/python --jobs 4
 # Rewrite expected-failures.txt and score.md after an intended change.
-zig build test:python:conformance -Dpython-update -Dpython-jobs=4
+/tmp/corpus python tests/python --update --jobs 4
 # Run the cases whose id starts with a prefix, or show one case in full.
-zig build test:python:conformance -Dpython-only=basics/dict
-zig build python-case -Dpython-case=basics/dict1.py
+/tmp/corpus python tests/python --only basics/dict
+/tmp/corpus python tests/python --case basics/dict1.py
 ```
 
 ## Provenance
@@ -28,4 +29,4 @@ A record is a header line, `@@ <id> status=<n> out=<bytes> err=<bytes> flaky=<0|
 
 - **`expected-failures.txt`.** Every failing counted case with what differed. A run fails on a case outside the list that fails, or a listed case that passes.
 - **`score.md`.** The recorded score by suite.
-- **`fuzz.zig` and `fuzz/`.** The fuzz targets of the compiler and the machine, with their corpora. `fuzz/compile.txt` holds 80 small MicroPython scripts from `micropython/` and `fuzz/run.txt` 50 passing `basics` scripts, copied whole under the same license. `zig build test-corpora` runs both, and `zig build fuzz-python -Dpython-fuzz=compile --fuzz=N` searches one.
+- **`fuzz/`.** The corpora of `tools/pyprobe/fuzz.py`, which draws inputs for the compiler, the machine and the LZMA decoder. `fuzz/compile.txt` holds 80 small MicroPython scripts from `micropython/` and `fuzz/run.txt` 50 passing `basics` scripts, copied whole under the same license.

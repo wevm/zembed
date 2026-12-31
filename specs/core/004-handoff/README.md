@@ -275,7 +275,8 @@ Neither check validates a production checkpoint codec or a remote store.
 
 ```sh
 # Check publication, handoff and crash takeover.
-zig build spec trace -Dpackets=handoff -Dtla2tools="$TLA2TOOLS_JAR"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
 node specs/core/004-handoff/dst/head.ts
 
 # After the native and Wasm builds, compare the next edit with an uninterrupted run.

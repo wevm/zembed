@@ -167,13 +167,14 @@ writes. Both assume accurate counts. Neither proves preemption or memory account
 
 ```sh
 # Check law links, model verdicts and Lean mutations. This packet has no graph lab.
-zig build spec trace -Dpackets=execution -Dtla2tools="$TLA2TOOLS_JAR"
-zig build proofs -Dlean="$LEAN"
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+LEAN="$LEAN" repo run proofs
 ```
 
 ## References
 
-- [Cell driver](../../../src/cell/cellrun.zig) and [JavaScript tool](../../javascript/000-overview/README.md)
+- [Cell driver](../../../src/cell/run_protocol.blood) and [JavaScript tool](../../javascript/000-overview/README.md)
 - [Private volume](../002-volume/README.md) and [proposed handoff](../004-handoff/README.md)
 
 ### Prior art

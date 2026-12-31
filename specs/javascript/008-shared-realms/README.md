@@ -149,10 +149,10 @@ costs a scan of the mutable image even if the cell changed no bytes.
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Offset selection | [Lean `Realm`](../018-cells/lean/Execution.lean) | `isolation`, `immutable`, `firstPrivate` and `transfer` prove the abstract read laws for a common base and cut. They assume private suffixes, not kernel behavior. |
-| Private writes | [Linux fleet](../../../bench/memory.zig) | `zig build test` on Linux x86-64 checks 512 prototype tags across waits and recycle. A burst of eight 4 MiB arrays must release at least 3.5 MiB each in aggregate. |
+| Private writes | [Linux fleet](../../../src/apps/bench/memory.blood) | `bench memory` on Linux x86-64 checks 512 prototype tags across waits and recycle. A burst of eight 4 MiB arrays must release at least 3.5 MiB each in aggregate. |
 | Instance reuse | [WASI fleet](../../../tests/migration/fleet.mjs) | Two fleets of 128 cells share one instance. Each round thaws one cell and checks tags. The second round may grow linear memory by at most 1 MiB. |
-| Caller storage | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | `roots` checks the private prototype across restore, its absence after recycle and guard bytes around the supplied block. |
-| Global state | [Object cases](../../../tests/js/objects.js) and [recorded replies](../../../tests/js/objects.out) | [jsdiff](../../../tools/jsdiff.zig) compares `realm-pollute` and `realm-fresh` with their recorded outputs. |
+| Caller storage | [Migration workload](../../../src/apps/cell_snap/exchange.blood) and [comparison](../../../tests/migration/check.mjs) | `roots` checks the private prototype across restore, its absence after recycle and guard bytes around the supplied block. |
+| Global state | [Object cases](../../../tests/js/objects.js) and [recorded replies](../../../tests/js/objects.out) | [jsdiff](../../../src/apps/conform/jsdiff.blood) compares `realm-pollute` and `realm-fresh` with their recorded outputs. |
 
 The [Linux measurements](https://github.com/wevm/zembed/blob/e75ca42/bench/README.md#memory-across-live-cells) report median process
 proportional set size over three alternating pairs. This metric divides a shared page among
@@ -161,19 +161,19 @@ at `ec7fd12`. These observations do not bound arbitrary write patterns.
 
 ```sh
 # Check the abstract reads, both fleets and the recorded realm cases.
-zig build proofs -Dlean="$(command -v lean)"
-zig build test
-zig build jsdiff
+LEAN="$(command -v lean)" repo run proofs
+repo run test:blood
+repo run test:js:cells
 # Measure the Linux fleet with 64 MiB heap limits.
-zig build cell-memory -Dcells=10000
+repo run test:benchmarks
 ```
 
 ## References
 
-- [Heap addressing](../../../src/heap.zig): `bind`, `region`
-- [Partition and collection](../../../src/gc.zig): `partitionImage`, `ref`, `forward`, `slide`
-- [Cell storage](../../../src/cell/cell.zig): `mapLinux`, `fileOffset`, `create`, `recycle`
-- [Snapshot overlay](../../../src/snapshot.zig): `nextRun`, `writeRealm`, `readHeap`
+- [Heap addressing](../../../src/js/heap.blood): `bind`, `region`
+- [Partition and collection](../../../src/js/gc/gc.blood): `partitionImage`, `ref`, `forward`, `slide`
+- [Cell storage](../../../src/cell/cell.blood): `mapLinux`, `fileOffset`, `create`, `recycle`
+- [Snapshot overlay](../../../src/js/snapshot/snapshot.blood): `nextRun`, `writeRealm`, `readHeap`
 
 ### Research
 

@@ -149,25 +149,23 @@ These costs follow from the layouts. They exclude key comparisons and do not mea
 | Integrity and prototype refusal | [Property cases](../../../tests/js/properties.js) and [replies](../../../tests/js/properties.out) | `props-1` through `props-7` cover locks and descriptor defaults. `props-13` attempts a cycle. |
 | Descriptor conversion | [Builtin cases](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `descriptor-proto-getter` reads inherited getters for value and enumerability. |
 | Method replacement | [Guard cases](../../../tests/js/basics.js) and [replies](../../../tests/js/basics.out) | `register-leaf-guards` replaces an inherited method with a getter. |
-| Prototype isolation | [Cell simulation](../../../tests/sim/zembed.zig) | `recycledCalls` checks that prototype writes do not leak across runs. |
+| Prototype isolation | [Cell simulation](../../../src/apps/js_sim/sim.blood) | `recycledCalls` checks that prototype writes do not leak across runs. |
 
-The [differential runner](../../../tools/jsdiff.zig) compares completion lines with recorded replies.
-The proof does not establish the Zig guards, heap relocation or cycle detection beyond the walk bound.
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares completion lines with recorded replies.
+The proof does not establish the engine's guards, heap relocation or cycle detection beyond the walk bound.
 
 ```sh
 # Check the model, replay descriptor and lookup cases, and exercise cell reuse.
-zig build proofs -Dlean="$(command -v lean)"
-zig build jsdiff -Djscase=props-13
-zig build jsdiff -Djscase=descriptor-proto-getter
-zig build jsdiff -Djscase=register-leaf-guards
-zig build sim
+LEAN="$(command -v lean)" repo run proofs
+repo run test:js:cells
+repo run sim
 ```
 
 ## References
 
-- [Heap layout](../../../src/heap.zig) and [property tables](../../../src/vm.zig): `Prop`, `findOwn`, `setOwn`, `lookup`
-- [Descriptor operations](../../../src/object.zig) and [receiver operations](../../../src/builtins.js): `ordinary`, `validate`, `setWith`
-- [Guarded reads](../../../src/run.zig) and [key enumeration](../../../src/iter.zig): `inherited`, `siteValue`, `ownKeys`
+- [Heap layout](../../../src/js/heap.blood) and [property tables](../../../src/js/vm.blood): `Prop`, `findOwn`, `setOwn`, `lookup`
+- [Descriptor operations](../../../src/js/object.blood) and [receiver operations](../../../src/builtins.js): `ordinary`, `validate`, `setWith`
+- [Guarded reads](../../../src/js/run/run.blood) and [key enumeration](../../../src/js/iter.blood): `inherited`, `siteValue`, `ownKeys`
 - [Arrays and collections](../023-arrays-and-collections/README.md) and [binary data](../024-binary-data/README.md)
 
 ### Research

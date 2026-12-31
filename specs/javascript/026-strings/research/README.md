@@ -43,12 +43,12 @@ The same record reports that merging the two lookup domains changed `\u6261` to 
 Run `zig build jsdiff -Djscase=shared-string-constants` for the
 [two-key object and function names](../../../../tests/js/basics.js#L256-L263).
 The case checks the visible strings and keys. It cannot count allocations in the
-[compiler](../../../../src/compiler.zig).
+[compiler](https://github.com/wevm/zembed/blob/v0.46.1/src/compiler.zig).
 
 ### One common byte makes a poor search filter
 
 Searching a list of padded numbers for `049999` illustrates a different use of narrow text.
-A first-byte scan stops at nearly every leading zero. The [search](../../../../src/strings.zig)
+A first-byte scan stops at nearly every leading zero. The [search](https://github.com/wevm/zembed/blob/v0.46.1/src/strings.zig)
 tests both ends together and checks the middle only for surviving candidates. Searching a
 run of zeros for `00100` still admits almost every start.
 

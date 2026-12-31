@@ -38,7 +38,7 @@ A collection that moves an individual object still needs to repair its reference
 
 ## Evidence
 
-The [word layout](../../../../src/heap.zig) reserves the prefix `0xFFF9`. Its exponent bits
+The [word layout](https://github.com/wevm/zembed/blob/v0.46.1/src/heap.zig) reserves the prefix `0xFFF9`. Its exponent bits
 are all ones and its fraction cannot be zero. This excludes finite numbers and infinities.
 The canonical NaN starts with `0x7FF8`, so it cannot intersect that prefix either.
 

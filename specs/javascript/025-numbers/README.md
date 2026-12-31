@@ -201,7 +201,7 @@ shifted inputs. These are derived capacities before alignment, not timings.
 
 ## Verification
 
-The [differential runner](../../../tools/jsdiff.zig) compares the following cells with recorded
+The [differential runner](../../../src/apps/conform/jsdiff.blood) compares the following cells with recorded
 replies. Its tolerance for selected `Math` functions does not apply to these conversions.
 
 | Claim | Evidence | Scope |
@@ -209,7 +209,7 @@ replies. Its tolerance for selected `Math` functions does not apply to these con
 | Text and precision | [Built-ins](../../../tests/js/builtins.js) and [replies](../../../tests/js/builtins.out) | `number-methods` covers negative zero, precision and trailing junk. `number-digits-convert` checks throwing conversions and nonfinite receivers. |
 | Integer boundaries | [BigInt cases](../../../tests/js/bigint.js) and [replies](../../../tests/js/bigint.out) | `bigint-conversions` rounds $2^{53} + 1$ to $2^{53}$. `bigint-compare` compares fractions and infinities. `bigint-bitwise` covers negative shifts. |
 | Quotient correction and size | [BigInt cases](../../../tests/js/bigint.js) | `bigint-division-addback` exercises three overestimates and reconstruction. `bigint-limits` and `bigint-pow-near-limit` distinguish rejected growth from a representable large power. |
-| Retry and slicing | [Cell simulation](../../../tests/sim/zembed.zig) | Compares schedules against the same engine. Its pause check excludes indivisible BigInt work. Seeds do not guarantee every arithmetic path. |
+| Retry and slicing | [Cell simulation](../../../src/apps/js_sim/sim.blood) | Compares schedules against the same engine. Its pause check excludes indivisible BigInt work. Seeds do not guarantee every arithmetic path. |
 
 The [Lean execution model](../018-cells/lean/Execution.lean) uses mathematical integers for
 numeric operands. Its stack results do not prove binary64 rounding or limb arithmetic.
@@ -218,17 +218,15 @@ midpoints or nondecimal fractions.
 
 ```sh
 # Compare recorded cells and vary execution schedules.
-zig build jsdiff -Djscase=number-digits-convert
-zig build jsdiff -Djscase=bigint-division-addback
-zig build jsdiff
-zig build sim
+repo run test:js:cells
+repo run sim
 ```
 
 ## References
 
-- [Value representation](../../../src/heap.zig), [conversion](../../../src/vm.zig) and [operator selection](../../../src/ops.zig)
-- [Number conversion](../../../src/number.zig) and [method argument checks](../../../src/natives.zig)
-- [BigInt arithmetic, limits and charges](../../../src/bigint.zig) and [cell execution](../018-cells/README.md)
+- [Value representation](../../../src/js/heap.blood), [conversion](../../../src/js/vm.blood) and [operator selection](../../../src/js/ops/ops.blood)
+- [Number conversion](../../../src/js/number.blood) and [method argument checks](../../../src/js/natives/natives.blood)
+- [BigInt arithmetic, limits and charges](../../../src/js/bigint.blood) and [cell execution](../018-cells/README.md)
 
 ### Research
 

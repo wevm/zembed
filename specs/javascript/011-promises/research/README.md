@@ -58,7 +58,7 @@ bound the claim to the combined build (`c4c08d96`, `DECISIONS.md`, lines 220–2
 [V8's earlier optimization](https://v8.dev/blog/fast-async) removed intermediate promise work.
 The empty-queue argument concerns whether a continuation can run immediately.
 
-The [jobs model](../tla/) treats a queue drain as one action. The [lab](../../../../tests/labs/jobs_lab.zig)
+The [jobs model](../tla/) treats a queue drain as one action. The [lab](https://github.com/wevm/zembed/blob/v0.46.1/tests/labs/jobs_lab.zig)
 compares promise state, queue length and the reaction log. It does not model every pause
-inside an async function. The [engine](../../../../src/promise.zig) must also handle jobs
+inside an async function. The [engine](https://github.com/wevm/zembed/blob/v0.46.1/src/promise.zig) must also handle jobs
 that enqueue more work while the queue drains.

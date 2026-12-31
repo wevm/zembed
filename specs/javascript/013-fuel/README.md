@@ -34,11 +34,11 @@ F=\begin{cases}L & S=0 \\ \min(S,L) & S>0\end{cases}
 \qquad O=L-F
 $$
 
-The [engine](../../../src/vm.zig) stores both counters as unsigned 64-bit integers. The raw
+The [engine](../../../src/js/vm.blood) stores both counters as unsigned 64-bit integers. The raw
 engine starts with maximum fuel and zero overdraft. A host that splits a budget must keep
 its sum representable. The engine uses saturating addition for the available total.
 
-The [cell](../../../src/cell/cell.zig) translates nonzero `max_checks` to $10{,}000(\mathrm{max\_checks}+1)$
+The [cell](../../../src/cell/cell.blood) translates nonzero `max_checks` to $10{,}000(\mathrm{max\_checks}+1)$
 units with saturating arithmetic. Zero selects the maximum, not an empty budget. The default
 is 1,000,000 checks, with `slice` zero. Slice sizes count units directly.
 
@@ -52,7 +52,7 @@ A **poll** tests $F$ before an instruction. If $F$ is positive the instruction s
 Otherwise the engine returns `out_of_fuel` with the instruction still pending. Reaching zero
 after a debit does not itself suspend the run.
 
-The [opcode table](../../../src/bytecode.zig) defines the complete set in `pollsOf`. It includes
+The [opcode table](../../../src/js/bytecode.blood) defines the complete set in `pollsOf`. It includes
 ordinary, method and spread calls, construction and superclass calls, and the `jump` family.
 Conditional jumps pay even on fall-through. A branch inside another opcode need not poll.
 
@@ -90,9 +90,9 @@ Only the part of the charge above $F$ reaches the overdraft. The engine records 
 
 | Operation | Charge | Boundary |
 | --- | --- | --- |
-| [Regular expression](../../../src/strings.zig) | One unit per matcher step | The matcher takes the available total and returns the unused part. A cached replacement recharges the saved steps only if they fit. |
-| [BigInt](../../../src/bigint.zig) | Depends on operation and operand sizes | Multiplication of nonzero magnitudes of $a$ and $b$ limbs costs $\lfloor ab/256\rfloor+1$. A limb holds one word of the magnitude. |
-| [Dynamic compilation](../../../src/natives.zig) | Four units per source byte | `compileDynamic` charges after it builds the closure, not for each instruction in the resulting function. |
+| [Regular expression](../../../src/js/strings/strings.blood) | One unit per matcher step | The matcher takes the available total and returns the unused part. A cached replacement recharges the saved steps only if they fit. |
+| [BigInt](../../../src/js/bigint.blood) | Depends on operation and operand sizes | Multiplication of nonzero magnitudes of $a$ and $b$ limbs costs $\lfloor ab/256\rfloor+1$. A limb holds one word of the magnitude. |
+| [Dynamic compilation](../../../src/js/natives/natives.blood) | Four units per source byte | `compileDynamic` charges after it builds the closure, not for each instruction in the resulting function. |
 
 An exhausted matcher or an excessive `charge` clears both counters and raises a JavaScript
 `RangeError`. This is an exception, not a request to resume the native operation. A matcher
@@ -100,19 +100,19 @@ scratch overflow also raises `RangeError` but need not consume the remaining bud
 
 ### Retry and continuation
 
-Before a portable instruction, [dispatch](../../../src/run.zig) saves all three counters.
+Before a portable instruction, [dispatch](../../../src/js/run/run.blood) saves all three counters.
 On a collection retry it restores them, including any native charge before allocation failed.
 A second allocation failure takes the error path instead of granting another retry.
 
 When JavaScript must convert an operand, dispatch refunds the interrupted attempt before
-starting the conversion. The conversion spends its own fuel. [Job entry](../../../src/promise.zig)
+starting the conversion. The conversion spends its own fuel. [Job entry](../../../src/js/promise.blood)
 also restores all three counters on a collection retry. A throw alone implies no refund.
 
-At an unfunded poll the [engine host](../../../src/zembed.zig) can supply fuel and call
-`proceed`. The [cell protocol](../../../src/cell/cellrun.zig) pauses only if budget remains.
+At an unfunded poll the [engine host](../../../src/js/engine/engine.blood) can supply fuel and call
+`proceed`. The [cell protocol](../../../src/cell/run_protocol.blood) pauses only if budget remains.
 Otherwise it fails with reason `budget`. A pause preserves the stage and pending operation.
 
-A [snapshot](../../../src/snapshot.zig) carries `fuel` and `fuel_overdraft`. It omits
+A [snapshot](../../../src/js/snapshot/snapshot.blood) carries `fuel` and `fuel_overdraft`. It omits
 `fuel_charged`, so that counter cannot measure a whole run across restores.
 
 ## Laws and invariants
@@ -140,21 +140,22 @@ poll. A single indivisible operation can consume the entire remaining budget.
 | --- | --- | --- |
 | Slice independence | [Lean `sliced_matches_unsliced`](../018-cells/lean/Fuel.lean) | Proved for finite lists of polls and match costs, natural budgets and positive slices. Failure records the remaining step count, not JavaScript exception handling. |
 | Aggregate debit | [Lean `Match.replay`](../018-cells/lean/Execution.lean) | Proved for fitting lists of charges and a bounded initial diagnostic counter. It assumes the same matches. |
-| Protocol | [TLA+ rows](../018-cells/tla/check.tsv) and [lab](../../../tests/labs/cellrun_lab.zig) | Model-checked at (budget, slice) pairs $(4,2)$, $(4,0)$ and $(3,1)$ with up to two settlements and crashes. The lab walks $(3,1)$ with one of each. |
-| Protocol against Lean | [Fuel lab](../../../tests/labs/fuel_lab.zig) | Exhaustively tested through five steps over polls and match costs 1 to 3, budgets 0 to 6 and slices 0 to 4. The lab models the engine. |
-| Real retry | [Simulation `retryFuel`](../../../tests/sim/zembed.zig) and [mutations](../../../tests/sim/zembed_run.mutations.json) | Forces collection during a global match. Refunding only the poll leaves a different balance. |
+| Protocol | [TLA+ rows](../018-cells/tla/check.tsv) and [lab](../../../src/cell/run_protocol_tests.blood) | Model-checked at (budget, slice) pairs $(4,2)$, $(4,0)$ and $(3,1)$ with up to two settlements and crashes. The lab walks $(3,1)$ with one of each. |
+| Protocol against Lean | [Fuel lab](../../../src/apps/js_sim/fuel.blood) | Exhaustively tested through five steps over polls and match costs 1 to 3, budgets 0 to 6 and slices 0 to 4. The lab models the engine. |
+| Real retry | [Simulation `retryFuel`](../../../src/apps/js_sim/sim.blood) and [mutations](../../../tests/sim/js.mutations.json) | Forces collection during a global match. Refunding only the poll leaves a different balance. |
 
 ```sh
 # Check the models, walk the protocol and exercise the engine.
-zig build proofs -Dlean="$(command -v lean)"
-zig build spec lab mutate -Dpackets=cellrun -Dtla2tools="$JAR"
-zig build sim
-zig build mutate -Dpackets=sim-zembed
+LEAN="$(command -v lean)" repo run proofs
+TLA2TOOLS_JAR="$JAR" repo run spec
+repo mutate specs/javascript/018-cells/tla/mutations.json
+repo run sim
+repo mutate tests/sim/js.mutations.json
 ```
 
 ## References
 
-- [Counters and paused state](../../../src/vm.zig), [poll table](../../../src/bytecode.zig) and [run loop](../../../src/run.zig)
+- [Counters and paused state](../../../src/js/vm.blood), [poll table](../../../src/js/bytecode.blood) and [run loop](../../../src/js/run/run.blood)
 - [Cells](../018-cells/README.md) and [job queue](../011-promises/README.md)
 - [Loop specialization](../021-loop-specialization/README.md) and [reconstructive execution](../022-reconstructive-execution/README.md)
 

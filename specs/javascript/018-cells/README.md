@@ -98,7 +98,7 @@ block. A snapshot refuses while such answers wait.
 
 ### Process boundary
 
-The [native process](../../../src/cell/main.zig) exposes a narrower protocol than `Cell`.
+The [native process](../../../src/apps/zembed_cell/main.blood) exposes a narrower protocol than `Cell`.
 Each line carries one JSON request. A string identifies the cell. A numeric call ID
 selects one outstanding request within that cell. The optional start context is itself
 a string containing JSON.
@@ -139,28 +139,28 @@ An engine-wide slice policy would couple dispatch to the host's scheduling decis
 
 ## Verification
 
-- **Fuel equivalence.** [Lean `sliced_matches_unsliced`](lean/Fuel.lean) proves equal outcomes for every finite list of modeled steps, every budget and every positive slice. It assumes the same step sequence. It does not prove that Zig charges each instruction correctly.
-- **Model conformance.** The [fuel lab](../../../tests/labs/fuel_lab.zig) compares the executable model with the Zig protocol over 47,775 cases. The [protocol lab](../../../tests/labs/cellrun_lab.zig) checks transitions against the cell state graph.
+- **Fuel equivalence.** [Lean `sliced_matches_unsliced`](lean/Fuel.lean) proves equal outcomes for every finite list of modeled steps, every budget and every positive slice. It assumes the same step sequence. It does not prove that the engine charges each instruction correctly.
+- **Model conformance.** The [fuel lab](../../../src/apps/js_sim/fuel.blood) compares the executable model with the shipped protocol over 47,775 cases. The [protocol lab](../../../src/cell/run_protocol_tests.blood) checks transitions against the cell state graph.
 - **Bounded termination.** The [TLA+ model](tla/Cellrun.tla) assumes weak fairness for host calls and engine returns, not crashes or spends. The [base configuration](tla/cellrun.cfg) allows four fuel units, slices of two, one settlement and one crash. C7 excludes a host that withholds a result indefinitely.
 - **Witnesses.** The [verdict table](tla/check.tsv) checks that thaw can lead to completion or another pause during jobs. A separate witness reaches budget failure. The `thaw_loses_stage` mutation tests C5 across a crash.
-- **Simulation.** The [shared runner](../../../tests/sim/zembed.zig) compares reference execution with three schedules per seed, including slices, snapshots, restores and collections. [Cell mutations](dst/zembed_cell.mutations.json) include loss of the saved stage. These schedules do not enumerate every interruption.
-- **Process framing.** The [session driver](../../../bench/sessions.zig) sends compact settlements. Its parallel case settles 64 calls in reverse order and checks a weighted sum. It does not test arbitrary JSON layouts.
+- **Simulation.** The [shared runner](../../../src/apps/js_sim/sim.blood) compares reference execution with three schedules per seed, including slices, snapshots, restores and collections. [Cell mutations](dst/mutations.json) include loss of the saved stage. These schedules do not enumerate every interruption.
+- **Process framing.** The [session driver](../../../src/apps/bench/sessions.blood) sends compact settlements. Its parallel case settles 64 calls in reverse order and checks a weighted sum. It does not test arbitrary JSON layouts.
 
 ```sh
 # Check the model and walk its state graph with the engine.
-zig build spec lab -Dpackets=cellrun -Dtla2tools="$JAR" -Djava="$(command -v java)"
+TLA2TOOLS_JAR="$JAR" repo run spec
 
 # Check the Lean models and replay the simulation.
-zig build proofs -Dlean="$(command -v lean)"
-zig build sim
+LEAN="$(command -v lean)" repo run proofs
+repo run sim
 ```
 
 On Rust's `wasm32-unknown-unknown` target, install [`WasmHost`](../../../bindings/rust/examples/cell.rs) with two clocks and a seed source before a manual cell starts. Drive timers through `runtime.js.spawn` and `Cell::resolve`. On this target `exec` and `Session::exec` return `Error::Timer` for pending timers.
 
 ## References
 
-- [Protocol](../../../src/cell/cellrun.zig): `State`, `Event`, `refuel`, `step`, `ran`
-- [Cell host](../../../src/cell/cell.zig) and [job queue](../011-promises/README.md)
+- [Protocol](../../../src/cell/run_protocol.blood): `State`, `Event`, `refuel`, `step`, `ran`
+- [Cell host](../../../src/cell/cell.blood) and [job queue](../011-promises/README.md)
 - [Model mutations and verdicts](tla/check.tsv) and [implementation mutations](tla/mutations.json)
 
 jxom approved laws C1 to C7 on 2026-12-08. A change to a law reopens its model, code and mutations.

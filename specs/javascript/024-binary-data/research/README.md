@@ -44,7 +44,7 @@ but reused storage without allocation or collection. The last experiment changed
 together, so it cannot isolate the cost of the stores.
 
 Clamping the index in the sum experiment changed `8333` to `8317` in
-[loopFuel](../../../../tests/sim/zembed.zig). All three builds returned `2484192` for 64 buffers.
+[loopFuel](https://github.com/wevm/zembed/blob/v0.46.1/tests/sim/zembed.zig). All three builds returned `2484192` for 64 buffers.
 That total alone could not detect an incorrect exit index.
 
 Native Zembed `4bb5d02` and Node 26.13.1 both returned `12:7` for the opening example

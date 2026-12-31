@@ -60,7 +60,7 @@ earlier owner wrote, and a rerun of the same named run reaches the same keys.
 
 ### Claims, replies and reconciliation
 
-[`src/files/takeover.zig`](../../../src/files/takeover.zig) decides, and the journal acts.
+[`src/files/takeover.blood`](../../../src/files/takeover.blood) decides, and the journal acts.
 
 | Newest receipt | Claim | Reconcile by the live owner | Reconcile by a newer owner |
 | --- | --- | --- | --- |
@@ -122,24 +122,25 @@ after send and after receipt, file commits, claims, sends, replies and true evid
 | `takeover-deep` | 2 processes, 2 effects, generation 4, token 8 | 326,132 states, no violation |
 
 Seven faults violate their laws, and three witnesses reach a takeover after a send, a
-settlement by evidence and a resend after release. The [lab](../../../tests/labs/takeover_lab.zig)
-asks `takeover.zig` at every edge and state of the `takeover-lab` graph.
+settlement by evidence and a resend after release. The [model test](../../../src/files/takeover_tests.blood)
+explores the same states in Blood and asks `takeover.blood` at every edge.
 
-[`tests/sim/store.zig`](../../../tests/sim/store.zig) drives the Zig SDK over a memory store,
+[`store_sim_tests.blood`](../../../src/sdk/store_sim_tests.blood) drives the runtime over a memory store,
 one schedule per seed. It kills owners before dispatch, after send and after receipt, keeps
 fenced owners running, interleaves file commits and settles hops from the transport's log.
 
 ```sh
-# Model-check the packet, walk its lab, check traceability and run the store sim.
-zig build spec lab trace -Dpackets=takeover -Dtla2tools="$TLA2TOOLS_JAR"
-zig build mutate -Dpackets=takeover -Dtla2tools="$TLA2TOOLS_JAR"
-zig build sim
+# Model-check the packet, check traceability, plant its bugs and run the store simulation.
+TLA2TOOLS_JAR="$TLA2TOOLS_JAR" repo run spec
+repo run trace
+repo mutate specs/core/007-takeover/tla/mutations.json
+repo run sim
 ```
 
 ## References
 
 - [Durable store](../005-store/README.md) and [handoff](../004-handoff/README.md)
-- [The journal](../../../src/sdk/journal.zig) and [the head codec](../../../src/files/storage.zig)
+- [The journal](../../../src/sdk/journal.blood) and [the head codec](../../../src/files/image.blood)
 
 ### Prior art
 
