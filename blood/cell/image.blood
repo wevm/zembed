@@ -71,7 +71,7 @@ fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
     out
 }
 
-/// Runs trusted `scripts` in order on the linked realm, as `zig build -Dimage-script` does, and
+/// Runs trusted `scripts` in order on the linked realm, as `jsimage record` does, and
 /// returns the result as a stored image. A heap of `memory_bytes` holds the setup. `message`
 /// receives a script's syntax error or exception.
 pub fn build_image(linked: Image, memory_bytes: u64, scripts: Vec<Vec<u8>>, mut message: Vec<u8>) -> Vec<u8> needs { Host } fails { js.setup.Error } {

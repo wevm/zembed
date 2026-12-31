@@ -1,6 +1,6 @@
 namespace jsimage.image_tests
 
-/// The SHA-256 of `realm.stored` as `zig build realm -Dlib=esnext|web|node` records it. A change to
+/// The SHA-256 of `realm.stored` as `jsimage record ROOT esnext|web|node` records it. A change to
 /// the engine's builtins, the prelude or `src/lib` records new ones.
 const STORED: [str; 3] = [
     "c2785d7c0b1f638ce01ae63c6538544533b043e8517676e5b5c47a4e12edeb19",

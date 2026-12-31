@@ -6,7 +6,7 @@
 // A Code Mode cell runs `prelude.js` and the cell source. It returns the prelude's
 // `__zc.report()` JSON, with `error` set to the exception's text and stack on failure.
 //
-// Each cell restores the realm from the image `zig build` records, so no cell runs
+// Each cell restores the realm from the image `jsimage` records, so no cell runs
 // `builtins.js`.
 //
 // Limits: the heap is `Limits.memory_bytes`, reserved up front as zero pages, which the system

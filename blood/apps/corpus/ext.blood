@@ -221,6 +221,6 @@ pub fn run(o: corpus.options.Options) -> bool needs { Linked, std.sys.Clock, std
     let ids = corpus.ratchet.Ids.split(target, listed) { id => ran.contains(module_of(id)) }
     corpus.ratchet.settle(root, corpus.ratchet.Words {
         title: "numpy and pandas tests", oracle: "CPython 3.15", tests: "numpy 2.5.5 and pandas 3.1.1 tests that CPython 3.15 passes",
-        source: "CPython-passing tests that fail on Zembed (tools/pyext.zig).",
+        source: "CPython-passing tests that fail on Zembed (blood/apps/corpus/ext.blood).",
     }, ids, passed, errors, o.update)?
 }

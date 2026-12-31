@@ -7,10 +7,7 @@ Run from the repository root with Lean 4.36.0 on PATH:
     dir=specs/core/008-mounts/lean
     check=specs/javascript/018-cells/lean/proofs_check.sh
     lean "$dir/Mounts.lean"
-    zig run tools/mutate.zig -- "$dir/mutations.json" --clean "$check" lean
-    for i in 0 1 2; do
-      zig run tools/mutate.zig -- "$dir/mutations.json" --index "$i" "$check" lean || exit 1
-    done
+    repo mutate "$dir/mutations.json" -- "$check" lean
 -/
 
 namespace Mounts

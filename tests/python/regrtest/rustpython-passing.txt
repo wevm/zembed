@@ -1,5 +1,5 @@
 # Test ids that RustPython b20b72c passes on CPython 3.15's suite, in its nightly or a local run
-# of extra_tests/jsontests.py (tools/pyregr.zig).
+# of extra_tests/jsontests.py (blood/apps/corpus/regrtest.blood).
 builtins.bin
 builtins.bytearray.hex
 builtins.bytes.hex

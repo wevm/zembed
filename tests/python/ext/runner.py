@@ -1,4 +1,4 @@
-"""Runs numpy's and pandas' pytest suites without pytest, for `tools/pyext.zig`.
+"""Runs numpy's and pandas' pytest suites without pytest, for `corpus ext`.
 
 Usage: runner.py SITE MODULE...
 
@@ -29,7 +29,7 @@ _native = getattr(__import__("gc"), "_native", None)
 # alone, and the module goes on to the next.
 test_fuel = 400_000_000
 
-# The file that `tools/pyext.zig` names in the global `lines_path`, which receives each
+# The file that `corpus ext` names in the global `lines_path`, which receives each
 # result line too, so the tests that finish before a run's fuel or memory limit still count.
 _lines = open(lines_path, "w") if "lines_path" in globals() else None
 

@@ -87,7 +87,7 @@ struct RawHost {
     files_len: u32,
 }
 
-// SAFETY: Every declaration matches include/zembed.h, which `zig build abi` checks against the
+// SAFETY: Every declaration matches include/zembed.h, which `repo abi` checks against the
 // exports. Handles are opaque pointers the core owns until their release call.
 unsafe extern "C" {
     fn zembed_runtime_open(

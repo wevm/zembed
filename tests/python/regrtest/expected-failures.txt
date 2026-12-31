@@ -1,4 +1,4 @@
-# RustPython-passing tests that fail on Zembed (tools/pyregr.zig).
+# RustPython-passing tests that fail on Zembed (blood/apps/corpus/regrtest.blood).
 test.test___all__.AllTest.test_all
 test.test__interpchannels.ChannelIDTests.test_bad_id
 test.test__interpchannels.ChannelIDTests.test_bad_kwargs

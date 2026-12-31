@@ -3,8 +3,7 @@
 
 usage: python3 blood/tools/pyprobe/record.py PROBE [natives]
 
-PROBE is the program that `pyprobe.zig` builds with the unchanged src/python. Run it again only when
-a program is new or src/python changed.
+PROBE is `pyprobe`, which `tools/reference.sh` builds. Run it again only when a program is new.
 """
 import glob
 import os
