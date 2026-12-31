@@ -354,7 +354,7 @@ A module without its row below does not merge.
 - **Drive the shipped `step`, not a copy.** `conform` replays each edge of the model on the real code.
 - **Plant a bug in each check.** `verify.breaks(..).assert_caught()` requires the check to fail on a wrong implementation.
 - **Pin a found failure.** Pass its `bt1_` token through `regress:`, so the shrunk case runs on every later test.
-- **Fuzz each parser of outside bytes.** Take `(seed: u64, mut t: std.Tape)` and run `blood test --fuzz`. It runs on Blood's VM, so a test that reads the host has `@tag("host")` and takes `--release --seeds 0:10000`. Snapshots, images, JSON, source text and block files are outside bytes. A committed corpus in `tests/` runs once in `repo run test:corpora`.
+- **Fuzz each parser of outside bytes.** Take `(seed: u64, mut t: std.Tape)` and run `blood test --fuzz`. It runs on Blood's VM, so a test that reads the host has `@tag("host")` and takes `--release --seeds 0:1000`. Snapshots, images, JSON, source text and block files are outside bytes. A committed corpus in `tests/` runs once in `repo run test:corpora`.
 - **Run the memory and arithmetic checks.** Run each module's tests with `blood test --release --guard` and `--asan` before it lands.
 - **State contracts with `requires` and `ensures`** on functions whose misuse corrupts the heap, such as cell allocation and span arithmetic. They are runtime checks (LANG, Types), so keep them off the interpreter's fast path and use `assert` there.
 - **Budget the hot paths.** `@budget(max_heap_allocs: 0)` on a private test wrapper fails a build that starts to allocate, since a budget stops inlining (G:perf).

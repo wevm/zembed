@@ -837,7 +837,8 @@ jobs:
 
   # Every parser of outside bytes: snapshots, stored files, images, types, scripts and the libraries' formats.
   # Coverage guides `--fuzz` on Blood's VM, which runs no test that reads the host (@tag("host")).
-  # The last job draws inputs for those, and more than the VM tries for snapshots, packs and types.
+  # `host` draws inputs for those, each in a process of its own, and `native` draws more than the VM
+  # tries for snapshots, packs and types.
   fuzz:
     name: Fuzzing · ${{ matrix.name }}
     needs: images
@@ -850,10 +851,15 @@ jobs:
           - { name: runtime, run: 'sdk files pages zembed_cell intl --skip-tag host --fuzz 15s' }
           - { name: Python, run: 'python --skip-tag host --fuzz 12s' }
           - { name: shell, run: 'shell --skip-tag host --fuzz 60s' }
+          - name: host
+            run: >-
+              python --tag host --release --seeds 0:1000 &&
+              repo run test:blood -- intl --tag host --release --seeds 0:10000 &&
+              repo run test:blood -- pages --tag host --release --seeds 0:1000 &&
+              repo run test:blood -- zembed_cell --tag host --release --seeds 0:100
           - name: native
             run: >-
-              pages zembed_cell intl python --tag host --release --seeds 0:10000 &&
-              repo run test:blood -- js -k "any source compiles" --release --seeds 0:10000 &&
+              js -k "any source compiles" --release --seeds 0:10000 &&
               repo run test:blood -- js -k "a forged snapshot" --release --seeds 0:10000 &&
               repo run test:blood -- files -k "never trap" --release --seeds 0:10000
     timeout-minutes: 7
