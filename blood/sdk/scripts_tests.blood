@@ -133,7 +133,7 @@ awk 'BEGIN { system("python3 -c \"print(6 * 7)\nfor n in range(200000): pass\"")
 echo 'for n in range(300000): pass
 try: tools.web.get(1)
 except Exception as e: print(e)
-std.sys.Stdio.eprintln("after")' > call.py
+print("after")' > call.py
 awk 'BEGIN { system("python3 call.py") }'
 echo end"#
         let ran = quiet(.Sh, source, false)?
