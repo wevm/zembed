@@ -15,16 +15,15 @@ linear struct View {
     policy: u64
     owner: bool
     host: u64
-    /// The answers of the host's file storage.
-    remotes: Shared<Mutex<sdk.Remotes>>
     /// The setup image of the runtime's cells, or empty for the linked one.
     image: Shared<Vec<u8>>
+    /// The host gave no callback and no store, so a file call ends without code of the host.
+    alone: bool
 }
 
 /// What a file call needs of a view. It copies three shares out of the view's box, where a whole
-/// `View` takes seven.
+/// `View` takes six.
 linear struct Files {
-    who: sdk.Caller
     core: Shared<Mutex<sdk.Core>>
     host: u64
     remotes: Shared<Mutex<sdk.Remotes>>
@@ -44,15 +43,14 @@ fn View.share(v: View) -> View needs { Shim } {
         policy: v.policy,
         owner: v.owner,
         host: v.host,
-        remotes: v.remotes.share(),
         image: v.image.share(),
+        alone: v.alone,
     }
 }
 
 fn View.drop(move v: View) needs { Shim } {
-    let View { rt, host, remotes, image, .. } = move v
+    let View { rt, host, image, .. } = move v
     rt.release()
-    remotes.release_mutex()
     image.release()
     Shim.drop(host)
 }
@@ -72,14 +70,30 @@ fn view_of(raw: u64) -> View needs { Shim } {
     }
 }
 
-/// What a file call needs of the view behind `raw`.
-fn files_of(raw: u64) -> Files needs { Shim } {
+/// Runs `call` under the lock of the runtime behind `raw`, as the caller of its view.
+///
+/// A share costs two atomic operations, and a call needs three shares, since the host may release
+/// the handle meanwhile. When the lock is free and the host has no callback, the view stays out of
+/// its box for the call instead. Such a call runs no code of the host but the allocation of a read,
+/// which must not reenter the core, so nothing it waits for waits for the box. Every other call on
+/// the handle waits for the box, `zb_release` too.
+fn file_call(raw: u64, call: FileCall) -> i32 needs { realm.Linked, pages.Sys, Shim } {
     loop {
-        if move std.hot.try_box_lease<View>(raw, VIEW) is .Claimed((lease, held)) {
-            Shim.retain(held.host)
-            let own = Files { who: held.rt.host_caller(held.policy), core: held.rt.core.share(), host: held.host, remotes: held.remotes.share() }
-            std.hot.box_restore(move lease, move held)
-            return move own
+        if move std.hot.try_box_lease<View>(raw, VIEW) is .Claimed((lease, v)) {
+            let who = v.rt.host_caller(v.policy)
+            if v.alone {
+                let done = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.rt.remotes) } { v.rt.core.try_with_mutex { mut c => try run_file(mut c, who, call) } } }
+                if done is .Some(value) {
+                    std.hot.box_restore(move lease, move v)
+                    return code_of(value)
+                }
+            }
+            Shim.retain(v.host)
+            let f = Files { core: v.rt.core.share(), host: v.host, remotes: v.rt.remotes.share() }
+            std.hot.box_restore(move lease, move v)
+            let done = provide { Program(f.host), Storage(f.host) } { provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try run_file(mut c, who, call) } } }
+            f.drop()
+            return code_of(done)
         }
         Shim.pause()
     }
@@ -178,7 +192,8 @@ pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> 
                 let (rt, image) = move pair
                 let policy = rt.root()
                 Shim.retain(host)
-                box_view(View { rt: move rt, policy, owner: true, host, remotes: move remotes, image: Shared.new(move image) }, mut out)
+                remotes.release_mutex()
+                box_view(View { rt: move rt, policy, owner: true, host, image: Shared.new(move image), alone: serves == 0 }, mut out)
             },
             .Err(e) => {
                 remotes.release_mutex()
@@ -212,7 +227,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mut
 pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
-        let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
+        let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.rt.remotes) } { try scoped(v, options) } }
         match made {
             .Ok(policy) => {
                 v.policy = policy
@@ -251,9 +266,18 @@ pub fn revoke(view: u64) {
 @export("zb_release")
 pub fn release(view: u64) {
     provide { std.Unsafe } { provide { Shim } {
-        if move std.hot.try_box_into_inner<View>(view) is .Some(v) {
-            if !v.owner { v.rt.drop_view(v.policy) }
-            v.drop()
+        loop {
+            match move std.hot.try_box_lease<View>(view, VIEW) {
+                .Claimed((lease, v)) => {
+                    std.hot.box_retire(move lease)
+                    if !v.owner { v.rt.drop_view(v.policy) }
+                    v.drop()
+                    return
+                },
+                // A call of another thread holds the box, and gives it back.
+                .Busy => Shim.pause(),
+                .Invalid => { return },
+            }
         }
     } }
 }
@@ -285,7 +309,7 @@ pub fn refusal(view: u64, reply: u64) -> i32 {
 pub fn backend_answer(view: u64, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
-        let kept = v.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
+        let kept = v.rt.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
         v.drop()
         code_of(kept)
     } }

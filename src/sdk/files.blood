@@ -30,7 +30,9 @@ pub fn Runtime.caller(rt: Runtime, id: u64) -> Caller {
 
 /// The host as the caller of view `id`, whose file calls share the calls of the run that waits on
 /// the action, as nested actions do.
-pub fn Runtime.host_caller(rt: Runtime, id: u64) -> Caller { Caller { metered: true, ..rt.caller(id) } }
+pub fn Runtime.host_caller(rt: Runtime, id: u64) -> Caller {
+    Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock }, metered: true }
+}
 
 /// The machine that stamps this runtime's versions.
 pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
@@ -58,6 +60,13 @@ pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply need
     }
     let time: Option<i64> = if who.time.is_some() { who.time } else if reads && c.stored.is_empty() { .None } else { .Some(file_time(who.clock)) }
     let access = c.policies[slot_of(who.view)].access.view()
+    // A host's own read adds nothing to its request, so it skips the copy.
+    if time.is_none() && who.operation.is_empty() && c.stored.is_empty() && who.ticket.is_none() {
+        return match try c.tree[0].apply(access, r) {
+            .Ok(reply) => reply,
+            .Err(e) => { fail file_error(e) },
+        }
+    }
     let request = files.Request { time, operation: who.operation, ..r }
     if c.stored.is_empty() && who.ticket.is_some() { fail .Unsupported }
     let ticket: Option<files.Ticket> = match who.ticket {

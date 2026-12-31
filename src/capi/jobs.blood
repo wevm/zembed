@@ -111,7 +111,7 @@ pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64
             return sdk.Error.Unsupported.status()
         }
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } {
+            provide { sdk.Served(v.rt.remotes) } {
                 with_realm(v.image) { image => try spawned(v, image, source, options, std.mem.replace(mut spare, [])) }
             }
         }
@@ -155,7 +155,7 @@ pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
+            provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
         }
         match move made {
             .Ok(c) => box_job(Job { kind: .Cell, cells: [sdk.manual_machine(move c)], home: move v }, mut out),
@@ -216,7 +216,7 @@ fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { pages.Sys, r
             let o = move opened
             j.idle = false
             let done = provide { Program(j.home.host), Storage(j.home.host) } {
-                provide { sdk.Served(j.home.remotes) } { try changed(mut o.m, act, text, moment(now)) }
+                provide { sdk.Served(j.home.rt.remotes) } { try changed(mut o.m, act, text, moment(now)) }
             }
             j.shut(move o)
             put_back(job, move j)
@@ -280,7 +280,7 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
             .Ok(opened) => {
                 let o = move opened
                 let taken = provide { Program(j.home.host), Storage(j.home.host) } {
-                    provide { sdk.Served(j.home.remotes) } { with_realm(j.home.image) { image => try o.m.checkpoint(image, mut out) } }
+                    provide { sdk.Served(j.home.rt.remotes) } { with_realm(j.home.image) { image => try o.m.checkpoint(image, mut out) } }
                 }
                 j.shut(move o)
                 taken
@@ -299,7 +299,7 @@ pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: 
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }
+            provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }
         }
         match move made {
             .Ok(m) => box_job(Job { kind: .Cell, cells: [move m], home: move v }, mut out),

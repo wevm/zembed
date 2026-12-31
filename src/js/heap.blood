@@ -256,11 +256,11 @@ pub fn zeroed_heap(len: u32) -> Vec<u8> {
 
 fn padded(len: u32) -> u64 { align_up(len.to_u64() + HEAP_EXTRA, 4096) - HEAP_EXTRA }
 
-/// `len` bytes that start with `realm` and are zero after it, for a host whose memory comes in use:
-/// clearing what the realm then covers would cost as much as the copy.
-fn heap_over(len: u32, realm: [u8]) -> Vec<u8> {
+/// `len` bytes that start with `held` and are zero after it, for a host whose memory comes in use:
+/// clearing what `held` then covers would cost as much as the copy.
+fn heap_over(len: u32, held: [u8]) -> Vec<u8> {
     let bytes: Vec<u8> = Vec.with_capacity(padded(len))
-    bytes.push_bytes(realm)
+    bytes.push_bytes(held)
     bytes.resize_u8(len.to_u64(), 0)
     bytes
 }
@@ -323,9 +323,7 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     let step = align_up(std.num.max(end, h.skip.to_u64() + more), GROW_PAGE.to_u64())
     let next = std.num.min(step, h.ceiling.to_u64())
     // A resize would double the block, which a host whose memory never shrinks keeps for good.
-    let grown = zeroed_heap(next.to_u32())
-    grown.copy_from_slice(0, h.bytes, 0, h.top.to_u64())
-    h.bytes = move grown
+    h.bytes = heap_over(next.to_u32(), h.bytes[..h.top.to_u64()])
     h.end = next.to_u32()
     h.limit = h.end - RESERVE
     end <= next

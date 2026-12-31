@@ -68,6 +68,13 @@ grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file;
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
   mv "$file.hint" "$file"
 done
+# An engine compiles a function whole when it first runs, so the natives of each module stay apart. In
+# one function, the first call of any native compiled all of them.
+grep -rl --include='*.blood' '^pub fn native(mut vm: js.Vm' "$tree/src/js" | while read -r file; do
+  sed 's/^pub fn native(mut vm: js.Vm/@inline(never)\
+&/' "$file" >"$file.apart"
+  mv "$file.apart" "$file"
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
