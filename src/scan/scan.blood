@@ -65,6 +65,48 @@ priv fn find_dense(text: [u8], needle: [u8]) -> u64 {
     text.len()
 }
 
+/// How many times `text` holds `needle`, each counted from the end of the one before. The needle is
+/// short, so a wrong candidate costs one comparison of a few bytes.
+@inline(never)
+pub fn count_short(text: [u8], needle: [u8]) -> u64
+    requires needle.len() >= 2 && needle.len() <= SHORT
+{
+    let m = needle.len()
+    let n: u64 = 0
+    // The offset from which the next one may start.
+    let free: u64 = 0
+    if text.len() < m + LANES - 1 {
+        while true {
+            let at = std.bytes.find(text, free, text.len(), needle)
+            if at == text.len() { return n }
+            n += 1
+            free = at + m
+        }
+    }
+    let starts = text.len() - m + 1
+    let (i, j) = if m <= 3 { (0u64, m - 1) } else { std.bytes.find_pair_offsets(needle) }
+    let a = text[i..i + starts]
+    let b = text[j..j + starts]
+    let x = std.simd.u8x32.splat(needle[i])
+    let y = std.simd.u8x32.splat(needle[j])
+    let at: u64 = 0
+    while at < starts {
+        // The last vector overlaps the one before it, whose places lie below `free` or held no needle.
+        let base = std.num.min(at, starts - LANES)
+        let mask = std.simd.boolx32.bitmask(differ(a, b, base, x, y) == std.simd.u8x32.splat(0))
+        while mask != 0 {
+            let hit = base + mask.trailing_zeros().to_u64()
+            if hit >= free && (m == 2 || std.bytes.eq(text[hit..hit + m], needle)) {
+                n += 1
+                free = hit + m
+            }
+            mask &= mask - 1
+        }
+        at = base + LANES
+    }
+    n
+}
+
 /// Zero in each lane whose offset has both bytes.
 @inline(always)
 priv fn differ(a: [u8], b: [u8], at: u64, x: simd<u8, 32>, y: simd<u8, 32>) -> simd<u8, 32> {

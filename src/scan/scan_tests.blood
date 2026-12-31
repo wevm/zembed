@@ -98,3 +98,23 @@ test "the scan for an escape stops where a scan of single bytes does" {
         scan.find_escape(bytes, from, to) == at
     }
 }
+
+/// `overlap` makes the reference count from the next byte instead of the end of a match.
+priv fn counts_agree(mut t: std.Tape, overlap: bool) -> bool {
+    let text = draw_text(mut t)
+    let drawn = draw_needle(mut t, text)
+    let needle = if drawn.len() >= 2 { drawn[..std.num.min(drawn.len(), 16)].to_vec() } else { b"aa".to_vec() }
+    let want: u64 = 0
+    let at = slow(text, 0, text.len(), needle)
+    while at < text.len() {
+        want += 1
+        at = slow(text, if overlap { at + 1 } else { at + needle.len() }, text.len(), needle)
+    }
+    scan.count_short(text, needle) == want
+}
+
+test "a count takes each place that no earlier one overlaps" {
+    verify.property(seed: 1903, trials: 20_000) { mut t => counts_agree(mut t, false) }
+    let broken = verify.check(.{ name: "count", seed: 1903, trials: 20_000 }) { mut t => counts_agree(mut t, true) }
+    verify.breaks("places that overlap", broken, .{}).assert_caught()
+}

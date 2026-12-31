@@ -32,6 +32,7 @@ pub fn find_last(hay: [u8], needle: [u8]) -> Option<u64> {
 pub fn count(hay: [u8], needle: [u8]) -> u64 {
     if needle.len() == 0 { return hay.len() + 1 }
     if needle.len() == 1 { return std.bytes.count_byte(hay, needle[0]) }
+    if needle.len() < TWO_WAY_MIN { return scan.count_short(hay, needle) }
     let n: u64 = 0
     let i: u64 = 0
     while find(hay, needle, i) is .Some(at) {
