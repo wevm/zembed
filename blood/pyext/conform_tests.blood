@@ -23,6 +23,9 @@
 // `Commit` finds a second call. And a machine loads an extension once, by an import, so one scope starts
 // loaded and the other never crosses. It writes an image before its first source alone, so a pause asks for one
 // after an extension loaded, which the machine refuses, and `Snapshot` does nothing in the other scope.
+//
+// A result that itself needs a collection before the guest holds it is on no path here, since no path fills
+// the heap. laws_tests.blood draws scripts that do, and catches the bug `recall`, which this test misses.
 namespace pyext
 
 const SCRIPT: str = """
