@@ -1,0 +1,124 @@
+// A claim that finds a damaged machine refuses it and takes no ownership. The damage lies past the
+// authentication: each digest and the head's code are written again over the damaged bytes.
+namespace sdk
+
+/// The place of the private files among the machines of the store. The mount at `/repo` has the first.
+const FILES: u64 = 1
+
+/// The part that a trial damages.
+@derive(Copy, Eq, Show)
+enum Part { Head, Catalog, Leaf, Code }
+
+const PARTS: [Part; 4] = [.Head, .Catalog, .Leaf, .Code]
+
+/// Flips the bits of `mask` in the byte at `at`, or cuts the bytes there for a zero mask.
+priv fn altered(bytes: Vec<u8>, at: u64, mask: u8) -> Vec<u8> {
+    let i = at % bytes.len()
+    if mask == 0 { return bytes[..i].to_vec() }
+    let out = bytes.clone()
+    out[i] ^= mask
+    out
+}
+
+priv fn digest_at(bytes: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = bytes[at + i] }
+    out
+}
+
+priv fn write_digest(mut bytes: Vec<u8>, at: u64, digest: [u8; 32]) {
+    for i in 0u64..32 { bytes[at + i] = digest[i] }
+}
+
+priv fn block_named(f: Fault, digest: [u8; 32]) -> Vec<u8> {
+    let .Some(bytes) = f.store.kept[FILES].blocks.get_view(key_of(digest)) else { return [] }
+    assert !bytes.is_empty()
+    bytes.to_owned()
+}
+
+/// Where the catalog names its first leaf, after its tag, the root's metadata and the paths before it.
+priv fn leaf_place(f: Fault, catalog: [u8]) -> u64 {
+    for at in 0..catalog.len() - 31 {
+        if f.store.kept[FILES].blocks.get_view(key_of(digest_at(catalog, at))) is .Some(_) { return at }
+    }
+    assert false
+    0
+}
+
+/// Damages the machine that the store keeps. The head holds the catalog's digest at byte 64, after its
+/// tag, binding, machine, generation and revision.
+priv fn harm(mut f: Fault, part: Part, at: u64, mask: u8) {
+    let head = f.store.kept[FILES].head.clone()
+    let catalog = block_named(f, digest_at(head, 64))
+    let place = leaf_place(f, catalog)
+    let leaf = block_named(f, digest_at(catalog, place))
+    if part == .Leaf { leaf = altered(leaf, at, mask) }
+    let leaf_digest = files.digest(leaf)
+    write_digest(mut catalog, place, leaf_digest)
+    if part == .Catalog { catalog = altered(catalog, at, mask) }
+    let catalog_digest = files.digest(catalog)
+    write_digest(mut head, 64, catalog_digest)
+    let body = head[..head.len() - 32].to_vec()
+    if part == .Head { body = altered(body, at, mask) }
+    let code = std.crypto.hmac_sha256([7; 32], body)
+    if part == .Code { code[0] ^= 1 }
+    body.push_bytes(code)
+    let _ = f.store.kept[FILES].blocks.put(key_of(leaf_digest), leaf)
+    let _ = f.store.kept[FILES].blocks.put(key_of(catalog_digest), catalog)
+    f.store.kept[FILES].head = body
+    f.store.kept[FILES].token += 1
+}
+
+/// Claims a machine with one damaged part, and returns what breaks the rule, or nothing. `early` claims
+/// as an owner would that writes its generation before it reads the files.
+priv fn refused_claim(kept: Shared<Mutex<Fault>>, part: Part, at: u64, mask: u8, early: bool) -> str needs { Host, files.Host } fails { Error } {
+    kept.with_mutex { mut f => { f.store = Memory {} } }
+    let owner = move stored_runtime(false, "")?
+    defer { owner.release() }
+    let told: Vec<u8> = []
+    append(owner, "A", mut told)
+    assert told == b"ok\n"
+    kept.with_mutex { mut f => { harm(mut f, part, at, mask) } }
+    let (token, head) = kept.with_mutex { mut f => (f.store.kept[FILES].token, f.store.kept[FILES].head.clone()) }
+    if early { kept.with_mutex { mut f => { f.store.kept[FILES].token += 1 } } }
+    let claim = try stored_runtime(true, "")
+    let (after, body) = kept.with_mutex { mut f => (f.store.kept[FILES].token, f.store.kept[FILES].head.clone()) }
+    match move claim {
+        .Ok(next) => {
+            next.release()
+            if part == .Code { return "a claim without the head's code" }
+            if after == token { return "a claim without a new head" }
+        },
+        .Err(e) => {
+            if part == .Code && e != .Corrupt { return "the code's damage as $e" }
+            if after != token || body != head { return "a refusal that took ownership" }
+        },
+    }
+    ""
+}
+
+priv fn claimed_after(part: Part, at: u64, mask: u8, early: bool) -> str needs { realm.Linked } {
+    let kept = Shared.new_mutex(Fault {})
+    let remotes = Shared.new_mutex(Remotes {})
+    let told = provide { Storing(kept), Absent } { provide { Served(remotes) } { try refused_claim(kept, part, at, mask, early) } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    match told {
+        .Ok(text) => text,
+        .Err(e) => "the owner failed: $e",
+    }
+}
+
+test "a claim that refuses damaged files takes no ownership" (seed: u64) {
+    provide { realm.Linked } {
+        verify.property(seed: seed, trials: 200, shrink_replays: 0) { mut t =>
+            let part = PARTS[t.pick(4)]
+            claimed_after(part, t.pick(4096), t.pick(256).to_u8(), false) == ""
+        }
+        // The tag, a cut receipt, the catalog's count, a cut leaf, a piece's size and its newline count.
+        for (part, at, mask) in [(Part.Code, 0u64, 0u8), (.Head, 145, 0), (.Catalog, 62, 255), (.Leaf, 16, 0), (.Leaf, 36, 1), (.Leaf, 40, 1)] {
+            std.test.assert_eq_str("$part at $at", claimed_after(part, at, mask, false), "")
+        }
+        std.test.assert_eq_str("early", claimed_after(.Leaf, 16, 0, true), "a refusal that took ownership")
+    }
+}
