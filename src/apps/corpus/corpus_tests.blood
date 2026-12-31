@@ -85,7 +85,7 @@ test "a coverage group counts the files below its prefix, and holds a floor to t
     assert !sdk.meets(50.1)
     let all = corpus.coverage.group(std.bytes.of_str(REPORT), "src/")?
     assert (all.covered, all.total) == (14, 24)
-    let none = corpus.coverage.group(std.bytes.of_str(REPORT), "src/")?
+    let none = corpus.coverage.group(std.bytes.of_str(REPORT), "src/shell/")?
     assert !none.meets(0.0)
     std.test.assert_eq_str("a group without lines", none.share(), "no lines")
     // 6,128 of 6,800 is 90.1176, which rounds up.
