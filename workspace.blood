@@ -1,5 +1,5 @@
 /// Zembed's core and its programs. AGENTS.md, Blood rules, holds the conventions.
 Workspace {
     members: ["src/js", "src/libm", "src/draws", "src/intl", "src/cell", "src/files", "src/pages", "src/realm", "src/scan", "src/sdk", "src/shell", "src/python", "src/pylib", "src/capi", "src/apps/bench", "src/apps/cell_snap", "src/apps/conform", "src/apps/corpus", "src/apps/js_sim", "src/apps/jsimage", "src/apps/py_probe", "src/apps/pyimage", "src/apps/repo", "src/apps/shell_probe", "src/apps/wasm_pack", "src/apps/zembed_cell", "src/apps/zembed_cell_wasm"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
 }

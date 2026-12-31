@@ -235,7 +235,7 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin the fork, on 0.0.28.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.28 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.28"` in `workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **Pin the fork, on 0.0.29.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.29 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.29"` in `workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, every corpus, the recorded link order and the benchmarks. Drop the fork once a release holds every fix on it.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later.
 - **`blood test` checks only reached code** (LANG, Tests). Run it for the inner loop and `blood check` for the gate (BA, Workflow).
