@@ -174,6 +174,13 @@ pub fn stored(gpa: Allocator, object: *Object, entries: []const zembed.Stored) !
     try fields.end();
 }
 
+/// A timer's call, whose input is its delay in whole milliseconds.
+pub fn timer(id: u32, delay: ?Raw) zembed.Call {
+    const input = if (delay) |ms| ms.text else "0";
+    const ms = std.fmt.parseInt(u32, input, 10) catch unreachable;
+    return .{ .id = id, .tool = "setTimeout", .input = input, .timer_ms = ms };
+}
+
 /// A call as the library writes it. Every event type shares the one shape.
 pub const Item = struct {
     type: enum { tool, timer, @"timer-cleared", message, text, image, audio, store, log, notice, yield },
@@ -182,7 +189,7 @@ pub const Item = struct {
     input: ?Raw = null,
     omitted: bool = false,
     operationId: []const u8 = "",
-    delayMs: u32 = 0,
+    delayMs: ?Raw = null,
     data: ?Raw = null,
     text: []const u8 = "",
     dataUrl: []const u8 = "",
@@ -193,13 +200,12 @@ pub const Item = struct {
 
     pub fn call(item: Item) zembed.Call {
         assert(item.type == .tool or item.type == .timer);
-        const timer = item.type == .timer;
+        if (item.type == .timer) return timer(item.id, item.delayMs);
         return .{
             .id = item.id,
-            .tool = if (timer) "setTimeout" else item.name,
+            .tool = item.name,
             .input = if (item.input) |input| input.text else "null",
             .omitted = item.omitted,
-            .timer_ms = if (timer) item.delayMs else null,
             .operation_id = item.operationId,
         };
     }

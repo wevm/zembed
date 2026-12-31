@@ -64,16 +64,16 @@ pub const Cell = struct {
     pub const Timers = enum { auto, manual };
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
 
-    // One pending call and the memory that holds its text.
-    const Slot = struct { call: Call, bytes: []u8 };
-
     const Inner = struct {
         shared: *host.Shared,
         job: *c.zembed_job,
         driver: runs.Driver,
-        /// Every pending call by the library's slot, null once settled.
-        slots: std.ArrayList(?Slot) = .empty,
+        /// The text of every pending call by the library's slot, null once settled.
+        slots: std.ArrayList(?[]u8) = .empty,
+        /// The pending calls in the order of their slots, from `first` on, and the slot of each.
         pending: std.ArrayList(Call) = .empty,
+        numbers: std.ArrayList(u32) = .empty,
+        first: usize = 0,
         /// Holds the text of `current`.
         report: Arena,
         current: State = .{ .status = .paused },
@@ -81,6 +81,8 @@ pub const Cell = struct {
         pass: State = .{ .status = .paused },
         /// `current` misses a step.
         stale: bool = true,
+        /// A report listed a call that waits for a backend's late answer. Few cells do.
+        loads: bool = false,
         /// `next` failed halfway, which closes the cell.
         broken: bool = false,
         /// The result, in the driver's memory, once `next` returned null.
@@ -93,13 +95,58 @@ pub const Cell = struct {
             inner.clear();
             inner.slots.deinit(gpa);
             inner.pending.deinit(gpa);
+            inner.numbers.deinit(gpa);
             inner.report.deinit();
             gpa.destroy(inner);
         }
 
         fn clear(inner: *Inner) void {
-            for (inner.slots.items) |slot| if (slot) |kept| inner.shared.gpa.free(kept.bytes);
+            for (inner.slots.items) |text| if (text) |bytes| inner.shared.gpa.free(bytes);
             inner.slots.clearRetainingCapacity();
+            inner.pending.clearRetainingCapacity();
+            inner.numbers.clearRetainingCapacity();
+            inner.first = 0;
+        }
+
+        fn order(slot: u32, other: u32) std.math.Order {
+            return std.math.order(slot, other);
+        }
+
+        // Drops the settled call of `slot`. The shorter side of the list moves, so answers in
+        // order, forward or backward, move none.
+        fn settle(inner: *Inner, slot: u32) Error!void {
+            if (slot >= inner.slots.items.len) return error.Unsupported;
+            const bytes = inner.slots.items[slot] orelse return;
+            const at = inner.first + std.sort.lowerBound(u32, inner.numbers.items[inner.first..], slot, order);
+            assert(inner.numbers.items[at] == slot);
+            if (at - inner.first < inner.pending.items.len - at) {
+                @memmove(inner.pending.items[inner.first + 1 .. at + 1], inner.pending.items[inner.first..at]);
+                @memmove(inner.numbers.items[inner.first + 1 .. at + 1], inner.numbers.items[inner.first..at]);
+                inner.first += 1;
+            } else {
+                _ = inner.pending.orderedRemove(at);
+                _ = inner.numbers.orderedRemove(at);
+            }
+            inner.shared.gpa.free(bytes);
+            inner.slots.items[slot] = null;
+        }
+
+        // Adds a call in the next slot, and first reclaims the front of a list that is half settled.
+        fn add(inner: *Inner, call: Call) Allocator.Error!void {
+            const gpa = inner.shared.gpa;
+            if (inner.first > inner.pending.items.len / 2) {
+                inner.pending.replaceRangeAssumeCapacity(0, inner.first, &.{});
+                inner.numbers.replaceRangeAssumeCapacity(0, inner.first, &.{});
+                inner.first = 0;
+            }
+            try inner.slots.ensureUnusedCapacity(gpa, 1);
+            try inner.pending.ensureUnusedCapacity(gpa, 1);
+            try inner.numbers.ensureUnusedCapacity(gpa, 1);
+            const kept, const bytes = try keep(gpa, call);
+            if (late(kept)) inner.loads = true;
+            inner.numbers.appendAssumeCapacity(@intCast(inner.slots.items.len));
+            inner.slots.appendAssumeCapacity(bytes);
+            inner.pending.appendAssumeCapacity(kept);
         }
 
         // A failed pass can leave supplied calls half done, so the cell closes with it.
@@ -126,26 +173,17 @@ pub const Cell = struct {
             // A report without `removed` replaces every slot, as the next one after a failure does.
             const wire = try json.parse(Wire, arena, try out.take(arena));
             if (wire.removed) |removed| {
-                for (removed) |slot| {
-                    if (slot >= inner.slots.items.len) return error.Unsupported;
-                    if (inner.slots.items[slot]) |kept| shared.gpa.free(kept.bytes);
-                    inner.slots.items[slot] = null;
-                }
+                for (removed) |slot| try inner.settle(slot);
             } else inner.clear();
-            for (wire.pending) |item| {
-                const kept = try keep(shared.gpa, item.call());
-                errdefer shared.gpa.free(kept.bytes);
-                try inner.slots.append(shared.gpa, kept);
-            }
-            inner.pending.clearRetainingCapacity();
-            for (inner.slots.items) |slot| if (slot) |kept| try inner.pending.append(shared.gpa, kept.call);
+            for (wire.pending) |item| try inner.add(item.call());
             inner.current = try wire.state(arena);
-            inner.current.pending = inner.pending.items;
+            inner.current.pending = inner.pending.items[inner.first..];
             inner.stale = false;
         }
     };
 
-    fn keep(gpa: Allocator, call: Call) Allocator.Error!Slot {
+    // The call with its text in one allocation, which the caller frees.
+    fn keep(gpa: Allocator, call: Call) Allocator.Error!struct { Call, []u8 } {
         const bytes = try gpa.alloc(u8, call.tool.len + call.input.len + call.operation_id.len);
         var kept = call;
         var at: usize = 0;
@@ -156,7 +194,7 @@ pub const Cell = struct {
             at += text.len;
         }
         assert(at == bytes.len);
-        return .{ .call = kept, .bytes = bytes };
+        return .{ kept, bytes };
     }
 
     // A state as the library writes it.
@@ -220,11 +258,17 @@ pub const Cell = struct {
     }
 
     // Whether the call waits for a backend's late answer, which the library reads from its own
-    // table when the cell asks for the file again. The host read the call's ID from one of these
-    // reports.
+    // table when the cell asks for the file again.
+    fn late(call: Call) bool {
+        return std.mem.eql(u8, call.tool, "fs.load");
+    }
+
+    // Whether the call `id` is late. The host read its ID from one of these reports. A cell without
+    // late calls skips the search, so 10,000 answers cost 10,000 steps.
     fn loads(cell: *Cell, id: u32) bool {
-        for ([_][]const Call{ cell.inner.pending.items, cell.inner.pass.pending }) |reported| {
-            for (reported) |call| if (call.id == id and std.mem.eql(u8, call.tool, "fs.load")) return true;
+        if (!cell.inner.loads) return false;
+        for ([_][]const Call{ cell.inner.pending.items[cell.inner.first..], cell.inner.pass.pending }) |reported| {
+            for (reported) |call| if (call.id == id and late(call)) return true;
         }
         return false;
     }
@@ -271,7 +315,7 @@ pub const Cell = struct {
             input: ?json.Raw = null,
             omitted: bool = false,
             operationId: []const u8 = "",
-            delayMs: u32 = 0,
+            delayMs: ?json.Raw = null,
         },
         value: ?json.Raw = null,
         message: ?[]const u8 = null,
@@ -296,12 +340,11 @@ pub const Cell = struct {
                 break :readings clock;
             } },
             .tool, .timer => .{
-                .call = .{
+                .call = if (from.call.type == .timer) json.timer(from.call.id, from.call.delayMs) else .{
                     .id = from.call.id,
-                    .tool = if (from.call.type == .timer) "setTimeout" else from.call.name,
+                    .tool = from.call.name,
                     .input = if (from.call.input) |input| input.text else "null",
                     .omitted = from.call.omitted,
-                    .timer_ms = if (from.call.type == .timer) from.call.delayMs else null,
                     .operation_id = from.call.operationId,
                 },
                 .value = if (from.value) |value| value.text else "null",
@@ -372,7 +415,10 @@ pub const Cell = struct {
         const wire = try json.parse(Wire, arena, text);
         inner.pass = try wire.state(arena);
         const pending = try arena.alloc(Call, wire.pending.len);
-        for (wire.pending, pending) |item, *call| call.* = item.call();
+        for (wire.pending, pending) |item, *call| {
+            call.* = item.call();
+            if (late(call.*)) inner.loads = true;
+        }
         inner.pass.pending = pending;
         return inner.pass;
     }
