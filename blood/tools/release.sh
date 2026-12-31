@@ -16,7 +16,8 @@
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
 # sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
 # ZEMBED_PY_EXT names a directory of C extensions that a Linux library links into
-# Python, as `-Dpy-ext` does (blood/tools/pyext/apply.sh).
+# Python, as `-Dpy-ext` does (blood/tools/pyext/apply.sh). ZEMBED_SYMBOLS=1 keeps the line tables of an
+# ELF library, for blood/tools/coverage.sh.
 set -eu
 [ $# -eq 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
@@ -95,7 +96,7 @@ if [ $format = elf ]; then
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  (cd "$blood" && blood build capi --release ${ZEMBED_SYMBOLS:+--symbols} --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
   # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
@@ -162,6 +163,7 @@ if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst
 fi
 comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
 set -- --strip-debug
+[ -z "${ZEMBED_SYMBOLS:-}" ] || set --
 if [ $format = coff ]; then
   # Directives in Blood's objects export each symbol by its old name, ask for one build of the C
   # library, and name the default of each hook that a host may replace. The hooks take their
