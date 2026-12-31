@@ -169,6 +169,7 @@ priv fn to_base64(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fail
     js.Value.string(out)
 }
 
+@inline(never)
 priv fn to_hex(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
     let ta = this_uint8(mut vm, this)?
     let .Some(s) = span(vm, ta) else { fail out_of_bounds(mut vm) }
@@ -177,8 +178,7 @@ priv fn to_hex(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
     let to = out.to_u64() + 16
     for i in 0..s.len.to_u64() {
         let b = vm.heap.bytes[s.at.to_u64() + i].to_u64()
-        vm.heap.bytes[to + i * 2] = HEX[b >> 4]
-        vm.heap.bytes[to + i * 2 + 1] = HEX[b & 15]
+        std.bytes.store_u16_le_slice(mut vm.heap.bytes, to + i * 2, HEX[b >> 4].to_u16() | (HEX[b & 15].to_u16() << 8))
     }
     js.Value.string(out)
 }
@@ -314,18 +314,28 @@ priv fn from_base64(
 /// The value of hex digit `c`, or 255.
 @inline(always)
 priv fn nibble(c: u16) -> u8 {
-    if c >= '0' && c <= '9' { return (c - '0').to_u8() }
-    if c >= 'a' && c <= 'f' { return (c - 'a').to_u8() + 10 }
-    if c >= 'A' && c <= 'F' { return (c - 'A').to_u8() + 10 }
-    255
+    let digit = c.wrapping_sub('0')
+    if digit < 10 { return digit.to_u8() }
+    let letter = (c | 0x20).wrapping_sub('a')
+    if letter < 6 { letter.to_u8() + 10 } else { 255 }
 }
 
+@inline(never)
 priv fn from_hex(mut h: js.Heap, t: Text, dst: u32, room: u32) -> Option<Progress> {
     if t.len % 2 != 0 { return .None }
     let n = std.num.min(t.len / 2, room)
     for i in 0..n {
-        let high = nibble(unit_of(h, t, i * 2))
-        let low = nibble(unit_of(h, t, i * 2 + 1))
+        let at = t.base + i.to_u64() * 2
+        // Both digits in one read.
+        let (first, second) = if t.wide {
+            let pair = std.bytes.load_u32_le(h.bytes, at * 2 - t.base)
+            ((pair & 0xFFFF).to_u16(), (pair >> 16).to_u16())
+        } else {
+            let pair = std.bytes.load_u16_le(h.bytes, at)
+            (pair & 0xFF, pair >> 8)
+        }
+        let high = nibble(first)
+        let low = nibble(second)
         if high == 255 || low == 255 { return .None }
         h.bytes[(dst + i).to_u64()] = (high << 4) | low
     }
