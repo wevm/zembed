@@ -280,7 +280,7 @@ pub fn run(o: corpus.options.Options) -> bool needs { std.sys.Clock, std.sys.Fs,
     for i in 0..cases.len() {
         if !left_out.contains(cases[i].id) && o.wants(cases[i].id) && i % o.shards == o.shard { ids.push(i.to_u32()) }
     }
-    let results = corpus.pool.verdicts(["python", root.clone()], ids, cases.len(), o.jobs, QUIET_NS)?
+    let results = corpus.pool.verdicts(["python", root.clone()], ids, cases.len(), o.jobs, QUIET_NS, o.under)?
     let text = score(cases, ids, results)
     std.sys.Stdio.eprintln(text)
     let list = "$root/expected-failures.txt"

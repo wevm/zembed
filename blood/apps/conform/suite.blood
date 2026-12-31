@@ -47,6 +47,8 @@ struct Options {
     jobs: u64 = 4
     shard: u64 = 0
     shards: u64 = 1
+    /// Start each worker as an argument of this program, as blood/tools/coverage.sh does.
+    under: str = ""
 }
 
 enum Fault {
@@ -80,6 +82,7 @@ fn options_of(args: [str]) -> Options fails { Fault } {
         match name {
             "--only" => { options.only = value },
             "--jobs" => { options.jobs = number(value)? },
+            "--under" => { options.under = value },
             "--shard" => {
                 let parts = value.split("/")
                 if parts.len() != 2 { fail .Usage }
@@ -187,14 +190,15 @@ struct Share { next: u64, end: u64, child: Vec<conform.child.Child> = [], heard:
 fn Share.start(mut s: Share, options: Options, tests: Vec<str>) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
     assert s.child.is_empty() && s.next < s.end
     let program = std.sys.Process.self_path() catch { e => { fail .Io(e) } }
-    let args: Vec<str> = ["--worker", options.root.clone(), "-", "-"]
+    let args: Vec<str> = if options.under.is_empty() { [] } else { [program.clone()] }
+    for word in ["--worker", options.root.clone(), "-", "-"] { args.push(word.clone()) }
     if options.all { args.push("--all") }
     let names: Vec<u8> = []
     for i in s.next..s.end {
         names.push_bytes(tests[i])
         names.push('\n')
     }
-    let child = match move try conform.child.start(program, args) {
+    let child = match move try conform.child.start(if options.under.is_empty() { program } else { options.under }, args) {
         .Ok(started) => move started,
         .Err(e) => { fail .Io(e) },
     }
@@ -335,7 +339,7 @@ fn ended(done: Result<u8, Fault>) -> u8 needs { std.sys.Stdio } {
     }
     match fault {
         .Usage => {
-            std.sys.Stdio.eprintln("usage: conform suite ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N]")
+            std.sys.Stdio.eprintln("usage: conform suite ROOT EXPECTED [--all | --update] [--only PREFIX] [--jobs N] [--shard I/N] [--under PROGRAM]")
             std.sys.Stdio.eprintln("       conform pin compare OUTPUT | record ROOT [OUTPUT] | apply REVISION ACTIVE ALL")
             return 2
         },

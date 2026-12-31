@@ -1,0 +1,69 @@
+// `corpus coverage` checks a merged kcov report against floors of line coverage, as tools/coverage.zig
+// did. blood/tools/coverage.sh makes the report.
+//
+// Each group reads `PREFIX=FLOOR`, such as `blood/sdk/=91`, and covers the files below that prefix of the
+// repository. The run prints each group's least covered files and its total, and fails when a group is
+// below its floor in percent, or holds no lines.
+namespace corpus.coverage
+
+/// The files of a group that the run prints.
+const LEAST: u64 = 12
+
+/// A file of kcov's `coverage.json`, which writes the counts as text.
+@derive(std.Json)
+struct Traced { file: str, covered_lines: str, total_lines: str }
+
+@derive(std.Json)
+struct Report { files: Vec<Traced> }
+
+pub struct Row { name: str, covered: u64, total: u64 }
+
+/// What a group's files cover, the least covered first.
+pub struct Group { rows: Vec<Row> = [], covered: u64 = 0, total: u64 = 0 }
+
+/// Adds up the files of `report` below `prefix`.
+pub fn group(report: [u8], prefix: str) -> Group fails { corpus.Fault } {
+    let all: Report = std.json.decode(corpus.text.shown(report)) catch { e => { fail .Bad("the kcov report: $e") } }
+    let needle = "/$prefix"
+    let out = Group {}
+    for f in all.files {
+        let parts = f.file.split(needle)
+        if parts.len() < 2 { continue }
+        let row = Row { name: "$prefix${parts[parts.len() - 1]}", covered: corpus.text.number(f.covered_lines)?, total: corpus.text.number(f.total_lines)? }
+        if row.covered > row.total { fail .Bad("${f.file} covers more lines than it has") }
+        out.covered += row.covered
+        out.total += row.total
+        out.rows.push(row)
+    }
+    out.rows.sort_by { (a: Row, b: Row) -> Ordering => (a.covered * std.num.max(b.total, 1)).cmp(b.covered * std.num.max(a.total, 1)) }
+    out
+}
+
+/// Whether the group covers `floor` percent of its lines. A group without lines covers nothing.
+pub fn Group.meets(g: Group, floor: f64) -> bool { g.total > 0 && 100.0 * g.covered.to_f64() >= floor * g.total.to_f64() }
+
+/// What the group covers, in percent to the nearest hundredth.
+pub fn Group.share(g: Group) -> str {
+    if g.total == 0 { return "no lines" }
+    let hundredths = (10_000 * g.covered + g.total / 2) / g.total
+    let percent = "${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10}"
+    "$percent% of lines (${g.covered} of ${g.total}) in ${g.rows.len()} files"
+}
+
+/// Checks each group of `groups` in the report of the directory `dir`.
+pub fn run(args: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    if args.len() < 2 { fail .Usage }
+    let report = corpus.text.read("${args[0]}/coverage.json")?
+    let held = true
+    for arg in args[1..] {
+        let parts = arg.split("=")
+        if parts.len() != 2 { fail .Usage }
+        let floor = std.num.parse_f64(parts[1]) catch { _ => { fail .Usage } }
+        if !(floor >= 0.0 && floor <= 100.0) { fail .Usage }
+        let g = group(report, parts[0])?
+        for r in g.rows[..std.num.min(g.rows.len(), LEAST)] { std.sys.Stdio.eprintln("  ${r.name}: ${r.covered} of ${r.total} lines") }
+        std.sys.Stdio.eprintln("${parts[0]}: ${g.share()}, floor ${parts[1]}%")
+        if !g.meets(floor) { held = false }
+    }
+    held
+}

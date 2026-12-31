@@ -221,7 +221,7 @@ pub fn run(o: corpus.options.Options) -> bool needs { corpus.disk.Names, std.sys
     }
     if !o.out.is_empty() { std.sys.Fs.make_dir_all(o.out) catch { e => { fail .Io(e) } } }
     let outcome = Outcome {}
-    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS)) { move ended =>
+    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS), o.under) { move ended =>
         let name = ended.task.name.clone()
         if !o.out.is_empty() { if (try std.sys.Fs.write("${o.out}/$name", ended.out)) is .Err(e) { outcome.errors.push("$name: $e") } }
         if ended.why == .TimedOut { outcome.errors.push("$name: timed out") } else { outcome.collect(name, ended.out, ended.ms) }

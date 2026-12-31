@@ -201,7 +201,7 @@ pub fn run(o: corpus.options.Options) -> bool needs { Linked, std.sys.Clock, std
     }
     let passed: Set<str> = Set.new()
     let errors: Vec<str> = []
-    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS)) { move ended =>
+    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS), o.under) { move ended =>
         let name = ended.task.name.clone()
         std.sys.Stdio.eprintln("$name: ${ended.ms} ms")
         let last = if ended.why == .TimedOut { "timed out" } else { "crashed" }

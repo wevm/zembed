@@ -1,5 +1,6 @@
 #!/bin/sh
-# blood/tools/pyext/test.sh [mutate [ID]] - run the tests of `pyext` on the extension of tests/python/capi/ext.
+# blood/tools/pyext/test.sh [mutate [ID]] - run the tests of `pyext` on the extension of tests/python/capi/ext
+# and on the one in blood/pyext/model, whose functions are the steps of the protocol model.
 #
 # The tests link C, so they run in a copy of `blood` that apply.sh prepared. `mutate` plants each bug of
 # mutations.tsv in the copy, or the one named ID, and requires a test to fail. It needs what
@@ -16,10 +17,19 @@ export ZEMBED_CAPI_CHECK=1
 prepare() {
   rm -rf "$tree/blood"
   cp -R "$root/blood" "$tree/blood"
-  ZEMBED_PYEXT_C=${1:-$root/blood/pyext/c} "$here/apply.sh" "$tree/blood" "$root/tests/python/capi/ext" -Doptimize=ReleaseSafe
+  mkdir -p "$tree/ext"
+  ln -sfn "$root"/tests/python/capi/ext/* "$root"/blood/pyext/model/* "$tree/ext"
+  ZEMBED_PYEXT_C=${1:-$root/blood/pyext/c} "$here/apply.sh" "$tree/blood" "$tree/ext" -Doptimize=ReleaseSafe
 }
-# Blood keeps a passing verdict without a look at the archive.
-tests() { (cd "$tree/blood" && BLOOD_NO_VERDICT_CACHE=1 blood test pyext); }
+# Blood keeps a passing verdict without a look at the archive. The conformance of the protocol model follows
+# 32,691 paths, in 1 minute with `--release` and 4 without it.
+tests() {
+  (
+    cd "$tree/blood"
+    export BLOOD_NO_VERDICT_CACHE=1
+    blood test pyext --skip-tag conform && blood test pyext --tag conform --release --timeout 600
+  )
+}
 
 if [ "${1:-}" != mutate ]; then
   prepare

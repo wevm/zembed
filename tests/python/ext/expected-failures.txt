@@ -141,15 +141,8 @@ pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_index_with_nan_da
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_index_with_nan_dates[True]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_integer_columns
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_no_values
+pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_number_of_levels_larger_than_int32_warns[False]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_datetime_warning
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_ea_dtype_cannot_hold_na_margins
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_empty_aggfunc[False]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_empty_aggfunc[True]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_index_and_column_keys_with_nan[False]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_index_and_column_keys_with_nan[True]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs[kwargs0]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs[kwargs1]
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs[kwargs2]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs_margin[kwargs0]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs_margin[kwargs1]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_kwargs_margin[kwargs2]
@@ -356,7 +349,6 @@ pandas/tests/test_sorting.py::TestSafeSort::test_extension_array_codes[True]
 pandas/tests/test_sorting.py::TestSafeSort::test_mixed_integer
 pandas/tests/test_sorting.py::TestSafeSort::test_mixed_integer_with_codes
 pandas/tests/test_sorting.py::TestSafeSort::test_unsortable
-pandas/tests/test_sorting.py::TestSorting::test_int64_overflow_groupby_large_df_shuffled[median]
 pandas/tests/test_sorting.py::TestSorting::test_int64_overflow_groupby_large_range
 pandas/tests/test_sorting.py::test_decons[codes_list0-shape0]
 pandas/tests/test_sorting.py::test_decons[codes_list1-shape1]
