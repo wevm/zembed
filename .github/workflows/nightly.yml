@@ -814,7 +814,8 @@ jobs:
           - { name: shell 5, group: 'sim:shell', first: 13336, count: 3334 }
           - { name: shell 6, group: 'sim:shell', first: 16670, count: 3334 }
           - { name: inspect, group: 'sim:inspect', first: 0, count: 20000 }
-          - { name: store, group: 'sim:store', first: 0, count: 20000 }
+          - { name: store 1, group: 'sim:store', first: 0, count: 10000 }
+          - { name: store 2, group: 'sim:store', first: 10000, count: 10000 }
           - { name: forgeries, group: fuzz, first: 0, count: 20000 }
     timeout-minutes: 7
 
