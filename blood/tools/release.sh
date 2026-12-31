@@ -79,6 +79,9 @@ if [ $format = elf ]; then
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
     export BLOOD_CC="$work/cc/clang"
+  elif [ "${target##*-}" = musl ] && [ "$(uname -m)" != "$arch" ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
+    "$tools/link/musl" "$triple" "$work/musl"
+    export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
   (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"

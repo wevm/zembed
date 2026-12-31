@@ -14,7 +14,6 @@ set -eu
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 blood=$(CDPATH='' cd "$tools/.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
-clang=${ZEMBED_CLANG:-clang-22}
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-cell.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
@@ -33,19 +32,8 @@ lib=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc
 
 if [ -z "${apple:-}" ]; then
   if [ "$(uname -m)" != "$arch" ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
-    # Zig keeps musl as source and builds it for a link, whose command names the files.
+    "$tools/link/musl" "$1" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
-    headers=$BLOOD_MUSL_SYSROOT/usr/include/$1 libs=$BLOOD_MUSL_SYSROOT/usr/lib/$1
-    mkdir -p "$headers" "$libs"
-    for name in any-linux-any "$arch-linux-any" generic-musl "$1"; do cp -R "$lib/include/$name/." "$headers"; done
-    echo 'int main(void) { return 0; }' >"$work/main.c"
-    zig build-exe -target "$1" -lc --verbose-link "$work/main.c" -femit-bin="$work/main" 2>&1 | tr ' ' '\n' >"$work/files"
-    cp "$(grep '/crt1\.o$' "$work/files")" "$libs/crt1.o"
-    { echo "create $libs/libc.a"; grep -E '/lib(c|zigc|compiler_rt)\.a$' "$work/files" | sed 's/^/addlib /'; echo save; echo end; } |
-      "${ZEMBED_AR:-llvm-ar-22}" -M
-    # `libc.a` above holds all of musl and the compiler's functions, so the rest that Clang names is empty.
-    for name in m pthread dl rt gcc gcc_eh; do "${ZEMBED_AR:-llvm-ar-22}" rcs "$libs/lib$name.a"; done
-    for name in crti crtn crtbeginT crtend; do "$clang" --target="$1" -xc -c /dev/null -o "$libs/$name.o"; done
   fi
   (cd "$blood" && blood build apps/zembed_cell --release --strip-blame --target "$target" -o "$out")
   exit
