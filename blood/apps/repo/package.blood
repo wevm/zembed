@@ -1,7 +1,9 @@
-/// The program `repo`, which checks and generates the repository's own files.
+/// The program `repo`, which checks and generates the repository's own files. It links no engine,
+/// so it builds in seconds.
 Package {
     name: "repo"
     entry: "repo.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Process, .Stdio]
     ffi: Ffi {}
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

@@ -1,0 +1,91 @@
+// The TypeScript SDK's table, laid out as the repository's formatter lays it out.
+namespace repo
+
+/// The longest line the formatter keeps.
+const WIDTH: u64 = 100
+
+fn push_ts_codes(mut out: str, doc: str, name: str, names: [str]) {
+    out.push("/** $doc */\nexport const $name = {\n")
+    for i in 0..names.len() { out.push("  ${cased(names[i], .Camel)}: $i,\n") }
+    out.push("} as const\n\n")
+}
+
+/// One line when it fits, otherwise one name on each line.
+fn push_ts_names(mut out: str, doc: str, name: str, names: [str]) {
+    let quoted = names.to_vec().map({ n => "'$n'" })
+    let line = "export const $name = [${std.text.join(quoted, ", ")}] as const"
+    out.push("/** $doc */\n")
+    if line.len() <= WIDTH { out.push("$line\n"); return }
+    out.push("export const $name = [\n")
+    for item in quoted { out.push("  $item,\n") }
+    out.push("] as const\n")
+}
+
+fn ts_table(c: Contract) -> str {
+    let out = "/** $BANNER @module */\n\n"
+    out.push("/** Errors of a private volume or shell status. Codes 0 to 3 succeed. */\nexport const fileErrors = {\n")
+    for e in c.file_errors { out.push("  ${e.code}: '${cased(e.name, .Kebab)}',\n") }
+    out.push("} as const\n\n")
+    push_ts_codes(mut out, "Operations of a private volume call.", "fileOps", c.file_ops)
+    push_ts_codes(mut out, "Calls to a host fs backend.", "backendOps", c.backend_ops)
+    push_ts_codes(mut out, "Replies of a host fs backend.", "backendReplies", c.backend_failures)
+    push_ts_codes(mut out, "A cell's stop after a step.", "states", c.states)
+    push_ts_codes(mut out, "A store's answer to an exchange, as the host reports it.", "storeOutcomes", c.store_outcomes)
+    push_ts_names(mut out, "A live mount worker's journal entry, by code.", "liveRecords", c.live_records)
+    push_ts_names(mut out, "A live mount worker's decision, by code.", "liveActions", c.live_actions)
+    out.push("\n")
+    push_ts_names(
+        mut out, "The resource that stopped a run, as the guest wire spells it.", "limits",
+        c.limits.map({ n => cased(n, .Camel) }),
+    )
+    out.push("\n/** Defaults and bounds. */\nexport const bounds = {\n")
+    for b in c.bounds { out.push("  ${cased(b.name, .Camel)}: ${b.value},\n") }
+    out.push("} as const\n\n")
+    push_ts_names(mut out, "Libraries a JavaScript tool selects.", "libraries", c.libraries)
+    push_ts_names(mut out, "Event types in a report.", "events", c.events)
+    push_ts_names(mut out, "Names a custom tool cannot take.", "reservedTools", c.reserved_tools)
+    push_ts_names(mut out, "Names the guest proxy owns.", "reservedNames", c.reserved_names)
+    out.push("/** Results of a C ABI call, by code. */\nexport const statuses = [\n")
+    for name in c.statuses { out.push("  '${cased(name, .Kebab)}',\n") }
+    out.push("] as const\n\n")
+    out.push("/** Why a restore refuses a checkpoint another release wrote, by status code. */\n")
+    out.push("export const incompatibilities = {\n")
+    for code in 0..c.statuses.len() {
+        if reason_of(c, c.statuses[code]) is .Some(reason) { out.push("  $code: '${cased(reason, .Kebab)}',\n") }
+    }
+    out.push("""
+        } as const
+
+        /**
+         * The error of each status, by code: the code a runtime call raises, or null where it raises
+         * the cell's, the code a cell call raises and its message. An unknown status reads as `other`.
+         */
+        export const errors = {
+
+        """)
+    for i in 0..c.errors.len() {
+        let row = c.errors[i].clone()
+        let host = if row.host == "Driver" { "null" } else { "'${cased(row.host, .Kebab)}'" }
+        out.push("  ${i + 1}: {\n    cell: '${cased(row.cell, .Kebab)}',\n")
+        out.push("    host: $host,\n    message: '${row.message}',\n  },\n")
+    }
+    out.push("} as const\n\n/** The codes a runtime call raises. */\nexport type HostCode =\n")
+    let hosts = c.errors.map({ row => row.host.clone() })
+    hosts.retain({ name => name != "Driver" })
+    push_ts_union(mut out, hosts)
+    out.push("\n/** The codes a cell call raises. */\nexport type CellCode =\n")
+    push_ts_union(mut out, c.errors.map({ row => row.cell.clone() }))
+    out
+}
+
+/// Each code once, in byte order, as the formatter keeps a long union.
+fn push_ts_union(mut out: str, names: [str]) {
+    let codes = names.to_vec().map({ n => cased(n, .Kebab) })
+    codes.sort()
+    let last = ""
+    for code in codes {
+        if code == last { continue }
+        out.push("  | '$code'\n")
+        last = code.clone()
+    }
+}

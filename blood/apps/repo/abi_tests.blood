@@ -1,0 +1,37 @@
+// The edits that `repo abi` makes inside a source of the core. The whole outputs are the committed
+// tables, which `repo abi --check` compares.
+namespace repo
+
+test "names and numbers take each language's spelling" {
+    assert cased("NotFound", .Snake) == "not_found"
+    assert cased("NotFound", .Upper) == "NOT_FOUND"
+    assert cased("NotFound", .Camel) == "notFound"
+    assert cased("TakeAnswers", .Kebab) == "take-answers"
+    assert cased("timer-cleared", .Camel) == "timerCleared"
+    assert grouped(9999) == "9999"
+    assert grouped(10_000) == "10_000"
+    assert grouped(1_234_567) == "1_234_567"
+}
+
+test "a held number changes with the contract and keeps its spelling otherwise" {
+    let text = "// The limit.\npub const LIMIT: u64 = 0x10\nconst NEXT: u64 = 1_000\n"
+    assert (try with_number("a", text, "LIMIT", 16)) == .Ok(text.clone())
+    assert (try with_number("a", text, "LIMIT", 17)) == .Ok(text.replace("0x10", "17"))
+    assert (try with_number("a", text, "NEXT", 20_000)) == .Ok(text.replace("1_000", "20_000"))
+    assert (try with_number("a", text, "GONE", 1)) is .Err(_)
+    assert (try with_number("a", "const LIMIT: u64 = OTHER\n", "LIMIT", 1)) is .Err(_)
+}
+
+test "a held enum takes the contract's order and keeps each comment" {
+    let text = "pub enum E {\n    /// First.\n    A\n    B\n}\nrest\n"
+    assert (try with_variants("a", text, "E", ["A", "B"])) == .Ok(text.clone())
+    assert (try with_variants("a", text, "E", ["B", "A", "C"])) == .Ok("pub enum E {\n    B\n    /// First.\n    A\n    C\n}\nrest\n")
+    assert (try with_variants("a", text, "F", ["A"])) is .Err(_)
+}
+
+test "a held list holds the contract's names in any order" {
+    let text = "const TAKEN: [str; 2] = [\"b\", \"a\"]\n\nconst OTHER: str = \"c\"\n"
+    assert (try same_names("a", text, "const TAKEN: ", ["a", "b"])) is .Ok(_)
+    assert (try same_names("a", text, "const TAKEN: ", ["a", "b", "c"])) is .Err(_)
+    assert (try same_names("a", text, "const TAKEN: ", ["a"])) is .Err(_)
+}

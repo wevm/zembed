@@ -1,0 +1,238 @@
+// Mechanical rules that review should not have to catch. `repo tidy` checks:
+//
+// 1. A package outside `apps` holds `caps: []`, so the compiler refuses it a file, a clock, entropy
+//    or a process. Only the libraries of FFI declare `ffi`.
+// 2. Only the packages of UNSAFE name `std.Unsafe`, and only those of EXPORTS hold an `@export`
+//    (AGENTS.md, Blood memory and Blood layout).
+// 3. The Zig binding uses no API that Zig 0.15 to 0.17 removed or deprecated, and names no
+//    `anyerror` outside a vtable or callback, which its line marks (AGENTS.md, Zig rules).
+// 4. Markdown holds no semicolon or em dash outside code (AGENTS.md, Prose).
+// 5. Each numbered spec follows the section order of specs/template.md.
+// 6. Each `zig` block of README.md is lines of one program of EXAMPLES, which a suite runs, and each
+//    `ts` block creates its own runtime.
+// 7. README.md holds only its five sections, one usage example per SDK and one example per tool.
+//    Guides go in the manual under `site`.
+// 8. Each Intl table file states the SHA-256 of its body, and a locale file its own tag.
+//    `sdk.locales` binds snapshots by that sum without hashing the body.
+// 9. Each planted bug finds its text exactly once in its file, so a change that moves the text
+//    updates the table with it. Only Nightly plants every bug.
+// 10. Each test of COUNTS (tlc.blood) still states the number of states that TLC must find.
+//
+// Ports tools/tidy.zig at v0.46.1. Its rules 1 to 3 kept the Zig engine pure, which rule 1 here and
+// the compiler do. Its rules 4 and 5 ran on the engine too, and run on the binding alone.
+namespace repo
+
+const EXAMPLES: [str; 2] = ["examples", "bindings/zig/examples"]
+const DOCS: [str; 5] = ["AGENTS.md", "README.md", "CHANGELOG.md", "bench/README.md", "specs"]
+
+fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if !args.is_empty() { fail .Usage { text: "usage: repo tidy" } }
+    let files: u64 = 0
+    let problems: Vec<str> = []
+    for path in files_below(["blood", "bindings/zig", "src/intl/data"])? {
+        if path.contains("/.zig-cache/") || path.contains("/zig-pkg/") { continue }
+        if path.ends_with("/package.blood") {
+            package_problems(path, read_text(path)?, mut problems)
+        } else if path.ends_with(".blood") {
+            blood_problems(path, read_text(path)?, mut problems)
+        } else if path.starts_with("bindings/zig/") && path.ends_with(".zig") {
+            zig_problems(path, read_text(path)?, mut problems)
+        } else if path.ends_with(".zint") {
+            table_problems(path, read(path)?, mut problems)
+        } else {
+            continue
+        }
+        files += 1
+    }
+    for path in files_below(["specs", "tests", "blood/tools"])? {
+        if path.ends_with("mutations.json") {
+            mutation_problems(path, mut problems)?
+        } else if path.ends_with("mutations.tsv") {
+            sed_problems(path, mut problems)?
+        } else {
+            continue
+        }
+        files += 1
+    }
+    let template = sections_of(read_text("specs/template.md")?)
+    for path in files_below(DOCS)? {
+        if !path.ends_with(".md") { continue }
+        prose_problems(path, read_text(path)?, if is_chapter(path) { .Some(template.clone()) } else { .None }, mut problems)
+        files += 1
+    }
+    let programs: Vec<str> = []
+    for path in files_below(EXAMPLES)? {
+        // The suites run only the programs directly in the folder.
+        let dir = std.path.parent(path) ?? ""
+        if path.ends_with(".zig") && has(EXAMPLES, dir) { programs.push("\n${read_text(path)?}") }
+    }
+    for count in COUNTS {
+        if number_after(read_text(count.file)?, count.marker) is .None {
+            report(mut problems, count.file, 1, "a model test states its number of states where `repo tlc` reads it", count.config)
+        }
+    }
+    let readme = read_text("README.md")?
+    example_problems(readme, programs, mut problems)
+    shape_problems(readme, mut problems)
+    for problem in problems { std.sys.Stdio.eprintln(problem) }
+    std.sys.Stdio.eprintln("tidy: $files files, ${problems.len()} problems")
+    if !problems.is_empty() { fail .Found }
+}
+
+fn report(mut problems: Vec<str>, path: str, line: u64, rule: str, found: str) {
+    problems.push("$path:$line: $rule (found $found)")
+}
+
+/// The package of a path below `blood`, or `apps` for each program.
+fn package_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 3 { "" } else { parts[1].clone() }
+}
+
+/// The libraries with C: the host's pages, the linked images and the C ABI. `sdk` names no source.
+const FFI: [str; 5] = ["capi", "pages", "pyext", "realm", "sdk"]
+const UNSAFE: [str; 4] = ["apps", "capi", "pages", "pyext"]
+const EXPORTS: [str; 3] = ["apps", "capi", "pyext"]
+
+fn package_problems(path: str, text: str, mut problems: Vec<str>) {
+    let package = package_of(path)
+    if package == "apps" { return }
+    let pure = false
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let field = code_of(line).trim()
+        if field == "caps: []" || field == "caps: []," { pure = true }
+        if field.starts_with("ffi:") && !has(FFI, package) {
+            report(mut problems, path, number, "a library without C declares no `ffi`", field)
+        }
+    }
+    if !pure { report(mut problems, path, 1, "a package outside `apps` is pure: `caps: []`", "another grant") }
+}
+
+fn blood_problems(path: str, text: str, mut problems: Vec<str>) {
+    let package = package_of(path)
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        if !line.contains("std.Unsafe") && !line.contains("@export") { continue }
+        let code = code_of(line)
+        if code.contains("std.Unsafe") && !has(UNSAFE, package) {
+            report(mut problems, path, number, "only the C boundary takes `std.Unsafe`", package)
+        }
+        if code.contains("@export") && !has(EXPORTS, package) {
+            report(mut problems, path, number, "only the C boundary exports", package)
+        }
+    }
+}
+
+/// The line without its comment. A `//` inside a string is no comment.
+fn code_of(line: str) -> str {
+    let at = find_from(line, "//", 0) ?? line.len()
+    if count_of(line[..at], "\"") % 2 == 1 { line.clone() } else { line[..at].clone() }
+}
+
+const DEPRECATED: [(str, str); 10] = [
+    ("@intFromEnum(", "use @backingInt (0.17)"),
+    ("@enumFromInt(", "use @fromBackingInt (0.17)"),
+    ("std.fmt.allocPrint(", "use gpa.print (0.17)"),
+    ("std.heap.DebugAllocator", "use std.heap.SafeAllocator (0.17)"),
+    ("usingnamespace", "removed in 0.15"),
+    ("std.io.getStdOut", "removed; use std.Io.File.stdout()"),
+    ("BoundedArray", "removed in 0.15; take a caller buffer"),
+    ("std.time.Timer", "replaced by std.Io.Timestamp (0.16)"),
+    ("errdefer |", "removed in 0.17"),
+    ("std.meta.fields(", "use @typeInfo(T).@\"struct\".field_names (0.17)"),
+]
+
+fn zig_problems(path: str, text: str, mut problems: Vec<str>) {
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let code = code_of(line)
+        for (name, rule) in DEPRECATED { if code.contains(name) { report(mut problems, path, number, rule, name) } }
+        // `@field(anyerror, name)` names one error, and types nothing.
+        if code.replace("@field(anyerror,", "").contains("anyerror") && !line.contains("tidy: vtable") && !line.contains("tidy: callback") {
+            report(mut problems, path, number, "named error sets at boundaries; mark a vtable with `// tidy: vtable`", "anyerror")
+        }
+    }
+}
+
+/// The header of an Intl table file (src/intl/gen/zint.mjs): its magic, the kind at 6, the tag at 24 in
+/// 16 bytes with zeros after it, and the sum of the body at 40.
+fn table_problems(path: str, bytes: [u8], mut problems: Vec<str>) {
+    if bytes.len() < 96 || !bytes[..4].eq("ZINT") {
+        report(mut problems, path, 1, "an Intl table file starts with a ZINT header", "a short or foreign file")
+        return
+    }
+    let sum = std.crypto.sha256(bytes[96..])
+    if !sum[..].eq(bytes[40..72]) {
+        report(mut problems, path, 1, "an Intl table file holds its body's SHA-256", "another sum")
+        return
+    }
+    if std.bytes.load_u16_le(bytes, 6) != 1 { return }
+    let tag: Vec<u8> = []
+    for b in bytes[24..40] {
+        if b == 0 { break }
+        tag.push(b)
+    }
+    let name = std.text.from_utf8_lossy(tag)
+    if !path.ends_with("/$name.zint") {
+        report(mut problems, path, 1, "a locale file names its own tag", name)
+    }
+}
+
+/// One planted bug. `file` names another file than the table's, `check` the command that must catch
+/// it, and `unreachable` why no host can reach it.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Mutation {
+    id: str
+    breaks: str
+    find: str
+    replace: str
+    check: Vec<str> = []
+    unreachable: str = ""
+    file: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Mutations { about: str = "", file: str, code: Vec<Mutation> }
+
+fn mutations_of(path: str) -> Mutations needs { std.sys.Fs } fails { Fault } {
+    let text = read_text(path)?
+    std.json.decode<Mutations>(text) catch { bad => {
+        fail .Malformed { path: path.clone(), why: bad.format() }
+    } }
+}
+
+fn target_of(table: Mutations, m: Mutation) -> str { if m.file.is_empty() { table.file.clone() } else { m.file.clone() } }
+
+const ONCE: str = "a mutation finds its text exactly once in its file"
+
+fn mutation_problems(path: str, mut problems: Vec<str>) needs { std.sys.Fs } fails { Fault } {
+    let table = mutations_of(path)?
+    for m in table.code {
+        let count = if m.find.is_empty() { 0 } else { count_of(read_text(target_of(table, m))?, m.find) }
+        if count != 1 { report(mut problems, path, 1, ONCE, "$count times for ${m.id}") }
+    }
+}
+
+/// A table of `sed` edits (blood/tools/pyext/mutations.tsv): an id, a law, a file below `blood` and an edit.
+fn sed_problems(path: str, mut problems: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let number: u64 = 0
+    for line in read_text(path)?.lines() {
+        number += 1
+        if line.starts_with("#") || line.is_empty() { continue }
+        let fields = line.split("\t")
+        if fields.len() != 4 { report(mut problems, path, number, "a mutation has four fields", line); continue }
+        let file = "blood/${fields[2]}"
+        let sed = std.sys.command("sed")
+        sed.args = [fields[3].clone(), file.clone()]
+        let edited = std.sys.run_bytes(sed, 0) catch { _ => { fail .Program { name: "sed" } } }
+        if edited.stdout == read(file)? || code_of_exit(edited.status) != 0 {
+            report(mut problems, path, number, "a mutation changes its file", "no change for ${fields[0]}")
+        }
+    }
+}

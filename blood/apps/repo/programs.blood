@@ -1,0 +1,24 @@
+// The programs that `repo` runs.
+namespace repo
+
+/// The exit code a shell reports for how a program ended.
+fn code_of_exit(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128 + (number & 127),
+        .Unknown => 255,
+    }
+}
+
+/// Runs a program to its end and keeps what it writes. `seconds` bounds it, and 0 does not.
+fn capture(program: str, args: [str], cwd: str, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Fault } {
+    let command = std.sys.command(program)
+    for arg in args { command.args.push(arg.clone()) }
+    command.cwd = cwd.clone()
+    command.timeout_ns = seconds * 1_000_000_000
+    std.sys.Process.run_status(command) catch { bad => {
+        // A run past its bound fails with no output and no status, as a hang must read.
+        if bad.kind == .TimedOut { std.sys.Output { status: .Signal { number: 9 }, stdout: "", stderr: "", timed_out: true } }
+        else { fail .Program { name: program.clone() } }
+    } }
+}

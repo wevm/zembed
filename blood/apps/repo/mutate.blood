@@ -1,0 +1,256 @@
+// `repo mutate TABLE` plants each bug of a table in a copy of the tree and requires the check that the
+// bug names to catch it. The table is a mutations.json (tidy.blood, Mutations):
+//
+//     {"about": "...", "file": "blood/files/takeover.blood", "code": [{
+//         "id": "reload_token", "breaks": "G1", "find": "...", "replace": "...",
+//         "check": ["test", "files", "-k", "takeover packet"]
+//     }]}
+//
+// - `check` is the arguments of `blood`, which runs in WORKSPACE. After `--`, the caller names another
+//   command, which runs in the root before the arguments: `-- zig build` for the Zig engine, and
+//   `-- specs/javascript/018-cells/lean/proofs_check.sh lean` for the Lean proofs, whose tables hold
+//   no check. ZEMBED_MUTANT names the patched file.
+// - Each distinct check passes on the unpatched copy first, or every catch would mean nothing.
+// - A mutant that does not compile is a miss, not a catch: BUILD_REFUSED, or a package that
+//   `blood check` refuses. So is a check that something kills, which reads like a caught bug.
+// - A mutant that runs far longer than the unpatched check hangs, which is a catch.
+// - A bug that no host can reach holds the reason in `unreachable`, which the run prints.
+// - `--shard I/N` takes the bugs I, I + N and so on, for CI.
+//
+// The copy in /tmp holds the tracked files, the untracked ones and the linked images, so uncommitted
+// work is tested and the checkout never changes. It stays between runs, for its build caches.
+//
+// Ports tools/mutate.zig at v0.46.1, whose `--tree` is the only mode left. The others ran the Zig labs.
+namespace repo
+
+/// The folder of the Blood workspace, whose first level names the packages.
+const WORKSPACE: str = "blood"
+/// The ignored files that programs link (blood/tools/images.sh).
+const IMAGES: [str; 2] = ["blood/pylib", "blood/realm"]
+/// The exit code of a `blood` command that refuses the code, or finds no such test.
+const BUILD_REFUSED: u8 = 2
+/// The exit code of `timeout` for a command that it ends.
+const TIMED_OUT: u8 = 124
+
+const MUTATE_USAGE: str = "usage: repo mutate TABLE [--only ID] [--shard I/N] [-- COMMAND...]"
+
+/// What a run plants and how it checks it.
+struct Plan { table: Mutations, only: str, index: u64, count: u64, prefix: Vec<str> }
+
+@derive(Copy, Eq, Show)
+enum Outcome { Pass, Caught, Hung, Unbuilt, Killed }
+
+fn mutate(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let plan = plan_of(args)?
+    let root = line_from("git", ["rev-parse", "--show-toplevel"], "")?
+    let tree = "/tmp/zembed-mutants${root.replace("/", "-")}"
+    make_dir(tree)?
+    // Two runs on one checkout would patch one copy.
+    let planted = std.sys.Fs.with_lock("$tree.lock", .Exclusive, { => try in_copy(plan, tree) }) catch { _ => {
+        fail .File { path: "$tree.lock" }
+    } }
+    let missed = planted?
+    if missed != 0 { fail .Found }
+}
+
+fn plan_of(args: [str]) -> Plan needs { std.sys.Fs } fails { Fault } {
+    if args.is_empty() { fail .Usage { text: MUTATE_USAGE } }
+    let plan = Plan { table: mutations_of(args[0])?, only: "", index: 0, count: 1, prefix: [] }
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--" { plan.prefix = args[i + 1..].to_vec(); break }
+        if i + 1 == args.len() { fail .Usage { text: MUTATE_USAGE } }
+        match args[i] {
+            "--only" => { plan.only = args[i + 1].clone() },
+            "--shard" => {
+                let parts = args[i + 1].split("/")
+                if parts.len() != 2 { fail .Usage { text: MUTATE_USAGE } }
+                plan.index = number_after(parts[0], "") ?? plan.count
+                plan.count = number_after(parts[1], "") ?? 0
+                if plan.index >= plan.count { fail .Usage { text: MUTATE_USAGE } }
+            },
+            _ => { fail .Usage { text: MUTATE_USAGE } },
+        }
+        i += 2
+    }
+    if !plan.only.is_empty() && mutation_named(plan.table.code, plan.only) is .None {
+        fail .Usage { text: "repo: ${args[0]} holds no mutation ${plan.only}" }
+    }
+    plan
+}
+
+/// The one line that a program prints.
+fn line_from(program: str, args: [str], cwd: str) -> str needs { std.sys.Process } fails { Fault } {
+    let output = capture(program, args, cwd, 0)?
+    if code_of_exit(output.status) != 0 { fail .Program { name: "$program ${std.text.join(args.to_vec(), " ")}" } }
+    output.stdout.trim().clone()
+}
+
+fn in_copy(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    copy_tree(tree)?
+    plant_all(plan, tree)?
+}
+
+/// Checks the copy unpatched and plants the bugs. Returns how many stay uncaught.
+fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let chosen: Vec<Mutation> = []
+    for i in 0..plan.table.code.len() {
+        let m = plan.table.code[i]
+        if i % plan.count == plan.index && (plan.only.is_empty() || plan.only == m.id) { chosen.push(m.clone()) }
+    }
+    let skipped: u64 = 0
+    let missed: u64 = 0
+    // Each check that passed, and the milliseconds it took.
+    let passed: std.Map<str, u64> = std.Map.new()
+    for m in chosen {
+        if !m.unreachable.is_empty() {
+            std.sys.Stdio.eprintln("skip ${m.id} (${m.breaks}): unreachable through the hosts: ${m.unreachable}")
+            skipped += 1
+            continue
+        }
+        if m.check.is_empty() && plan.prefix.is_empty() {
+            std.sys.Stdio.eprintln("FAIL ${m.id}: names no check")
+            missed += 1
+            continue
+        }
+        let label = label_of(plan, m)
+        if !passed.contains(label) {
+            let clean = run_check(plan, m, tree, 0)?
+            if clean.status != 0 {
+                std.sys.Stdio.eprintln(tail_of(clean.text))
+                std.sys.Stdio.eprintln("FAIL $label does not pass on the unpatched tree")
+                fail .Found
+            }
+            passed.insert(label.clone(), clean.elapsed_ms)
+        }
+        if !plant(plan, m, tree, passed.get(label) ?? 0)? { missed += 1 }
+    }
+    std.sys.Stdio.eprintln("${chosen.len()} of ${plan.table.code.len()} mutations, $missed missed, $skipped unreachable")
+    missed
+}
+
+fn label_of(plan: Plan, m: Mutation) -> str {
+    let words: Vec<str> = if plan.prefix.is_empty() { ["blood"] } else { plan.prefix.clone() }
+    for arg in m.check { words.push(arg.clone()) }
+    std.text.join(words, " ")
+}
+
+/// Plants one bug, runs its check and restores the file. Returns whether the check caught it.
+fn plant(plan: Plan, m: Mutation, tree: str, clean_ms: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let file = target_of(plan.table, m)
+    let path = "$tree/$file"
+    let original = read_text(path)?
+    let count = if m.find.is_empty() { 0 } else { count_of(original, m.find) }
+    if count != 1 {
+        std.sys.Stdio.eprintln("FAIL ${m.id}: find text occurs $count times in $file, want 1")
+        return false
+    }
+    write_in_place(path, original.replace(m.find, m.replace))?
+    // The first build after a patch takes longer than the unpatched check, whose caches were warm.
+    let outcome = try outcome_of(plan, m, tree, clean_ms * 4 / 1000 + 600)
+    write_in_place(path, original)?
+    let label = label_of(plan, m)
+    let name = "${m.id} (${m.breaks})"
+    let (caught, text) = match outcome? {
+        .Caught => (true, "ok   $name caught by $label"),
+        .Hung => (true, "ok   $name caught by $label, which hangs"),
+        .Pass => (false, "FAIL $name: $label did not catch it"),
+        .Unbuilt => (false, "FAIL $name: the mutant does not build"),
+        .Killed => (false, "FAIL $name: something killed $label"),
+    }
+    std.sys.Stdio.eprintln(text)
+    caught
+}
+
+/// Rewrites a file under its own mode, which an atomic write would reset.
+fn write_in_place(path: str, text: str) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+struct Checked { status: u8, text: str, elapsed_ms: u64 }
+
+/// Runs the check of `m` in the copy, for at most `seconds` unless that is 0. `timeout` runs it, so
+/// the bound ends every process that the check starts.
+fn run_check(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Checked needs { std.sys.Process } fails { Fault } {
+    let file = target_of(plan.table, m)
+    let args: Vec<str> = ["--kill-after=5", "$seconds", "env", "ZEMBED_MUTANT=$tree/$file"]
+    let dir = tree.clone()
+    if plan.prefix.is_empty() {
+        args.push("blood")
+        dir = "$tree/$WORKSPACE"
+    }
+    for word in plan.prefix { args.push(word.clone()) }
+    for word in m.check { args.push(word.clone()) }
+    let output = capture("timeout", args, dir, 0)?
+    Checked { status: code_of_exit(output.status), text: "${output.stdout}${output.stderr}", elapsed_ms: output.elapsed_ms }
+}
+
+fn outcome_of(plan: Plan, m: Mutation, tree: str, seconds: u64) -> Outcome needs { std.sys.Process } fails { Fault } {
+    let checked = run_check(plan, m, tree, seconds)?
+    let outcome = outcome_from(checked.status, checked.text)
+    if outcome != .Caught { return outcome }
+    let package = package_dir(target_of(plan.table, m))
+    if package.is_empty() { return outcome }
+    // A program's build fails with the same code as a caught bug.
+    let built = capture("blood", ["check", package], "$tree/$WORKSPACE", 0)?
+    if code_of_exit(built.status) == 0 { outcome } else { .Unbuilt }
+}
+
+/// How a check ended, from its exit code and what it printed. `zig build` exits 1 for a compile error
+/// too, and prints `path:line:col: error:` below the step's `compile`.
+fn outcome_from(status: u8, text: str) -> Outcome {
+    if status == 0 { return .Pass }
+    if status == TIMED_OUT { return .Hung }
+    if status == 137 { return .Killed }
+    if status == BUILD_REFUSED || status == 3 { return .Unbuilt }
+    if text.contains(": error: ") && text.contains("compile ") { return .Unbuilt }
+    .Caught
+}
+
+/// The package of a Blood source as `blood` takes it, such as `files` or `apps/repo`, or nothing for
+/// another file.
+fn package_dir(file: str) -> str {
+    let parts = file.split("/")
+    if parts.len() < 3 || parts[0] != WORKSPACE || !file.ends_with(".blood") { return "" }
+    if parts[1] == "apps" && parts.len() > 3 { "apps/${parts[2]}" } else { parts[1].clone() }
+}
+
+fn tail_of(text: str) -> str {
+    let lines = text.lines()
+    let from = if lines.len() > 40 { lines.len() - 40 } else { 0 }
+    let out = ""
+    for line in lines[from..] { out.push("$line\n") }
+    out
+}
+
+/// Makes the copy hold exactly this checkout's files. A file that did not change keeps its times.
+fn copy_tree(tree: str) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let listed = git_paths(["ls-files", "-co", "--exclude-standard", "-z"], "")?
+    let images: Vec<str> = ["ls-files", "-oi", "--exclude-standard", "-z", "--"]
+    for dir in IMAGES { images.push(dir.clone()) }
+    for path in git_paths(images, "")? { listed.push(path.clone()) }
+    let wanted: std.Set<str> = std.Set.new()
+    for path in listed {
+        // A tracked file that the checkout deleted is not part of it.
+        let .Some(stat) = stat_of(path)? else { continue }
+        if stat.kind != .File { continue }
+        wanted.insert(path.clone())
+        let to = "$tree/$path"
+        if exists(to)? && read(path)? == read(to)? { continue }
+        make_dir(std.path.parent(to) ?? "")?
+        std.sys.Fs.copy_file(path, to) catch { _ => { fail .File { path: path.clone() } } }
+    }
+    // Some checks need a repository at the root. The copy commits nothing, so it lists every file.
+    let _ = line_from("git", ["init", "-q"], tree)?
+    for path in git_paths(["ls-files", "-o", "--exclude-standard", "-z"], tree)? {
+        if !wanted.contains(path) { std.sys.Fs.remove_tree("$tree/$path") catch { _ => { fail .File { path: path.clone() } } } }
+    }
+}
+
+fn git_paths(args: [str], cwd: str) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    let output = capture("git", args, cwd, 0)?
+    if code_of_exit(output.status) != 0 { fail .Program { name: "git ${std.text.join(args.to_vec(), " ")}" } }
+    let out: Vec<str> = []
+    for path in output.stdout.split("\0") { if !path.is_empty() { out.push(path.clone()) } }
+    out
+}

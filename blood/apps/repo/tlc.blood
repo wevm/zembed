@@ -1,0 +1,218 @@
+// `repo tlc` runs TLC, the TLA+ model checker, on the rows of each packet's check.tsv and requires
+// each row's verdict. A row is `SPEC CONFIG EXPECT [deep]`:
+//
+// - `-` must pass. Any other word is the invariant or property that TLC must report as violated,
+//   so a planted bug that the wrong law catches fails its row. `temporal` accepts any violated
+//   liveness property, for those that TLC reports without a name.
+// - A `deep` row runs at large bounds, only under `--full` or by its name.
+//
+// A row that must fail runs one worker, so TLC reports the same violation in every run. The verdict
+// of a row that must pass does not depend on the order, so it runs PASS_WORKERS.
+//
+// COUNTS holds the configs that a Blood test explores too. TLC must find exactly the states that the
+// test asserts, so the two models cannot drift apart.
+//
+// Ports tools/tlc.zig at v0.46.1. The graph dumps are gone with the Zig labs that walked them.
+namespace repo
+
+/// The TLC workers of a row that must pass: the cores of a CI runner.
+const PASS_WORKERS: u64 = 4
+
+@derive(Eq, Show)
+struct Row { spec: str, config: str, expect: str, deep: bool }
+
+fn rows_of(path: str) -> Vec<Row> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Row> = []
+    for line in read_text(path)?.lines() {
+        let words = words_of(line)
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        if words.len() < 3 || words.len() > 4 || (words.len() == 4 && words[3] != "deep") {
+            fail .Malformed { path: path.clone(), why: "a row is SPEC CONFIG EXPECT [deep]: $line" }
+        }
+        out.push(Row {
+            spec: words[0].clone(), config: words[1].clone(), expect: words[2].clone(), deep: words.len() == 4,
+        })
+    }
+    if out.is_empty() { fail .Malformed { path: path.clone(), why: "holds no row" } }
+    out
+}
+
+/// A config that a Blood test explores, and the text before the number of states it asserts.
+struct Count { config: str, file: str, marker: str }
+
+const PROTOCOL: str = "blood/cell/run_protocol_tests.blood"
+
+const COUNTS: [Count; 11] = [
+    Count { config: "takeover", file: "blood/files/takeover_tests.blood", marker: "const STATES: u64 = " },
+    Count { config: "mounts", file: "blood/files/live_tests.blood", marker: "const STATES: u64 = " },
+    Count { config: "mounts-overlay", file: "blood/files/overlay_tests.blood", marker: "const OVERLAY_STATES: u64 = " },
+    Count { config: "volume", file: "blood/files/volume_packet_tests.blood", marker: "const COMMIT_STATES: u64 = " },
+    Count { config: "cellrun", file: PROTOCOL, marker: "cellrun.cfg\" { prove(Config {}, " },
+    Count { config: "cellrun-whole", file: PROTOCOL, marker: "cellrun-whole.cfg\" { prove(Config { slice: 0 }, " },
+    Count { config: "cellrun-tight", file: PROTOCOL, marker: "prove(Config { budget: 3, slice: 1, max_resolves: 2, max_crashes: 2 }, " },
+    Count { config: "budget", file: "blood/cell/budget_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "jobs-lab", file: "blood/js/promise_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "modules-lab", file: "blood/js/module_tests.blood", marker: "assert space.states_len() == " },
+    Count { config: "capi", file: "blood/pyext/calls_model_tests.blood", marker: "const STATES: u64 = " },
+]
+
+/// The number of states that a Blood test asserts for a config, if one explores it.
+fn asserted_states(config: str) -> Option<u64> needs { std.sys.Fs } fails { Fault } {
+    for count in COUNTS {
+        if count.config != config { continue }
+        let text = read_text(count.file)?
+        if number_after(text, count.marker) is .Some(states) { return .Some(states) }
+        fail .Malformed { path: count.file.clone(), why: "no number after `${count.marker}`: update COUNTS in blood/apps/repo/tlc.blood" }
+    }
+    .None
+}
+
+/// The number that starts right after `marker`, with `_` or `,` between its digits.
+fn number_after(text: str, marker: str) -> Option<u64> {
+    let .Some(found) = find_from(text, marker, 0) else { return .None }
+    let value: Option<u64> = .None
+    let at = found + marker.len()
+    while at < text.len() {
+        let b = text.byte(at)
+        if b >= '0' && b <= '9' { value = .Some((value ?? 0) * 10 + (b - '0').to_u64()) } else if b != '_' && b != ',' { break }
+        at += 1
+    }
+    value
+}
+
+/// One row to run, from the folder that holds its spec.
+struct Job { dir: str, row: Row }
+
+const TLC_USAGE: str = "usage: repo tlc JAVA JAR [--full] [-j N] [CONFIG...] (JAR is an absolute path)"
+
+fn tlc(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if args.len() < 2 || !args[1].starts_with("/") { fail .Usage { text: TLC_USAGE } }
+    let full = false
+    let width: u64 = 1
+    let only: Vec<str> = []
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--full" {
+            full = true
+        } else if args[i] == "-j" && i + 1 < args.len() {
+            width = number_after(args[i + 1], "") ?? 0
+            i += 1
+        } else if args[i].starts_with("-") {
+            fail .Usage { text: TLC_USAGE }
+        } else {
+            only.push(args[i].clone())
+        }
+        i += 1
+    }
+    if width == 0 || width > 64 { fail .Usage { text: TLC_USAGE } }
+
+    let passes: Vec<Job> = []
+    let breaks: Vec<Job> = []
+    let known: Vec<str> = []
+    for packet in packets_of()? {
+        let dir = "$packet/tla"
+        for row in rows_of("$dir/check.tsv")? {
+            known.push(row.config.clone())
+            if if only.is_empty() { row.deep && !full } else { !has(only, row.config) } { continue }
+            let job = Job { dir: dir.clone(), row: row.clone() }
+            if row.expect == "-" { passes.push(job) } else { breaks.push(job) }
+        }
+    }
+    // A name without a row would check nothing.
+    for config in only { if !has(known, config) { fail .Usage { text: "repo: no check.tsv holds the config $config" } } }
+
+    let meta = "/tmp/zembed-tlc-${std.sys.Process.pid()}"
+    let failed = run_rows(args[0], args[1], meta, passes, 1)? + run_rows(args[0], args[1], meta, breaks, width)?
+    std.sys.Fs.remove_tree(meta) catch { _ => { fail .File { path: meta } } }
+    std.sys.Stdio.eprintln("${passes.len() + breaks.len()} rows, $failed failed")
+    if failed != 0 { fail .Found }
+}
+
+/// Runs the rows, `width` at a time, and returns how many have another verdict than theirs.
+fn run_rows(java: str, jar: str, meta: str, jobs: [Job], width: u64) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let failed: u64 = 0
+    let at: u64 = 0
+    while at < jobs.len() {
+        let end = std.num.min(at + width, jobs.len())
+        let commands: Vec<std.sys.Command> = []
+        for job in jobs[at..end] { commands.push(tlc_command(java, jar, meta, job)) }
+        let outputs = std.sys.run_batch(commands, width) catch { _ => { fail .Program { name: java.clone() } } }
+        for i in 0..outputs.len() {
+            let job = jobs[at + i]
+            let verdict = verdict_of(outputs[i].stdout, code_of_exit(outputs[i].status) == 0, job.row.expect)
+            let problem = if verdict.ok { states_problem(outputs[i].stdout, job.row.config)? } else { "expected ${job.row.expect}, got ${verdict.found}" }
+            if problem.is_empty() {
+                std.sys.Stdio.eprintln("ok   ${job.dir}/${job.row.config} (${verdict.found})")
+            } else {
+                std.sys.Stdio.eprintln("FAIL ${job.dir}/${job.row.config}: $problem")
+                failed += 1
+            }
+        }
+        at = end
+    }
+    failed
+}
+
+fn tlc_command(java: str, jar: str, meta: str, job: Job) -> std.sys.Command {
+    let command = std.sys.command(java)
+    let workers = if job.row.expect == "-" { PASS_WORKERS } else { 1 }
+    // TLC would write a trace spec beside the module, under a name that rows run at once share.
+    command.args = [
+        "-XX:+UseParallelGC", "-Xss4m", "-cp", jar.clone(), "tlc2.TLC", "-noGenerateSpecTE",
+        "-workers", "$workers", "-cleanup", "-metadir", "$meta/${job.row.config}",
+        "-config", "${job.row.config}.cfg", "${job.row.spec}.tla",
+    ]
+    command.cwd = job.dir.clone()
+    command
+}
+
+/// What TLC found, as a check.tsv states it, and whether the row expects that.
+@derive(Eq, Show)
+struct Verdict { ok: bool, found: str }
+
+fn verdict_of(out: str, success: bool, expect: str) -> Verdict {
+    if out.contains("Parsing or semantic analysis failed") { return Verdict { ok: false, found: "a parse error" } }
+    let passed = success && out.contains("No error has been found")
+    let found = violated_in(out) ?? if passed { "-" } else { "an error without a named violation" }
+    let ok = match expect {
+        "-" => passed,
+        "temporal" => out.contains("Temporal properties were violated") || out.contains("Error: Temporal property "),
+        _ => found == expect,
+    }
+    Verdict { ok, found }
+}
+
+/// The name of the invariant or property that TLC reports as violated.
+fn violated_in(out: str) -> Option<str> {
+    for prefix in ["Error: Temporal property ", "Invariant ", "Action property "] {
+        for line in out.lines() {
+            let .Some(at) = find_from(line, prefix, 0) else { continue }
+            let rest = line[at + prefix.len()..]
+            let end = find_from(rest, " is violated", 0) ?? find_from(rest, " was violated", 0) ?? continue
+            return .Some(rest[..end].clone())
+        }
+    }
+    if out.contains("Temporal properties were violated") { return .Some("temporal") }
+    if out.contains("Deadlock reached") { return .Some("deadlock") }
+    .None
+}
+
+/// How TLC's count of states differs from the Blood test's, or nothing.
+fn states_problem(out: str, config: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let .Some(asserted) = asserted_states(config)? else { return "" }
+    let found = states_in(out)
+    if found is .Some(states) && states == asserted { return "" }
+    let text = match found { .Some(states) => "$states", .None => "no number of" }
+    "TLC finds $text states, and the Blood test asserts $asserted"
+}
+
+/// The distinct states of TLC's last count.
+fn states_in(out: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    for line in out.lines() {
+        if line.contains(" distinct states found") && find_from(line, " states generated, ", 0) is .Some(_) {
+            last = number_after(line, " states generated, ")
+        }
+    }
+    last
+}

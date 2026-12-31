@@ -1,0 +1,203 @@
+// The contract's tables inside sources of the core. Each lives beside the code that reads it, with
+// its own comments, so the tool rewrites the numbers and variants and keeps the rest of the file.
+//
+// A name list that a source writes in an order or layout of its own is compared, never written.
+namespace repo
+
+/// A list of names in the contract.
+@derive(Copy, Eq)
+enum Table { FileOps, LiveRecords, LiveActions, Statuses, ReservedTools, ReservedNames, Libraries, Failures }
+
+enum Held {
+    /// `pub enum NAME` holds the table's names from `skip` on, in order.
+    Variants { path: str, name: str, table: Table, skip: u64 }
+    /// `const NAME` equals a bound.
+    Number { path: str, name: str, bound: str }
+    /// `const NAME` equals the code of a backend operation, or of a reply.
+    Op { path: str, name: str, op: str }
+    Reply { path: str, name: str, reply: str }
+    /// The list after `start` holds the table's names from `skip` on, in any order.
+    Names { path: str, start: str, table: Table, skip: u64 }
+}
+
+const HELD: [Held; 49] = [
+    .Variants { path: "blood/sdk/error.blood", name: "Error", table: .Statuses, skip: 1 },
+    .Variants { path: "blood/files/types.blood", name: "Operation", table: .FileOps, skip: 0 },
+    .Variants { path: "blood/files/live.blood", name: "Record", table: .LiveRecords, skip: 0 },
+    .Variants { path: "blood/files/live.blood", name: "Action", table: .LiveActions, skip: 0 },
+    .Number { path: "blood/sdk/checkpoint.blood", name: "SPEC_VERSION", bound: "spec_version" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_PENDING", bound: "max_pending" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_CONTEXT", bound: "max_context_bytes" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_HANDLES", bound: "max_handles" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_HANDLE_BYTES", bound: "max_handle_bytes" },
+    .Number { path: "blood/sdk/types.blood", name: "DEFAULT_FUEL", bound: "fuel" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_FUEL", bound: "max_fuel" },
+    .Number { path: "blood/sdk/types.blood", name: "DEFAULT_MEMORY", bound: "memory_bytes" },
+    .Number { path: "blood/sdk/types.blood", name: "MAX_REPORT", bound: "max_report_bytes" },
+    .Number { path: "blood/sdk/job.blood", name: "MAX_DEPTH", bound: "max_depth" },
+    .Number { path: "blood/sdk/job.blood", name: "MAX_EXCHANGE", bound: "max_json_bytes" },
+    .Number { path: "blood/sdk/job.blood", name: "MAX_OUTPUT", bound: "max_output_bytes" },
+    .Number { path: "blood/sdk/net.blood", name: "MAX_BODY", bound: "max_body_bytes" },
+    .Number { path: "blood/sdk/scripts.blood", name: "LEAST_HEAP", bound: "min_memory_bytes" },
+    .Number { path: "blood/sdk/remote.blood", name: "STAT_BYTES", bound: "backend_stat_bytes" },
+    .Number { path: "blood/cell/budget.blood", name: "MAX_DEPTH", bound: "max_depth" },
+    .Number { path: "blood/cell/tree.blood", name: "MIN_CHILD_HEAP", bound: "min_memory_bytes" },
+    .Number { path: "blood/cell/thaw.blood", name: "MAX_SNAPSHOT_BYTES", bound: "max_snapshot_bytes" },
+    .Number { path: "blood/cell/image.blood", name: "STAMP_MAGIC", bound: "image_stamp_magic" },
+    .Number { path: "blood/cell/image.blood", name: "STAMP_OFFSET", bound: "image_stamp_offset" },
+    .Number { path: "blood/python/nested.blood", name: "MAX_LEVEL", bound: "max_depth" },
+    .Number { path: "blood/python/host.blood", name: "MAX_ARGV", bound: "max_python_argv" },
+    .Number { path: "blood/files/types.blood", name: "MAX_PATH", bound: "max_path" },
+    .Number { path: "blood/files/live.blood", name: "MAX_BYTES", bound: "max_live_bytes" },
+    .Number { path: "blood/files/live.blood", name: "MAX_PATH", bound: "max_live_path" },
+    .Number { path: "blood/files/image.blood", name: "MAX_HEAD", bound: "max_store_head_bytes" },
+    .Number { path: "blood/files/image.blood", name: "MAX_BLOCK", bound: "max_store_block_bytes" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_READ", op: "Read" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_WRITE", op: "Write" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_LIST", op: "List" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_STAT", op: "Stat" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_MKDIR", op: "Mkdir" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_REMOVE", op: "Remove" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_RENAME", op: "Rename" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_VERSION", op: "Version" },
+    .Op { path: "blood/sdk/remote.blood", name: "OP_FETCH", op: "Fetch" },
+    .Op { path: "blood/sdk/live.blood", name: "OP_BINDING", op: "Binding" },
+    .Op { path: "blood/sdk/live.blood", name: "OP_CLAIM", op: "Claim" },
+    .Op { path: "blood/sdk/live.blood", name: "OP_EXECUTE", op: "Execute" },
+    .Reply { path: "blood/sdk/remote.blood", name: "REPLY_STORAGE", reply: "Storage" },
+    .Reply { path: "blood/sdk/remote.blood", name: "REPLY_PENDING", reply: "Pending" },
+    .Names { path: "blood/sdk/install.blood", start: "const TAKEN: ", table: .ReservedTools, skip: 0 },
+    .Names { path: "blood/sdk/install.blood", start: "const RESERVED: ", table: .ReservedNames, skip: 0 },
+    .Names { path: "blood/sdk/options.blood", start: "const LIBRARIES: ", table: .Libraries, skip: 0 },
+    // A reply of 0 is no failure, so the binding's list starts after `Ok`.
+    .Names { path: "bindings/zig/src/core.zig", start: "const names = .", table: .Failures, skip: 1 },
+]
+
+fn path_of(held: Held) -> str {
+    match held {
+        .Variants { path, .. } | .Number { path, .. } | .Op { path, .. } | .Reply { path, .. } | .Names { path, .. } => path.clone(),
+    }
+}
+
+/// Each file that holds a table, once.
+fn held_files() -> Vec<str> {
+    let out: Vec<str> = []
+    for held in HELD {
+        let path = path_of(held)
+        if !out.contains(path) { out.push(path) }
+    }
+    out
+}
+
+fn names_of(c: Contract, table: Table) -> Vec<str> {
+    match table {
+        .FileOps => c.file_ops.clone(),
+        .LiveRecords => c.live_records.clone(),
+        .LiveActions => c.live_actions.clone(),
+        .Statuses => c.statuses.clone(),
+        .ReservedTools => c.reserved_tools.clone(),
+        .ReservedNames => c.reserved_names.clone(),
+        .Libraries => c.libraries.clone(),
+        .Failures => c.backend_failures.clone(),
+    }
+}
+
+/// `old`, the text of the file at `path`, with each table that it holds as the contract states it.
+fn held_in(c: Contract, path: str, old: str) -> str fails { Fault } {
+    let text = old.clone()
+    for held in HELD {
+        if path_of(held) != path { continue }
+        text = match held {
+            .Variants { name, table, skip, .. } => with_variants(path, text, name, names_of(c, table)[skip..])?,
+            .Number { name, bound, .. } => with_number(path, text, name, bound_of(c, bound)?)?,
+            .Op { name, op, .. } => with_number(path, text, name, place_of(c.backend_ops, op)?)?,
+            .Reply { name, reply, .. } => with_number(path, text, name, place_of(c.backend_failures, reply)?)?,
+            .Names { start, table, skip, .. } => {
+                same_names(path, text, start, names_of(c, table)[skip..])?
+                text
+            },
+        }
+    }
+    text
+}
+
+fn bound_of(c: Contract, name: str) -> u64 fails { Fault } {
+    for b in c.bounds { if b.name == name { return b.value } }
+    fail .Malformed { path: CONTRACT, why: "no bound is named $name" }
+}
+
+fn place_of(names: [str], name: str) -> u64 fails { Fault } {
+    for i in 0..names.len() { if names[i] == name { return i } }
+    fail .Malformed { path: CONTRACT, why: "no code is named $name" }
+}
+
+/// The number of a Blood literal, decimal or hexadecimal, with or without `_`.
+fn number_of(literal: str) -> Option<u64> {
+    let digits = literal.replace("_", "")
+    let hex = digits.starts_with("0x")
+    let start: u64 = if hex { 2 } else { 0 }
+    let base: u64 = if hex { 16 } else { 10 }
+    if digits.len() == start || digits.len() > start + 16 { return .None }
+    let out: u64 = 0
+    for i in start..digits.len() {
+        let b = lower(digits.byte(i))
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if hex && b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        out = out * base + digit.to_u64()
+    }
+    .Some(out)
+}
+
+/// The text with `const NAME` equal to `value`. A literal that already names it stays as it is.
+fn with_number(path: str, text: str, name: str, value: u64) -> str fails { Fault } {
+    let key = "const $name: "
+    let .Some(at) = find_from(text, key, 0) else { fail .Malformed { path: path.clone(), why: "no constant $name" } }
+    let .Some(equals) = find_from(text, " = ", at) else { fail .Malformed { path: path.clone(), why: "$name has no value" } }
+    let start = equals + 3
+    let end = find_from(text, "\n", start) ?? text.len()
+    let literal: view str = text[start..end]
+    let .Some(held) = number_of(literal) else { fail .Malformed { path: path.clone(), why: "$name is no number" } }
+    if held == value { return text.clone() }
+    let new = if literal.contains("_") { grouped(value) } else { "$value" }
+    "${text[..start]}$new${text[end..]}"
+}
+
+/// The text with `pub enum NAME` holding `names` in order. A variant keeps the comment above it.
+fn with_variants(path: str, text: str, name: str, names: [str]) -> str fails { Fault } {
+    let key = "pub enum $name {\n"
+    let .Some(at) = find_from(text, key, 0) else { fail .Malformed { path: path.clone(), why: "no enum $name" } }
+    let start = at + key.len()
+    let .Some(end) = find_from(text, "}\n", start) else { fail .Malformed { path: path.clone(), why: "$name does not end" } }
+    let comments: Map<str, str> = Map.new()
+    let comment = ""
+    for line in text[start..end].lines() {
+        let word = line.trim()
+        if word.starts_with("//") { comment.push("$line\n"); continue }
+        comments.insert(word, comment)
+        comment = ""
+    }
+    let body = ""
+    for item in names { body.push("${comments.lookup(item) ?? ""}    $item\n") }
+    "${text[..start]}$body${text[end..]}"
+}
+
+/// Requires the strings from `start` to the end of its list to be `names`, in any order.
+fn same_names(path: str, text: str, start: str, names: [str]) fails { Fault } {
+    let .Some(at) = find_from(text, start, 0) else { fail .Malformed { path: path.clone(), why: "no list after `$start`" } }
+    let list: view str = text[at..find_from(text, "\n\n", at) ?? text.len()]
+    let held: Vec<str> = []
+    let from: u64 = 0
+    // A list ends at its closing bracket, which no name holds.
+    let open = find_from(list, "\"", 0) ?? list.len()
+    let stop = std.num.min(find_from(list, "]", open) ?? list.len(), find_from(list, "}", open) ?? list.len())
+    while true {
+        let .Some(left) = find_from(list, "\"", from) else { break }
+        if left > stop { break }
+        let .Some(right) = find_from(list, "\"", left + 1) else { break }
+        held.push(list[left + 1..right].clone())
+        from = right + 1
+    }
+    let wanted = names.to_vec()
+    held.sort()
+    wanted.sort()
+    if held != wanted { fail .Malformed { path: path.clone(), why: "the names after `$start` differ from the contract" } }
+}

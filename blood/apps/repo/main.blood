@@ -1,6 +1,63 @@
-/// The program `repo`, which checks and generates the repository's own files.
+/// The program `repo`, which checks and generates the repository's own files. Every path it reads
+/// or prints is relative to the repository's root, where it runs.
 namespace repo
 
-pub fn main() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("repo: no command yet")
+@derive(Eq, Show)
+pub enum Fault {
+    /// The arguments fit no command. The text says how to call it.
+    Usage { text: str }
+    /// A file cannot be read or written.
+    File { path: str }
+    /// A file the tool reads has another shape than the tool expects.
+    Malformed { path: str, why: str }
+    /// A program does not start.
+    Program { name: str }
+    /// The command ran and found problems, which it printed.
+    Found
+}
+
+const USAGE: str = """
+    usage: repo COMMAND
+
+      abi [CONTRACT ROOT] [--check]   write each table of src/abi/contract.blood, or compare them
+      tidy                            check layering, banned calls, prose, Intl tables and mutations
+      trace [DIR [--model]]           match the laws of one packet, or of each, with their checks
+      tlc JAVA JAR [CONFIG...]        model-check the packets, or only these configs of check.tsv
+      mutate TABLE [OPTIONS]          plant each bug of a table in a copy of the tree
+      run GROUP... [-- ARGS]          run groups of checks, or list them without a name
+    """
+
+fn message_of(fault: Fault) -> str {
+    match fault {
+        .Usage { text } => text.clone(),
+        .File { path } => "repo: $path cannot be read or written",
+        .Malformed { path, why } => "repo: $path: $why",
+        .Program { name } => "repo: $name does not start",
+        .Found => "",
+    }
+}
+
+fn dispatch(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if args.is_empty() { fail .Usage { text: USAGE } }
+    let rest = args[1..]
+    match args[0] {
+        "abi" => abi(rest)?,
+        "tidy" => tidy(rest)?,
+        "trace" => trace(rest)?,
+        "tlc" => tlc(rest)?,
+        "mutate" => mutate(rest)?,
+        "run" => run(rest)?,
+        _ => fail .Usage { text: USAGE },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match try dispatch(std.os.args()) {
+        .Ok(_) => 0,
+        .Err(fault) => {
+            let text = message_of(fault)
+            if !text.is_empty() { std.sys.Stdio.eprintln(text) }
+            if fault is .Usage { .. } { 2 } else { 1 }
+        },
+    }
 }

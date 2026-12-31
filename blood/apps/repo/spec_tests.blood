@@ -1,0 +1,73 @@
+// The rules of `repo trace` and the verdicts of `repo tlc`, each beside an input that breaks it.
+namespace repo
+
+fn packet_of(bugs: Vec<Mutation>) -> Packet {
+    Packet {
+        definitions: "\nEarly ==\n", mutations: bugs.clone(), model_only: false,
+        rows: [Row { spec: "Turn", config: "turn-mutation-late-start", expect: "Early", deep: false }],
+    }
+}
+
+fn bug_of(id: str, check: Vec<str>) -> Mutation { Mutation { id: id.clone(), breaks: "L1", find: "a", replace: "b", check: check.clone() } }
+
+fn law_faults(line: str, packet: Packet) -> Vec<str> needs { std.sys.Fs, std.test.Asserts } {
+    let problems: Vec<str> = []
+    let cited: Vec<str> = []
+    let done = try law_problems(packet, Law { id: "L1", line: line.clone() }, mut cited, mut problems)
+    assert done is .Ok(_)
+    problems
+}
+
+test "trace: a law names an invariant, both mutations and a test" {
+    provide { std.sys.SystemFs } {
+        let packet = packet_of([bug_of("late", []), bug_of("early", [])])
+        let line = "- **L1. A.** Inv `Early`. Mutation `spec:late_start`, `code:late`. Test `lab:turn`."
+        // `late` states no reason to leave the hosts, so a lab does not serve.
+        assert law_faults(line, packet).len() == 1
+        packet.mutations[0].unreachable = "no host sees it"
+        assert law_faults(line, packet).is_empty()
+        assert law_faults(line.replace("Early", "Late"), packet).len() == 1
+        assert law_faults(line.replace("late_start", "late"), packet).len() == 1
+        assert law_faults(line.replace("`code:late`", "`code:late`, `code:gone`"), packet).len() == 1
+        assert law_faults(line.replace("Test", "See"), packet).len() == 1
+        assert law_faults(line.replace("lab:", "unit:"), packet).len() == 1
+        assert law_faults("- **L1. A.**", packet).len() == 4
+    }
+}
+
+test "trace: a Blood check runs the law's test" {
+    let name = "files/takeover_tests#takeover packet: every law holds"
+    let place = test_place("blood", name) ?? { assert false; return }
+    assert place.file == "blood/files/takeover_tests.blood"
+    assert runs_test(["test", "files"], place, "blood", name)
+    assert runs_test(["test", "files", "-k", "takeover packet"], place, "blood", name)
+    assert !runs_test(["test", "files", "-k", "volume"], place, "blood", name)
+    assert !runs_test(["test", "js"], place, "blood", name)
+}
+
+test "trace: a config's invariants end at the next keyword" {
+    let config = "SPECIFICATION Spec\nINVARIANTS\nTypeOK\n  Early\nCHECK_DEADLOCK FALSE\nNo\nPROPERTIES\nLate\n"
+    assert checked_names(config) == ["TypeOK", "Early", "Late"]
+}
+
+test "tlc: a verdict names the violated law, not any law" {
+    let broken = "Error: Invariant Early is violated.\nThe behavior up to this point is:\n"
+    assert verdict_of(broken, false, "Early").ok
+    assert !verdict_of(broken, false, "Late").ok
+    assert !verdict_of(broken, false, "-").ok
+    assert verdict_of("Model checking completed. No error has been found.\n", true, "-").ok
+    assert !verdict_of("Model checking completed. No error has been found.\n", true, "Early").ok
+    assert !verdict_of("No error has been found.\n", false, "-").ok
+    assert verdict_of("Error: Temporal properties were violated.\n", false, "temporal").ok
+    assert !verdict_of(broken, false, "temporal").ok
+    assert verdict_of("Error: Deadlock reached.\n", false, "deadlock").ok
+    assert !verdict_of("Parsing or semantic analysis failed.\n", false, "Early").ok
+}
+
+test "tlc: the last count of states is the whole space" {
+    let out = "Progress(3): 12 states generated, 9 distinct states found, 1 left.\n1,650 states generated, 515 distinct states found, 0 states left on queue.\n"
+    assert states_in(out) == .Some(515)
+    assert states_in("Finished computing initial states: 1 distinct state generated.\n") is .None
+    assert number_after("const STATES: u64 = 14_268\n", "u64 = ") == .Some(14_268)
+    assert number_after("const STATES: u64 = LIMIT\n", "u64 = ") is .None
+}

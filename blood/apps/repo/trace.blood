@@ -1,0 +1,211 @@
+// `repo trace` matches the laws of a packet with their checks. Every law in the packet's README.md
+// names an invariant or property that the TLA+ spec defines, a spec mutation with a row in
+// check.tsv, a planted bug of mutations.json, and a test that exists and that the bug's check runs.
+// Each invariant of the design config is cited by some law.
+//
+// A law is a line of one capital letter and a number:
+// `- **L2. ...** Inv `Name`. Mutation `spec:x`, `code:y`. Test `jsdiff:name`.`
+//
+// A test is one of these kinds, for a law whose bug a host can reach:
+//
+//     blood:FOLDER/FILE#NAME   the test NAME of blood/FOLDER/FILE.blood
+//     sim:NAME                 a simulation, tests/sim/NAME.zig
+//     jsdiff:NAME              a case of the file in tests/js that NAME starts with, up to `-`
+//     jsmod:NAME               a graph of tests/js/modules.txt
+//     example:NAME             a program of examples
+//
+// Any other law names `lab:NAME`, and its planted bug states why in `unreachable`.
+//
+// Ports tools/trace.zig at v0.46.1, which looked up only the first mutation of a law.
+namespace repo
+
+/// The packets whose core has no planted bugs: each law names only its invariant and spec mutation.
+const MODEL_ONLY: [str; 6] = [
+    "specs/core/001-execution", "specs/core/002-volume", "specs/core/003-files",
+    "specs/core/004-handoff", "specs/core/005-store", "specs/core/006-host-abi",
+]
+/// The laws of the sandbox name no spec mutation, though its check.tsv has some.
+const UNTRACED: [str; 1] = ["specs/javascript/032-sandbox"]
+
+fn trace(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let problems: u64 = 0
+    if args.is_empty() {
+        let packets = packets_of()?
+        if packets.is_empty() { fail .Malformed { path: "specs", why: "holds no packet" } }
+        for dir in packets {
+            if has(UNTRACED, dir) { std.sys.Stdio.eprintln("trace $dir: not traced"); continue }
+            problems += trace_packet(dir, has(MODEL_ONLY, dir))?
+        }
+    } else {
+        let model_only = args.len() == 2 && args[1] == "--model"
+        if args.len() != 1 && !model_only { fail .Usage { text: "usage: repo trace [DIR [--model]]" } }
+        problems = trace_packet(args[0], model_only)?
+    }
+    if problems != 0 { fail .Found }
+}
+
+/// Each folder of `specs` with a verdict table.
+fn packets_of() -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    let suffix = "/tla/check.tsv"
+    for path in files_below(["specs"])? {
+        if path.ends_with(suffix) { out.push(path[..path.len() - suffix.len()].clone()) }
+    }
+    out
+}
+
+fn trace_packet(dir: str, model_only: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let rows = rows_of("$dir/tla/check.tsv")?
+    let spec = rows[0].spec.clone()
+    let packet = Packet {
+        definitions: read_text("$dir/tla/$spec.tla")?,
+        rows,
+        mutations: if model_only { [] } else { mutations_of("$dir/tla/mutations.json")?.code },
+        model_only,
+    }
+    let laws: u64 = 0
+    let problems: Vec<str> = []
+    let cited: Vec<str> = []
+    for line in read_text("$dir/README.md")?.lines() {
+        if !is_law(line) { continue }
+        laws += 1
+        let law = Law { id: between(line, "- **", ".") ?? line[4..6].clone(), line: line.clone() }
+        law_problems(packet, law, mut cited, mut problems)?
+    }
+    if laws == 0 { problems.push("README.md: has no laws") }
+    for name in checked_names(read_text("$dir/tla/${spec.lower()}.cfg")?) {
+        if name != "TypeOK" && !has(cited, name) { problems.push("config: checks $name, which no law cites") }
+    }
+    for problem in problems { std.sys.Stdio.eprintln(problem) }
+    std.sys.Stdio.eprintln("trace $dir: $laws laws, ${problems.len()} problems")
+    problems.len()
+}
+
+struct Packet { definitions: str, rows: Vec<Row>, mutations: Vec<Mutation>, model_only: bool }
+struct Law { id: str, line: str }
+
+fn is_law(line: str) -> bool {
+    if !line.starts_with("- **") || line.len() < 6 { return false }
+    let letter = line.byte(4)
+    let digit = line.byte(5)
+    letter >= 'A' && letter <= 'Z' && digit >= '0' && digit <= '9'
+}
+
+/// Each name that the line writes between `key` and a backtick, in order.
+fn tokens_of(line: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = line.split(key)
+    for i in 1..parts.len() {
+        if find_from(parts[i], "`", 0) is .Some(end) { out.push(parts[i][..end].clone()) }
+    }
+    out
+}
+
+fn law_problems(packet: Packet, law: Law, mut cited: Vec<str>, mut problems: Vec<str>) needs { std.sys.Fs } fails { Fault } {
+    let id = law.id
+    let names = tokens_of(law.line, " Inv `")
+    for name in tokens_of(law.line, " Property `") { names.push(name.clone()) }
+    if names.is_empty() { problems.push("$id: names no invariant or property") }
+    for name in names {
+        cited.push(name.clone())
+        if !packet.definitions.contains("\n$name ==") { problems.push("$id: names $name, which the spec does not define") }
+    }
+    let planted = tokens_of(law.line, "`spec:")
+    if planted.is_empty() { problems.push("$id: names no spec mutation") }
+    for name in planted {
+        let suffix = "-mutation-${name.replace("_", "-")}"
+        if !packet.rows.any({ row => row.config.ends_with(suffix) }) {
+            problems.push("$id: spec mutation $name has no row in check.tsv")
+        }
+    }
+    if packet.model_only { return }
+    let bugs = tokens_of(law.line, "`code:")
+    if bugs.is_empty() { problems.push("$id: names no code mutation") }
+    for name in bugs {
+        if mutation_named(packet.mutations, name) is .None { problems.push("$id: code mutation $name is not in mutations.json") }
+    }
+    let tests = tokens_of(law.line, " Test `")
+    if tests.is_empty() { problems.push("$id: names no test"); return }
+    test_problems(packet, law, bugs, tests[0], mut problems)?
+}
+
+fn mutation_named(mutations: [Mutation], id: str) -> Option<Mutation> {
+    for m in mutations { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+/// Where a test is defined, the text that defines it, and what a check that runs it holds: one of
+/// the arguments `runs`.
+struct Place { file: str, holds: str, runs: Vec<str> }
+
+/// The place of a test, or `None` when its kind has none.
+fn test_place(kind: str, name: str) -> Option<Place> {
+    match kind {
+        "blood" => {
+            let parts = name.split("#")
+            if parts.len() != 2 { return .None }
+            let folder = std.path.parent(parts[0]) ?? ""
+            .Some(Place { file: "blood/${parts[0]}.blood", holds: "\ntest \"${parts[1]}\" ", runs: [folder] })
+        },
+        // A simulation with its own step, such as `sim-durability`, may run alone.
+        "sim" => .Some(Place { file: "tests/sim/$name.zig", holds: "", runs: ["sim", "sim-$name"] }),
+        "jsdiff" => {
+            let group = name.split("-")[0]
+            .Some(Place { file: "tests/js/$group.js", holds: "//@ $name\n", runs: ["-Djscase=$name"] })
+        },
+        "jsmod" => .Some(Place { file: "tests/js/modules.txt", holds: "=== $name\n", runs: ["-Djsmod-case=$name"] }),
+        "example" => .Some(Place { file: "examples/$name.zig", holds: "", runs: ["examples"] }),
+        _ => .None,
+    }
+}
+
+/// Whether a check runs the test `name` of a place. A Blood check may narrow its package by `-k`,
+/// which then has to match the test.
+fn runs_test(check: [str], place: Place, kind: str, name: str) -> bool {
+    if !check.any({ arg => has(place.runs, arg) }) { return false }
+    if kind != "blood" { return true }
+    for i in 1..check.len() {
+        if check[i - 1] == "-k" && !name.split("#")[1].contains(check[i]) { return false }
+    }
+    true
+}
+
+fn test_problems(packet: Packet, law: Law, bugs: [str], label: str, mut problems: Vec<str>) needs { std.sys.Fs } fails { Fault } {
+    let id = law.id
+    let .Some(colon) = find_from(label, ":", 0) else { problems.push("$id: test $label names no kind"); return }
+    let kind = label[..colon].clone()
+    let name = label[colon + 1..].clone()
+    let bug: Option<Mutation> = if bugs.is_empty() { .None } else { mutation_named(packet.mutations, bugs[0]) }
+    if kind == "lab" {
+        let excused = match bug { .Some(m) => !m.unreachable.is_empty(), .None => false }
+        if !excused { problems.push("$id: names lab test $label, but its code mutation is not marked unreachable") }
+        return
+    }
+    let .Some(place) = test_place(kind, name) else {
+        problems.push("$id: test $label is not a blood, sim, jsdiff, jsmod, or example test")
+        return
+    }
+    if !exists(place.file)? { problems.push("$id: test file ${place.file} does not exist"); return }
+    if !read_text(place.file)?.contains(place.holds) { problems.push("$id: names test $label, which does not exist") }
+    for each in bugs {
+        let .Some(m) = mutation_named(packet.mutations, each) else { continue }
+        if m.unreachable.is_empty() && !runs_test(m.check, place, kind, name) {
+            problems.push("$id: code mutation $each does not run its test in its check")
+        }
+    }
+}
+
+const KEYWORDS: [str; 8] = ["SPECIFICATION", "CONSTANTS", "CONSTRAINT", "INIT", "NEXT", "SYMMETRY", "VIEW", "CHECK_DEADLOCK"]
+
+/// The invariants and properties that a TLC config checks, each on its own line.
+fn checked_names(config: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for raw in config.lines() {
+        let line = raw.trim()
+        if line == "INVARIANTS" || line == "PROPERTIES" { inside = true; continue }
+        if line.is_empty() || has(KEYWORDS, words_of(line)[0]) { inside = false; continue }
+        if inside { out.push(line.clone()) }
+    }
+    out
+}
