@@ -50,7 +50,9 @@ sdk)
   cd "$root/bindings/zig"
   intl=false
   case $dir in *-intl) intl=true ;; esac
-  zig build install-test -Dlibrary="$work/library.a" -Dsqlite "-Dlib=${dir%-intl}" -Dintl=$intl --prefix "$work"
+  # The traced library has over 65,279 sections. LLD reads such an object, and the linker of a Debug
+  # build finds no symbol in it.
+  zig build install-test -Doptimize=ReleaseSafe -Dlibrary="$work/library.a" -Dsqlite "-Dlib=${dir%-intl}" -Dintl=$intl --prefix "$work"
   mv "$work/bin/sdk" "$out"
   ;;
 workers)

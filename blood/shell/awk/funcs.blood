@@ -255,6 +255,11 @@ priv fn Machine.bits(mut m: Machine, which: Builtin, args: [Item]) -> Value fail
     let y = to_bits(m.number_at(args, 1)?)
     if which == .Lshift { return count(x << std.num.min(y, 63)) }
     if which == .Rshift { return count(x >> std.num.min(y, 63)) }
+    // gawk parses these three with any count and refuses a short one when the call runs.
+    if args.len() < 2 {
+        let name = if which == .And { "and" } else if which == .Or { "or" } else { "xor" }
+        fail m.fatal([name, ": called with less than two arguments"])
+    }
     for k in 1..args.len() {
         let v = to_bits(m.number_at(args, k)?)
         x = if which == .And { x & v } else if which == .Or { x | v } else { x ^ v }

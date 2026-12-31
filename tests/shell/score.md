@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
+Matches bash 5.3: 8255/8255 (100.0%). Stderr also matches in 7911.
 
 `corpus shell tests/shell --update` writes this file.
 
@@ -11,7 +11,7 @@ Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 | oils | 2730 | 2730 | 100.0% | 2563 |
 | brush | 3641 | 3641 | 100.0% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1145 | 1145 | 100.0% | 1108 |
+| utils | 1148 | 1148 | 100.0% | 1111 |
 
 ## Categories
 
@@ -20,7 +20,7 @@ Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 | external | 164 | 164 | 100.0% | 164 |
 | filesystem | 274 | 274 | 100.0% | 269 |
 | interactive | 521 | 521 | 100.0% | 457 |
-| language | 6946 | 6946 | 100.0% | 6690 |
+| language | 6949 | 6949 | 100.0% | 6693 |
 | process | 347 | 347 | 100.0% | 328 |
 
 ## Source files by failures
@@ -313,7 +313,7 @@ Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 | utils/awk/basic | 33 | 33 | 100.0% | 33 |
 | utils/awk/errors | 4 | 4 | 100.0% | 2 |
 | utils/awk/functions | 16 | 16 | 100.0% | 16 |
-| utils/awk/fuzz | 2 | 2 | 100.0% | 1 |
+| utils/awk/fuzz | 3 | 3 | 100.0% | 2 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
 | utils/base64/basic | 16 | 16 | 100.0% | 16 |
 | utils/base64/fuzz | 1 | 1 | 100.0% | 1 |
@@ -379,7 +379,7 @@ Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 | utils/seq/basic | 27 | 27 | 100.0% | 27 |
 | utils/seq/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/seq/gen | 6 | 6 | 100.0% | 6 |
-| utils/shell/fuzz | 13 | 13 | 100.0% | 10 |
+| utils/shell/fuzz | 15 | 15 | 100.0% | 12 |
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/sleep/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |

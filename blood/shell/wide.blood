@@ -119,26 +119,42 @@ pub fn Wide.to_f64(a: Wide) -> f64 {
     if a.negative() { 0.0 - f } else { f }
 }
 
+/// Divides a number that is not negative by 10^9 in place, and returns the rest.
+priv fn Wide.shed(mut a: Wide) -> u64 {
+    let rest: u64 = 0
+    for k in 0u64..4 {
+        // Each half's quotient fits 32 bits, since the rest is less than the divisor.
+        let high = rest << 32 | a.w[3 - k] >> 32
+        let low = high % GROUP << 32 | a.w[3 - k] & 0xffffffff
+        a.w[3 - k] = high / GROUP << 32 | low / GROUP
+        rest = low % GROUP
+    }
+    rest
+}
+
+/// Nine digits.
+const GROUP: u64 = 1_000_000_000
+
 /// Appends a number that is not negative, at least `width` wide with zeros.
 pub fn Wide.push(a: Wide, mut out: Vec<u8>, width: u64) {
-    // Its digits in groups of 19, the last group first.
-    let base = wide(10_000_000_000_000_000_000)
-    let groups: Vec<u64> = []
+    // 2^255 has 77 digits. They come from the last one on.
+    let text = [0u8; 80]
+    let at: u64 = 80
     let left = a
     while !left.is_narrow() {
-        let parts = left.divided(base)
-        groups.push(parts.rest.w[0])
-        left = parts.quotient
+        let group = left.shed()
+        for _ in 0..9 {
+            at -= 1
+            text[at] = '0' + (group % 10).to_u8()
+            group /= 10
+        }
     }
-    let digits: Vec<u8> = []
-    digits.push_u64(left.w[0])
-    let length = digits.len() + 19 * groups.len()
-    for _ in length..std.num.max(width, length) { out.push('0') }
-    out.push_bytes(digits)
-    while groups.try_pop() is .Some(g) {
-        digits.clear()
-        digits.push_u64(g)
-        for _ in digits.len()..19 { out.push('0') }
-        out.push_bytes(digits)
+    let rest = left.w[0]
+    while rest > 0 || at == 80 {
+        at -= 1
+        text[at] = '0' + (rest % 10).to_u8()
+        rest /= 10
     }
+    for _ in 80 - at..std.num.max(width, 80 - at) { out.push('0') }
+    out.push_bytes(text[at..])
 }

@@ -48,3 +48,14 @@ bash -c 'case x in @(a|x)) echo yes;; esac'; echo $?
 
 #### an inner redirection truncates a file an outer one still writes
 { echo 12345; echo ab > o; echo z; } > o; od -c o
+
+#### a long option of complete, compgen and compopt
+for b in complete compgen compopt; do $b --x; echo $?; done
+complete ---; echo $?
+complete -a-; echo $?
+compgen -b-x; echo $?
+
+#### complete and compgen take a word with a plus as a name
+complete -W a +-x +o; echo $?
+complete -p +-x +o; echo $?
+compgen -W '+-x b' +-; echo $?
