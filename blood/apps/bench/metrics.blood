@@ -117,7 +117,7 @@ fn process_metrics(host: str, name: str, used: Usage, mut out: str) {
 fn shared_wasm(node: [str], mut out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
     let rows = rows("")?
     let argv = joined(node, ["shared", SNAP_CELL, SNAP_TEXT])
-    let used = measure(Launch { argv, talks: true }, { mut p => try {
+    let used = measure(Launch { argv, stdin: .Pipe }, { mut p => try {
         for row in rows {
             if row is .Write { p.child.close_stdin() } else if !(row is .Thaw) {
                 talk(mut p, row)?
@@ -149,7 +149,7 @@ fn isolated_wasm(node: [str], scratch: Scratch, mut out: str) needs { std.sys.Cl
             .Thaw => ["thaw", image.clone(), SNAP_TEXT],
             _ => [],
         }
-        let used = measure(Launch { argv: joined(node, extra), talks: true }, { mut p => try {
+        let used = measure(Launch { argv: joined(node, extra), stdin: .Pipe }, { mut p => try {
             talk(mut p, row)?
             p.child.close_stdin()
             p.expect_end()?

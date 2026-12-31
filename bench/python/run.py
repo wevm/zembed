@@ -58,7 +58,7 @@ def sample(bench, cmd):
     code = os.waitstatus_to_exitcode(status)
     digest = hashlib.sha256(b"".join(chunks) + b"\0" + str(code).encode()).hexdigest()
     with open(report) as handle:
-        cpu_us, rss = handle.read().split()
+        cpu_us, rss, _ = handle.read().split()
     return digest, wall * 1e3, int(cpu_us) / 1e3, int(rss) // 1024
 
 
