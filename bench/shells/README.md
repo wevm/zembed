@@ -4,16 +4,18 @@ These workloads compare Zembed's shell with just-bash, psh, bash 5.3 and dash. E
 
 ```sh
 # Record bash 5.3's results, compile the TypeScript SDK, then compare every shell ten times.
-zig build bench-shells -- --record /path/to/bash-5.3
+BIN=/tmp/zembed-programs
+bench/programs.sh "$BIN" shells
+"$BIN/bench" shells --record /path/to/bash-5.3
 pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
 cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 export ZEMBED_BENCH_PSH=../psh ZEMBED_BENCH_TS=/tmp/zembed-ts
-taskset -c 2,3 zig build bench-shells -- --bash /path/to/bash-5.3 \
+taskset -c 2,3 "$BIN/bench" shells --zembed "$BIN/bench-shell-host" --bash /path/to/bash-5.3 \
   --dash /usr/bin/dash --psh ../psh/target/release/psh --node "$(which node)" \
   --bun "$(which bun)" --psh-checkout ../psh --rounds 10 --samples bench/shells.csv
 # Trace memory and CPU over time, then rebuild the charts and tables.
 uv run --with matplotlib==3.11.2 python bench/shells/trace.py /tmp/zembed-shells \
-  zembed=native=zig-out/bin/bench-shell-host bash=native=/path/to/bash-5.3 \
+  zembed=native="$BIN/bench-shell-host" bash=native=/path/to/bash-5.3 \
   psh=native=../psh/target/release/psh zembed=node=node just-bash=node=node psh=node=node
 uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 ```
@@ -49,7 +51,7 @@ The imported cases keep each project's commands and inputs. Three changes apply 
 
 ## Fixture
 
-[`fixture.zig`](fixture.zig) writes 1,455 files from a fixed seed: a TypeScript project of 384 source files in 24 modules, tests and docs, a 40,000-line log, 8,000 JSON events, 20,000 CSV rows, just-bash's text input and its two find trees. Every byte is ASCII.
+[`fixture.blood`](../../blood/apps/bench/fixture.blood) writes 1,455 files from a fixed seed: a TypeScript project of 384 source files in 24 modules, tests and docs, a 40,000-line log, 8,000 JSON events, 20,000 CSV rows, just-bash's text input and its two find trees. Every byte is ASCII.
 
 ## Method
 
@@ -58,4 +60,4 @@ The imported cases keep each project's commands and inputs. Three changes apply 
 - **Warm starts.** The `-warm` cases create a fresh runtime again in a process that already ran one and report the median of the later runs.
 - **Checked results.** [`expected.txt`](expected.txt) holds the stdout length, SHA-256 and status of bash 5.3, which ran each case twice with equal results. A case that differs, or runs over 60 s, counts as failed, and the runner stops timing that shell on it.
 - **Rotation.** Each round rotates the first shell by round and case.
-- **Uphill.** `zig build shell-metrics` runs Zembed's native host on the 17 `metric` cases.
+- **Uphill.** `bench shells --metrics yes` runs Zembed's native host on the 17 `metric` cases.

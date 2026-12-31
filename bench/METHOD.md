@@ -29,24 +29,25 @@ IBEX="$PWD/../ibex/target/release/ibex"
 QJS="$PWD/../quickjs/qjs"
 
 # Collect twelve independent samples per row without probes.
-zig build -Doptimize=ReleaseSafe
-ZEMBED_SAMPLES="$PWD/bench/samples.csv" taskset -c 2 zig build bench -- \
-  --rounds 12 --djs "$DJS" --ibex "$IBEX" --qjs "$QJS"
+BIN=/tmp/zembed-programs
+bench/programs.sh "$BIN" cells
+taskset -c 2 "$BIN/bench" cells --zembed "$BIN/zembed-cell" --snap "$BIN/cell-snap" \
+  --rounds 12 --samples bench/samples.csv --djs "$DJS" --ibex "$IBEX" --qjs "$QJS"
 
 # Rebuild the charts and print the medians from the checked-in CSV files alone.
 uv run --with matplotlib==3.11.2 python bench/plot.py > bench/results.md
 python3 bench/summary.py javascript
 ```
 
-On current main, `zig build bench -- --format markdown --rounds 16 --djs "$DJS" --ibex "$IBEX" --qjs "$QJS"` prints the root README tables with ratios from one run.
+On current main, `bench cells --markdown yes --rounds 16` with the same engines prints the root README tables with ratios from one run.
 
 ## Compare like with like
 
-The [runner](cells.zig) rotates the first engine each round. Each script starts a fresh process. The file CLIs map `text` to `console.log(String(v))`. File creation precedes timing. zembed reads the same script through its JSON protocol. These numbers include the CLI and its transport.
+The [runner](../blood/apps/bench/rows.blood) rotates the first engine each round. Each script starts a fresh process. The file CLIs map `text` to `console.log(String(v))`. File creation precedes timing. zembed reads the same script through its JSON protocol. These numbers include the CLI and its transport.
 
-The runner rejects a failed process or a result that differs from the expected text after it trims file output. The [extra cases](workloads.zig) include [a four-batch window](batches.js), [64 buffers](pages.js) and 1,000 searches through a log line. Each buffer writes and reads one byte per 4 KiB page.
+The runner rejects a failed process or a result that differs from the expected text after it trims file output. The [cases](workloads.txt) include [a four-batch window](batches.js), [64 buffers](pages.js) and 1,000 searches through a log line. Each buffer writes and reads one byte per 4 KiB page.
 
-The [session driver](sessions.zig) keeps one process per sample. It checks every wait, tool input, output, store and yield flag. The host returns echoes in order for sequential calls and in reverse for parallel calls. Journal replay feeds the first cell's answers to the second.
+The [session driver](../blood/apps/bench/sessions.blood) keeps one process per sample. It checks every wait, tool input, output, store and yield flag. The host returns echoes in order for sequential calls and in reverse for parallel calls. Journal replay feeds the first cell's answers to the second.
 
 ## Read the data
 
@@ -106,7 +107,7 @@ The [sweep](heaps.md) measures zembed `780eaa2`. Eight rounds put each limit fir
 
 ```sh
 # Run 45 workloads at eight limits, then rebuild the tables from the CSV.
-ZEMBED_HEAPS="$PWD/bench/heaps.csv" taskset -c 2 zig build bench -- --rounds 8
+taskset -c 2 "$BIN/bench" heaps bench/heaps.csv --zembed "$BIN/zembed-cell" --rounds 8
 python3 bench/heaps.py > bench/heaps.md
 ```
 
@@ -227,7 +228,7 @@ Every call awaits a promise. Zembed, Node VFS, memfs and tmpfs return a new buff
 | RustPython | 0.6.0 | `cargo install rustpython --locked`, Rust 1.100.1 | `rustpython FILE` |
 | MicroPython | 1.29.0 | `make -C ports/unix MICROPY_PY_FFI=0`, GCC 14.2.0 | `micropython -X heapsize=128M FILE` |
 
-Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap. MicroPython's default heap of 2 MiB fails most workloads, so it runs with 128 MiB. [`python/usage.zig`](python/usage.zig) starts each command and reports its CPU and peak RSS. Linux counts the exec caller's resident set as a child's starting peak, so a Python runner would add its own 17 MiB to every sample.
+Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap. MicroPython's default heap of 2 MiB fails most workloads, so it runs with 128 MiB. [`bench usage`](../blood/apps/bench/usage.blood) starts each command and reports its CPU and peak RSS. Linux counts the exec caller's resident set as a child's starting peak, so a Python runner would add its own 17 MiB to every sample.
 
 ```sh
 # Install the rivals, build Zembed's host, then run five rounds on one core.
@@ -235,9 +236,9 @@ uv python install 3.14 pypy3.11
 cargo install rustpython --locked --root ../rp
 git clone --depth 1 -b v1.29.0 https://github.com/micropython/micropython ../mp
 make -C ../mp/ports/unix submodules && make -C ../mp/ports/unix MICROPY_PY_FFI=0
-zig build bench-python
-taskset -c 2 python3 bench/python/run.py --rounds 5 --samples bench/python.csv \
-  zembed=zig-out/bin/bench-python-host cpython="$(uv python find 3.14)" \
+bench/programs.sh "$BIN" python
+taskset -c 2 python3 bench/python/run.py --bench "$BIN/bench" --rounds 5 --samples bench/python.csv \
+  zembed="$BIN/bench-python-host" cpython="$(uv python find 3.14)" \
   pypy="$(uv python find pypy3.11)" rustpython=../rp/bin/rustpython \
   micropython="../mp/ports/unix/build-standard/micropython -X heapsize=128M"
 python3 bench/summary.py python
@@ -246,17 +247,19 @@ python3 bench/summary.py python
 ## Other measurements
 
 ```sh
-# Filter by name or compare the thirteen sessions with the CI reference.
-zig build bench -- --filter memory --rounds 5
-git worktree add --detach ../reference 70127847dfbd54e400569898edb430450827efd6
-(cd ../reference && zig build -Doptimize=ReleaseSafe)
-zig build bench -- --session-baseline ../reference/zig-out/bin/zembed-cell --rounds 12
+# Filter by name, or compare two builds in alternating rounds. The baseline here is the frozen Zig
+# engine of v0.46.1.
+"$BIN/bench" cells --zembed "$BIN/zembed-cell" --filter memory --rounds 5
+ZIG_BIN="$(tools/reference.sh)"
+taskset -c 2 "$BIN/bench" compare --rounds 12 --zembed "$BIN/zembed-cell" --snap "$BIN/cell-snap" \
+  --baseline "$ZIG_BIN/zembed-cell" --baseline-snap "$ZIG_BIN/cell-snap"
 
 # Measure lifecycle costs, compressed Wasm size, fleet memory and compiler time.
-taskset -c 2 zig build cell-metrics -Dcell-metrics-djs="$DJS" -Dcell-metrics-ibex="$IBEX"
-for n in 1 100 1000 10000; do taskset -c 2 zig build cell-memory -Dcells=$n; done
-zig build wasm
-taskset -c 2 node --no-warnings tests/migration/fleet.mjs zig-out/bin/zembed-cell.wasm 512
+bench/programs.sh "$BIN" wasm
+taskset -c 2 "$BIN/bench" metrics --zembed "$BIN/zembed-cell" --snap "$BIN/cell-snap" \
+  --djs "$DJS" --ibex "$IBEX" --wasm zembed="$BIN/zembed-cell.wasm"
+for n in 1 100 1000 10000; do taskset -c 2 "$BIN/bench" memory $n; done
+taskset -c 2 node --no-warnings tests/migration/fleet.mjs "$BIN/zembed-cell.wasm" 512
 taskset -c 2 zig build type-latency
 ```
 
@@ -264,7 +267,7 @@ The [output](measurements.txt) starts with the 12-round benchmark, then the sing
 
 Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
 
-CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `--session-baseline` requires at least nine rounds.
+CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `bench compare` applies that bound to every row, measures a row past it twice, and requires at least nine rounds.
 
 ## Reproduce the shell results
 
@@ -288,14 +291,15 @@ cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 pnpm --dir bench/shells install
 
 # Record bash's results, run ten rounds, trace four cases and rebuild the tables.
-zig build bench-shells -- --record "$PWD/bash53/bin/bash"
+bench/programs.sh "$BIN" shells
+"$BIN/bench" shells --record "$PWD/bash53/bin/bash"
 export ZEMBED_BENCH_PSH="$PWD/../psh" ZEMBED_BENCH_TS=/tmp/zembed-ts
-taskset -c 2,3 zig build bench-shells -- --bash "$PWD/bash53/bin/bash" --dash /usr/bin/dash \
+taskset -c 2,3 "$BIN/bench" shells --zembed "$BIN/bench-shell-host" --bash "$PWD/bash53/bin/bash" --dash /usr/bin/dash \
   --psh ../psh/target/release/psh --node "$(which node)" --bun "$(which bun)" \
   --psh-checkout ../psh --rounds 10 --samples bench/shells.csv
 zig build metric-tools
 taskset -c 2,3 python3 bench/shells/trace.py /tmp/zembed-shells \
-  zembed=native=zig-out/bin/bench-shell-host bash=native="$PWD/bash53/bin/bash" \
+  zembed=native="$BIN/bench-shell-host" bash=native="$PWD/bash53/bin/bash" \
   psh=native=../psh/target/release/psh zembed=node=node just-bash=node=node psh=node=node
 uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 ```

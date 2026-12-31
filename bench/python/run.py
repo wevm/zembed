@@ -1,8 +1,8 @@
 """Times each workload in bench/python/workloads on each Python, one fresh process per sample.
 
-zig build bench-python
-python3 bench/python/run.py --rounds 5 --samples bench/python.csv \
-    zembed=zig-out/bin/bench-python-host cpython=PATH pypy=PATH rustpython=PATH \
+bench/programs.sh /tmp/zembed-programs python
+python3 bench/python/run.py --bench /tmp/zembed-programs/bench --rounds 5 --samples bench/python.csv \
+    zembed=/tmp/zembed-programs/bench-python-host cpython=PATH pypy=PATH rustpython=PATH \
     micropython="PATH -X heapsize=128M"
 
 The reference engine, CPython by default, runs each workload once before timing, and its
@@ -23,17 +23,16 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT_S = 60
 TMP = tempfile.mkdtemp()
-USAGE = os.path.join(HERE, "..", "..", "zig-out", "bin", "bench-python-usage")
 
 
-def sample(cmd):
+def sample(bench, cmd):
     """Runs one sample, returning (digest, wall_ms, cpu_ms, rss_kib) or None.
 
     Linux records the exec caller's resident set as the child's starting peak, so
-    bench/python/usage.zig starts the child and reports its CPU and peak RSS.
+    `bench usage` starts the child and reports its CPU and peak RSS.
     """
     report = os.path.join(TMP, "usage")
-    cmd = [USAGE, report] + cmd
+    cmd = [bench, "usage", report] + cmd
     read_end, write_end = os.pipe()
     null = os.open(os.devnull, os.O_WRONLY)
     actions = [(os.POSIX_SPAWN_DUP2, write_end, 1), (os.POSIX_SPAWN_DUP2, null, 2),
@@ -65,6 +64,7 @@ def sample(cmd):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--bench", required=True, help="the program of blood/apps/bench")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--samples", default=os.path.join(HERE, "..", "python.csv"))
     parser.add_argument("--filter", default="")
@@ -76,7 +76,7 @@ def main():
     cases = sorted(f[:-3] for f in os.listdir(root) if f.endswith(".py") and options.filter in f)
     expected = {}
     for case in cases:
-        result = sample(dict(engines)[options.reference] + [os.path.join(root, case + ".py")])
+        result = sample(options.bench, dict(engines)[options.reference] + [os.path.join(root, case + ".py")])
         assert result is not None, case
         expected[case] = result[0]
     failed = set()
@@ -89,7 +89,7 @@ def main():
                 for name, cmd in engines[shift:] + engines[:shift]:
                     if (case, name) in failed:
                         continue
-                    result = sample(cmd + [os.path.join(root, case + ".py")])
+                    result = sample(options.bench, cmd + [os.path.join(root, case + ".py")])
                     ok = result is not None and result[0] == expected[case]
                     if not ok:
                         failed.add((case, name))
