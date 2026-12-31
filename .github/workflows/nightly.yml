@@ -112,6 +112,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: module
 
       - name: Restore images
         uses: ./.github/actions/outputs
@@ -155,7 +157,8 @@ jobs:
           path: programs.tar
           retention-days: 1
 
-  # The C runtime of the extensions takes half of a module's build, which has 7 minutes with its cases.
+  # A module with C extensions takes three jobs of 7 minutes: the C runtime's objects, the link, and in
+  # `linux` the packing with the cases.
   capi-objects:
     name: Linux · C API objects
     runs-on: ubuntu-24.04
@@ -184,13 +187,51 @@ jobs:
           path: objects.tar
           retention-days: 1
 
+  capi-module:
+    name: Linux · C API module
+    needs: [images, capi-objects]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          zig: capi-module
+
+      - name: Restore images
+        uses: ./.github/actions/outputs
+        with:
+          names: images
+
+      - name: Download objects
+        uses: actions/download-artifact@v4
+        with:
+          name: capi-objects
+
+      - name: Unpack objects
+        run: tar -xf objects.tar
+
+      - name: Link module
+        run: repo run capi:module
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: capi-module
+          path: /tmp/zembed-capi/raw.wasm
+          retention-days: 1
+
   # The Linux suites outside Verify, one per job: the committed fuzz corpora and the recordings of
   # v0.46.1, every Intl parity case, the Wasm hosts, the libraries of each image, the size budgets, and the C
   # API bridge: in process, with its runtime, then end to end through a native core's C ABI and a wasm
   # core's TypeScript SDK.
   linux:
     name: Linux · ${{ matrix.name }}
-    needs: [outputs, core, programs, capi-objects]
+    needs: [outputs, core, programs, capi-module]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     strategy:
@@ -205,7 +246,7 @@ jobs:
           - { name: C API, group: 'test:pyext', outputs: images }
           - { name: C API runtime, group: 'test:pyext:rt', outputs: images }
           - { name: C API core, group: 'test:capi:native', outputs: images }
-          - { name: C API wasm, group: 'test:capi:wasm', outputs: images }
+          - { name: C API wasm, group: 'test:capi:linked', outputs: images }
           - { name: custom image, group: 'test:image', outputs: '{images,core-*,image-native,image-core}' }
     timeout-minutes: 7
 
@@ -224,15 +265,12 @@ jobs:
           names: ${{ matrix.outputs }}
           programs: 'true'
 
-      - name: Download objects
-        if: matrix.group == 'test:capi:wasm'
+      - name: Download module
+        if: matrix.group == 'test:capi:linked'
         uses: actions/download-artifact@v4
         with:
-          name: capi-objects
-
-      - name: Unpack objects
-        if: matrix.group == 'test:capi:wasm'
-        run: tar -xf objects.tar
+          name: capi-module
+          path: /tmp/zembed-capi
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5

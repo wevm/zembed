@@ -12,8 +12,8 @@
 # holds, and for Python `tools/images.sh python`. An Intl image takes `english`, since a host
 # supplies the other locales. The script needs BLOOD_CC, zig and wasm-opt 133 on the machine, and
 # LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes about two minutes. ZEMBED_RAW
-# names a file that receives the linked module with its symbol names, before wasm-opt and the
-# packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
+# names a file that receives the linked module with its symbol names, before tools/wasm/pack.sh. With
+# it, an OUT of `-` ends the build there. ZEMBED_LINK_DIR names a directory that keeps what link.zig writes.
 #
 # ZEMBED_PY_EXT names a directory of C extensions that `core-py` links into Python
 # (tools/pyext/apply.sh).
@@ -27,7 +27,11 @@ usage() { echo "usage: tools/wasm/build.sh KIND OUT" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
-case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
+case $2 in
+-) [ -n "${ZEMBED_RAW:-}" ] || usage; out= ;;
+/*) out=$2 ;;
+*) out=$PWD/$2 ;;
+esac
 # A release's BLOOD_CPU=generic is for native code. Here it would add 111 KB to the cell.
 unset BLOOD_CPU
 case $1 in
@@ -89,11 +93,11 @@ fi
 
 # link.zig links the module, and optimizes the whole program a second time.
 export BLOOD_WASM_LD="$tree/wasm-ld" ZEMBED_LINK_DIR="${ZEMBED_LINK_DIR:-$work}" ZEMBED_LINK_EXPORTS="$work/exports"
-zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin="$BLOOD_WASM_LD"
+zig build-exe -OReleaseSafe --cache-dir "${ZIG_GLOBAL_CACHE_DIR:-$work/zig}/link" "$tools/link.zig" -femit-bin="$BLOOD_WASM_LD"
 "$BLOOD_WASM_LD" --self-test
 # The program that packs the module builds beside it, which takes the longest.
 packer=
-if [ -z "${ZEMBED_LINK_ARCHIVE:-}" ]; then
+if [ -n "$out" ] && [ -z "${ZEMBED_LINK_ARCHIVE:-}" ]; then
   (cd "$root" && blood build src/apps/wasm_pack --release -o "$work/wasm_pack") >"$work/packer" 2>&1 &
   packer=$!
 fi
@@ -105,21 +109,6 @@ if [ -n "${ZEMBED_LINK_ARCHIVE:-}" ]; then
   exit
 fi
 
-# The flags include the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
-# object lies in the lowest 1,024 bytes. Flat code lays out its blocks again, which saves 5,700 bytes
-# of the cell. Binaryen cannot flatten the exception handlers of the C extensions.
-if [ -z "$extensions" ]; then set -- --flatten --rereloop; else set -- --enable-exception-handling; fi
-"${WASM_OPT:-wasm-opt}" "$@" -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
-  --enable-call-indirect-overlong --enable-extended-const --enable-multivalue --enable-mutable-globals \
-  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
-  --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
-
-# wasm_pack compresses the data segments and makes `zcc_unpack` the start function.
-wait "$packer" || { cat "$work/packer" >&2; exit 1; }
-"$work/wasm_pack" 16777216 "$work/small.wasm" "$work/packed.wasm"
-
-# pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core. It
-# does not read exception handlers.
-[ -z "$extensions" ] || { mv "$work/packed.wasm" "$out"; exit; }
-zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- --self-test
-zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- "$work/packed.wasm" "$out"
+[ -z "$packer" ] || wait "$packer" || { cat "$work/packer" >&2; exit 1; }
+[ -n "$packer" ] || exit 0
+ZEMBED_PY_EXT=$extensions ZEMBED_WASM_PACK="$work/wasm_pack" "$tools/pack.sh" "$work/raw.wasm" "$out"

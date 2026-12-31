@@ -8,7 +8,7 @@ namespace repo
 
 struct Group { name: str, about: str, script: str }
 
-const GROUPS: [Group; 83] = [
+const GROUPS: [Group; 85] = [
     // Repository.
     Group { name: "mutate", about: "Plant each bug against the Blood check it names. Takes the options of `repo mutate`", script: "@linked; repo mutate specs/*/*/tla/mutations.json specs/javascript/018-cells/dst/mutations.json tests/sim/*.mutations.json \"$$@\"" },
     Group { name: "abi", about: "Write each SDK's codes, names and bounds from the contract", script: "repo abi" },
@@ -30,7 +30,9 @@ const GROUPS: [Group; 83] = [
     Group { name: "test:pyext", about: "Run the tests of the C API bridge on its extension", script: "tools/pyext/test.sh" },
     Group { name: "test:pyext:rt", about: "Compare the C runtime with the host's libc, natively and on Wasm", script: "zig build --build-file tools/pyext/build.zig --cache-dir .zig-cache -Droot=\"$$PWD\" test" },
     Group { name: "test:capi:native", about: "Run the C API cases through the C ABI", script: "@linked; export ZEMBED_PY_EXT=\"$$PWD/tests/python/capi/ext\"; mkdir -p /tmp/zembed-capi; tools/release.sh \"$$(uname -m)-unknown-linux-gnu\" /tmp/zembed-capi/libzembedcore.a; (cd bindings/zig; zig build test-capi -Dlibrary=/tmp/zembed-capi/libzembedcore.a)" },
-    Group { name: "test:capi:wasm", about: "Run the C API cases through the TypeScript SDK", script: "@linked; export ZEMBED_PY_EXT=\"$$PWD/tests/python/capi/ext\"; mkdir -p /tmp/zembed-capi; (cd bindings/ts; pnpm install --frozen-lockfile); tools/wasm/build.sh core-py /tmp/zembed-capi/zembed-core-py.wasm; node --no-warnings --import ./bindings/ts/scripts/resolve.ts bindings/ts/test/capi.ts /tmp/zembed-capi/zembed-core-py.wasm tests/python/capi/cases bindings/ts/src" },
+    Group { name: "capi:module", about: "Link the module of the C API cases", script: "@linked; export ZEMBED_PY_EXT=\"$$PWD/tests/python/capi/ext\"; mkdir -p /tmp/zembed-capi; ZEMBED_RAW=/tmp/zembed-capi/raw.wasm tools/wasm/build.sh core-py -" },
+    Group { name: "test:capi:linked", about: "Pack that module, and run the C API cases through the TypeScript SDK", script: "@linked; export ZEMBED_PY_EXT=\"$$PWD/tests/python/capi/ext\"; (cd bindings/ts; pnpm install --frozen-lockfile); tools/wasm/pack.sh /tmp/zembed-capi/raw.wasm /tmp/zembed-capi/zembed-core-py.wasm; node --no-warnings --import ./bindings/ts/scripts/resolve.ts bindings/ts/test/capi.ts /tmp/zembed-capi/zembed-core-py.wasm tests/python/capi/cases bindings/ts/src" },
+    Group { name: "test:capi:wasm", about: "Link that module and run its cases", script: "@capi:module; @test:capi:linked" },
     Group { name: "test:capi", about: "Run the C API cases on both hosts", script: "@test:capi:native; @test:capi:wasm" },
     Group { name: "conform", about: "Build the program that runs the recorded suites, or copy it from ZEMBED_PROGRAMS", script: "@linked; if [ -n \"$${ZEMBED_PROGRAMS:-}\" ]; then cp \"$$ZEMBED_PROGRAMS/conform\" /tmp/conform; else t=; [ \"$$(uname -s)\" != Linux ] || t=\"--target $$(uname -m)-unknown-linux-musl\"; blood build src/apps/conform --release $$t -o /tmp/conform; fi" },
     Group { name: "corpus", about: "Build the program that runs the shell and Python corpora, or copy it", script: "@linked; if [ -n \"$${ZEMBED_PROGRAMS:-}\" ]; then cp \"$$ZEMBED_PROGRAMS/corpus\" /tmp/corpus; else blood build src/apps/corpus --release -o /tmp/corpus; fi" },
