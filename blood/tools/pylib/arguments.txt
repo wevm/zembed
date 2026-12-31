@@ -1,0 +1,56 @@
+kinds any small int word str str_or_none small_or_none bytes text list list_or_none sequence tuple_or_none dict set table bytearray class function code generator enumerate traceback_or_none
+bits_float any small
+box class any
+bytearray_set bytearray bytes
+bytearray_splice bytearray small small bytes
+bytes_from_list sequence
+candidates table word
+class_body function any
+class_dict class
+class_dict_del class str
+class_dict_set class str any
+class_layout class
+clock_ns any
+code_lines code
+code_make any
+code_parts code
+code_replace code str_or_none str_or_none str_or_none small_or_none small_or_none tuple_or_none tuple_or_none tuple_or_none
+csv_join list any list_or_none
+dict_delete_hashed dict any word
+dict_get_hashed dict any word any
+dict_set_hashed dict any any word
+enumerate_make class any int
+enumerate_take enumerate any
+exc_attrs any
+float_bits any small
+float_from_str text
+fn_cache_annotations function dict
+forget_module str
+gc_finalize_done
+gen_close generator
+gen_state generator
+import_step any any any any
+int_from_str any any
+is_library any
+library_code any
+library_names
+list_set_items list sequence
+lookup any str any
+range_raw int int int int
+run_python any any any bytes any any
+set_abstract class any
+set_add_hashed set any word
+set_discard_hashed set any word
+sort list list_or_none any
+spawn_env
+stdlib_code any
+stdlib_kind any
+sum_items any any
+tp_name any
+traceback_entries traceback_or_none
+unbox any
+urandom any
+weak_get any
+weak_new any
+weakrefable any
+write small text
