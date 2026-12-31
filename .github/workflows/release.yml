@@ -413,6 +413,7 @@ jobs:
         uses: ./.github/actions/tools
         with:
           blood: 'false'
+          zig: package
 
       - name: Install Node
         uses: actions/setup-node@v4

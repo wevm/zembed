@@ -232,6 +232,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: binding
 
       - name: Restore outputs
         uses: ./.github/actions/outputs
@@ -407,6 +409,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: benchmarks
 
       - name: Restore outputs
         uses: ./.github/actions/outputs

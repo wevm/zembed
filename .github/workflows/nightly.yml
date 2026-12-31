@@ -173,6 +173,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: ${{ (contains(matrix.group, 'capi') || contains(matrix.group, 'pyext')) && 'capi' || '' }}
 
       - name: Restore outputs
         uses: ./.github/actions/outputs
@@ -222,6 +224,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: ${{ matrix.name == 'SDK' && 'binding' || matrix.name == 'benchmarks' && 'benchmarks' || '' }}
 
       - name: Restore outputs
         uses: ./.github/actions/outputs
@@ -354,6 +358,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: binding
 
       - name: Restore outputs
         uses: ./.github/actions/outputs
@@ -486,6 +492,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: ${{ matrix.kind == 'sdk' && 'binding' || '' }}
 
       - name: Restore images
         uses: ./.github/actions/outputs
@@ -1120,6 +1128,8 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
+        with:
+          zig: benchmarks
 
       # The packs that .agents/uphill/uphill.yaml pins install their linters with Bun.
       - name: Install Node

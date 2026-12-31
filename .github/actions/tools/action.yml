@@ -13,6 +13,9 @@ inputs:
   tla:
     description: Whether to install tla2tools.jar for the models.
     default: 'false'
+  zig:
+    description: The cache of a job that runs `zig build` or `zig fetch`. Jobs of one name share it.
+    default: ''
 
 runs:
   using: composite
@@ -33,9 +36,11 @@ runs:
         echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
       shell: bash
 
-    # Zig builds its build runner for the host CPU, which differs between runners of one label,
-    # and a cold build runner costs about 90 s. Every job on one CPU model shares one cache of it.
+    # Zig builds its build runner for the host CPU, which differs between runners of one label, and a
+    # cold one costs about 90 s. The jobs of one name on one CPU model share a cache of it. A job
+    # without a name would save an empty cache under their key.
     - name: Name CPU
+      if: inputs.zig
       id: cpu
       run: |
         if [ "$RUNNER_OS" = macOS ]; then model=$(sysctl -n machdep.cpu.brand_string)
@@ -45,10 +50,14 @@ runs:
       shell: bash
 
     - name: Cache build runner
+      if: inputs.zig
       uses: actions/cache@v4
       with:
-        key: zig-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
-        path: ${{ runner.temp }}/zig-global
+        key: zig-${{ inputs.zig }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
+        # `p` holds the packages that a job fetched.
+        path: |
+          ${{ runner.temp }}/zig-global/*
+          !${{ runner.temp }}/zig-global/p
 
     # A job that times out on a cold cache never saves one, so the compiler has a cache of its own.
     - name: Cache Blood
