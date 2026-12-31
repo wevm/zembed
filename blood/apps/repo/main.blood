@@ -20,6 +20,9 @@ const USAGE: str = """
     usage: repo COMMAND
 
       abi [CONTRACT ROOT] [--check]   write each table of src/abi/contract.blood, or compare them
+      tidy                            check layering, banned calls, prose, Intl tables and mutations
+      trace [DIR [--model]]           match the laws of one packet, or of each, with their checks
+      tlc JAVA JAR [CONFIG...]        model-check the packets, or only these configs of check.tsv
     """
 
 fn message_of(fault: Fault) -> str {
@@ -37,6 +40,9 @@ fn dispatch(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fa
     let rest = args[1..]
     match args[0] {
         "abi" => abi(rest)?,
+        "tidy" => tidy(rest)?,
+        "trace" => trace(rest)?,
+        "tlc" => tlc(rest)?,
         _ => fail .Usage { text: USAGE },
     }
 }

@@ -1,0 +1,112 @@
+// The rules of `repo tidy` for Markdown: prose, the shape of a spec and the README.
+namespace repo
+
+/// Whether a path is the README of a numbered spec, such as specs/core/002-volume/README.md.
+fn is_chapter(path: str) -> bool {
+    let parts = path.split("/")
+    let n = parts.len()
+    n > 2 && parts[0] == "specs" && parts[n - 1] == "README.md" && parts[n - 2].byte(0) >= '0' && parts[n - 2].byte(0) <= '9'
+}
+
+fn sections_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() { if line.starts_with("## ") { out.push(line.clone()) } }
+    out
+}
+
+/// The line without its inline code, so `a; b` between backticks is no prose.
+fn prose_of(line: str) -> str {
+    let parts = line.split("`")
+    let out = ""
+    for i in 0..parts.len() { if i % 2 == 0 { out.push(parts[i]) } }
+    out
+}
+
+/// Checks the prose of a document and, for a spec, its sections against `template`'s. The first
+/// section out of order ends the check, since each one after it would fail too.
+fn prose_problems(path: str, text: str, template: Option<Vec<str>>, mut problems: Vec<str>) {
+    let number: u64 = 0
+    let fenced = false
+    let expected = template ?? []
+    let next: u64 = 0
+    for line in text.lines() {
+        number += 1
+        if line.trim().starts_with("```") { fenced = !fenced; continue }
+        if fenced { continue }
+        if template.is_some() && line.starts_with("## ") {
+            let section = if next < expected.len() { expected[next].clone() } else { "end of specs/template.md" }
+            next += 1
+            if section != line { report(mut problems, path, number, section, line); return }
+        }
+        let prose = prose_of(line)
+        if prose.contains("\u{2014}") { report(mut problems, path, number, "no em dashes in prose", "\u{2014}") }
+        if prose.contains(";") { report(mut problems, path, number, "no semicolons in prose", ";") }
+    }
+    if next < expected.len() { report(mut problems, path, number, expected[next], "end of spec") }
+}
+
+const SECTIONS: [str; 5] = ["Overview", "Quick Prompt", "Usage", "Installation", "Tools"]
+const USAGES: [str; 4] = ["TypeScript", "Zig", "Rust", "Swift"]
+
+fn shape_problems(readme: str, mut problems: Vec<str>) {
+    let path = "README.md"
+    let number: u64 = 0
+    let section = ""
+    let examples: u64 = 0
+    let fenced = false
+    for line in readme.lines() {
+        number += 1
+        if line.starts_with("```") {
+            if !fenced && section == "Tools" && line.len() > 3 { examples += 1 }
+            fenced = !fenced
+            if fenced && examples == 2 {
+                report(mut problems, path, number, "a tool shows one example; move the rest to its guide in site", line)
+            }
+            continue
+        }
+        if fenced { continue }
+        if line.starts_with("## ") {
+            section = line[3..].clone()
+            if !has(SECTIONS, section) {
+                report(mut problems, path, number, "the README holds Overview, Quick Prompt, Usage, Installation and Tools", line)
+            }
+        } else if line.starts_with("### ") {
+            examples = 0
+            if section == "Usage" && !has(USAGES, line[4..]) {
+                report(mut problems, path, number, "Usage shows one example per SDK; put guides in site", line)
+            }
+        }
+    }
+}
+
+/// Checks each example of the README alone: setup in an earlier block does not carry over. Each text
+/// of `programs` starts with a line feed, so a block matches whole lines.
+fn example_problems(readme: str, programs: [str], mut problems: Vec<str>) {
+    let number: u64 = 0
+    let language = ""
+    let start: u64 = 0
+    let body = ""
+    let open = false
+    for line in readme.lines() {
+        number += 1
+        if !line.starts_with("```") {
+            if open { body.push("$line\n") }
+            continue
+        }
+        if !open {
+            open = true
+            language = line[3..].trim().clone()
+            start = number
+            body = "\n"
+            continue
+        }
+        open = false
+        if language == "ts" && !body.contains("Runtime.create(") {
+            report(mut problems, "README.md", start, "include Runtime.create here", language)
+        }
+        if language != "zig" { continue }
+        let found = false
+        for program in programs { found = found || program.contains(body) }
+        if !found { report(mut problems, "README.md", start, "a README example is lines of a program in examples", language) }
+    }
+}

@@ -1,0 +1,83 @@
+// The rules of `repo tidy` on small inputs, each beside an input that breaks it.
+namespace repo
+
+fn found_in(check: |mut Vec<str>|) -> Vec<str> {
+    let problems: Vec<str> = []
+    check(mut problems)
+    problems
+}
+
+test "tidy: a package outside apps is pure, and only C libraries declare ffi" {
+    let pure = "Package {\n    caps: []\n}\n"
+    assert found_in({ mut p => package_problems("blood/js/package.blood", pure, mut p) }).is_empty()
+    assert found_in({ mut p => package_problems("blood/js/package.blood", "Package {\n    caps: [.Fs]\n}\n", mut p) }).len() == 1
+    assert found_in({ mut p => package_problems("blood/js/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).len() == 1
+    assert found_in({ mut p => package_problems("blood/pages/package.blood", "caps: []\nffi: Ffi {}\n", mut p) }).is_empty()
+    assert found_in({ mut p => package_problems("blood/apps/repo/package.blood", "caps: [.Fs]\n", mut p) }).is_empty()
+}
+
+test "tidy: only the C boundary takes Unsafe, outside comments and strings" {
+    let line = "fn f() needs { std.Unsafe } {}\n"
+    assert found_in({ mut p => blood_problems("blood/js/a.blood", line, mut p) }).len() == 1
+    assert found_in({ mut p => blood_problems("blood/capi/a.blood", line, mut p) }).is_empty()
+    assert found_in({ mut p => blood_problems("blood/js/a.blood", "// std.Unsafe\n", mut p) }).is_empty()
+    assert code_of("let x = \"//\" // y") == "let x = \"//\" // y"
+    assert found_in({ mut p => blood_problems("blood/shell/a.blood", "@export(\"x\")\n", mut p) }).len() == 1
+}
+
+test "tidy: the Zig binding uses no removed API and marks each anyerror" {
+    let at = "bindings/zig/src/a.zig"
+    assert found_in({ mut p => zig_problems(at, "const x = @intFromEnum(y);\n", mut p) }).len() == 1
+    assert found_in({ mut p => zig_problems(at, "// @intFromEnum(y)\n", mut p) }).is_empty()
+    assert found_in({ mut p => zig_problems(at, "fn f() anyerror!void {}\n", mut p) }).len() == 1
+    assert found_in({ mut p => zig_problems(at, "fn f() anyerror!void {} // tidy: vtable\n", mut p) }).is_empty()
+    assert found_in({ mut p => zig_problems(at, "if (e == @field(anyerror, name)) {}\n", mut p) }).is_empty()
+    assert found_in({ mut p => zig_problems(at, "fn f(e: anyerror) bool { return e == @field(anyerror, n); }\n", mut p) }).len() == 1
+}
+
+fn prose_count(text: str, template: Option<Vec<str>>) -> u64 {
+    found_in({ mut p => prose_problems("a.md", text, template, mut p) }).len()
+}
+
+fn example_count(text: str) -> u64 {
+    let programs: Vec<str> = ["\nconst a = 1;\nconst b = 2;\n"]
+    found_in({ mut p => example_problems(text, programs, mut p) }).len()
+}
+
+test "tidy: prose holds no semicolon or em dash outside code" {
+    assert prose_count("One; two.\n", .None) == 1
+    assert prose_count("One \u{2014} two.\n", .None) == 1
+    assert prose_count("One `a; b`.\n\n```\na; b\n```\n", .None) == 0
+    assert prose_count("```\na\n```\nOne; two.\n", .None) == 1
+}
+
+test "tidy: a spec holds the template's sections in order" {
+    let template: Vec<str> = ["## Laws", "## References"]
+    assert prose_count("## Laws\n## References\n", .Some(template.clone())) == 0
+    assert prose_count("## References\n## Laws\n", .Some(template.clone())) == 1
+    assert prose_count("## Laws\n", .Some(template.clone())) == 1
+    assert prose_count("## Laws\n## References\n## More\n", .Some(template.clone())) == 1
+}
+
+test "tidy: a README example is whole lines of one program" {
+    assert example_count("```zig\nconst b = 2;\n```\n") == 0
+    assert example_count("```zig\nt b = 2;\n```\n") == 1
+    assert example_count("```ts\nrun()\n```\n") == 1
+    assert example_count("```ts\nRuntime.create()\n```\n") == 0
+}
+
+test "tidy: an Intl table states its sum and its tag" {
+    let bytes: Vec<u8> = []
+    while bytes.len() < 100 { bytes.push(0) }
+    let magic = "ZINT"
+    for i in 0..4 { bytes[i] = magic.byte(i) }
+    bytes[6] = 1
+    bytes[24] = 'd'
+    bytes[25] = 'e'
+    let sum = std.crypto.sha256(bytes[96..])
+    for i in 0..32 { bytes[40 + i] = sum[i] }
+    assert found_in({ mut p => table_problems("data/de.zint", bytes, mut p) }).is_empty()
+    assert found_in({ mut p => table_problems("data/fr.zint", bytes, mut p) }).len() == 1
+    bytes[98] = 1
+    assert found_in({ mut p => table_problems("data/de.zint", bytes, mut p) }).len() == 1
+}
