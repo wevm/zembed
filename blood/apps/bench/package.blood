@@ -1,0 +1,7 @@
+/// The program `bench`, which measures the speed, memory and size of Zembed's programs.
+Package {
+    name: "bench"
+    entry: "bench.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+}

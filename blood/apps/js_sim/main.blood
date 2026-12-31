@@ -1,0 +1,6 @@
+/// The program `js_sim`, which draws JavaScript programs and runs them under drawn schedules.
+namespace js_sim
+
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("js_sim: no command yet")
+}

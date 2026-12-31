@@ -1,0 +1,7 @@
+/// The program `corpus`, which runs the shell and Python cases against their recorded answers.
+Package {
+    name: "corpus"
+    entry: "corpus.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+}

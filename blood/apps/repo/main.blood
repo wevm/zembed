@@ -1,0 +1,6 @@
+/// The program `repo`, which checks and generates the repository's own files.
+namespace repo
+
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("repo: no command yet")
+}

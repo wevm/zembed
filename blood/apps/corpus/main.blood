@@ -1,0 +1,6 @@
+/// The program `corpus`, which runs the shell and Python cases against their recorded answers.
+namespace corpus
+
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("corpus: no command yet")
+}

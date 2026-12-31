@@ -1,0 +1,7 @@
+/// The program `js_sim`, which draws JavaScript programs and runs them under drawn schedules.
+Package {
+    name: "js_sim"
+    entry: "js_sim.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+}

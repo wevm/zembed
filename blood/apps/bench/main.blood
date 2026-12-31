@@ -1,0 +1,6 @@
+/// The program `bench`, which measures the speed, memory and size of Zembed's programs.
+namespace bench
+
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bench: no command yet")
+}

@@ -1,0 +1,7 @@
+/// The program `repo`, which checks and generates the repository's own files.
+Package {
+    name: "repo"
+    entry: "repo.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+}

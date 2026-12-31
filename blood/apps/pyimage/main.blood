@@ -92,15 +92,21 @@ fn probed(move m: python.Machine) -> Probed fails { Fault } {
     Probed { out: m.vm.stdout.clone(), fuel: m.vm.fuel }
 }
 
+/// The image of a machine that ran nothing. Only an extension leaves a machine without one.
+fn written(m: python.Machine) -> Vec<u8> fails { Fault } {
+    let .Some(image) = m.write_image() else { fail .Boot }
+    image
+}
+
 /// The checked image.
 fn record() -> Vec<u8> fails { Fault } {
     let first = booted(options())?
-    let image = first.write_image()
+    let image = written(first)?
     let other = booted(elsewhere())?
-    if other.write_image() != image { fail .HostDependent }
+    if written(other)? != image { fail .HostDependent }
     if !refuses_changes(image) { fail .StaleAccepted }
     let restored = python.Machine.restore(options(), image) catch { _ => { fail .Restore } }
-    if restored.write_image() != image { fail .StateMismatch }
+    if written(restored)? != image { fail .StateMismatch }
     let a = probed(first)?
     let b = probed(restored)?
     if a.out != b.out || a.fuel != b.fuel || a.out.is_empty() { fail .ProbeMismatch }
