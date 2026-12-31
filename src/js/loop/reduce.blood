@@ -12,6 +12,7 @@ fn item_at(vm: js.Vm, at: u32, i: u32) -> js.Value { js.Value { raw: vm.heap.u64
 
 /// Fuses a counted reduction when the induction variable alone selects each input. A whole slice
 /// can borrow the view: no operation in this block calls JavaScript, allocates or mutates it.
+@inline(never)
 fn reduce(mut vm: js.Vm, mut l: Block) -> bool {
     let n = l.n
     if n == 3 && l.projection.on { return reduce_field(mut vm, mut l) }

@@ -284,6 +284,7 @@ priv fn map_case(mut vm: js.Vm, this: js.Value, upper: bool) -> js.Value fails {
 /// The case mapping of narrow string `s` when all its units are ASCII, whose mapping keeps one
 /// unit each and stays narrow. None for any other string. A string the mapping leaves unchanged
 /// maps to itself, since a string value has no identity a program can observe.
+@inline(never)
 priv fn map_ascii(mut vm: js.Vm, s: u32, upper: bool) -> Option<u32> fails { js.Error } {
     if vm.heap.is_wide(s) { return .None }
     // The letters the mapping changes: `lo` through `lo + 25`.

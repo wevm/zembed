@@ -611,7 +611,7 @@ blood$js_js.trace.evaluate *
 blood$js_js.trace.Trace.op
 blood$js_js.trace.Trace.dynamic
 blood$js_js.gc.collect
-blood$js_js.gc.compact_heap
+blood$js_js.gc.compact_heap *
 blood$js_js.Vm.ready_marks
 blood$js_js.liveness.prune
 blood$js_js.liveness.slot
@@ -670,6 +670,7 @@ blood$std.reindex_finish
 blood$std.reindex_index
 blood$js_js.strings.native
 blood$js_js.strings.find *
+blood$scan_scan.find_dense *
 blood$std.seek_slow
 blood$js_js.loop.read_leaf
 blood$js_js.loop.Block.call_record
@@ -680,7 +681,7 @@ blood$std.find_byte_far
 blood$js_js.compiler.if_branch
 blood$js_js.run.pop_now
 blood$js_js.run.quiet
-blood$js_js.array_loop.resume_loop
+blood$js_js.array_loop.resume_loop *
 blood$js_js.loop.Block.string_table
 blood$js_js.loop.method_value
 blood$js_js.loop.Block.evaluate *
@@ -825,10 +826,10 @@ blood$js_js.Vm.set_length
 blood$js_js.Vm.settle_holes *
 blood$js_js.Heap.put_u64
 blood$js_js.regexp.group_count
-blood$js_js.json.quote_latin1
-blood$js_js.json.put_heap
-blood$js_js.json.claim_units
-blood$js_js.natives.remove_at
+blood$js_js.json.quote_latin1 *
+blood$js_js.json.put_heap *
+blood$js_js.json.claim_units *
+blood$js_js.natives.remove_at *
 blood$js_js.natives.get
 blood$js_js.natives.find
 blood$js_js.loop.square_sum
@@ -967,8 +968,8 @@ blood$js_js.builtins.set_named
 blood$js_js.natives.constructor_of
 blood$js_js.natives.promise_species
 blood$js_js.natives.perform_then
-blood$js_js.json.quoted_escape
-blood$js_js.json.put_text
+blood$js_js.json.quoted_escape *
+blood$js_js.json.put_text *
 blood$js_js.promise.call_job
 blood$js_js.promise.call_direct
 blood$js_js.natives.new_error_of
@@ -1219,3 +1220,5 @@ blood$js_js.uri.unescape_into *
 blood$js_js.mappings.change_case *
 blood$js_js.natives.cbrt *
 blood$js_js.web.digit *
+blood$js_js.json.find_special_far *
+blood$js_js.json.scan_string *

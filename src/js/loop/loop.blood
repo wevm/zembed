@@ -283,6 +283,8 @@ fn has_room(vm: js.Vm, bytes: u32) -> bool {
     vm.heap.limit >= vm.heap.top && vm.heap.limit - vm.heap.top >= bytes
 }
 
+/// Apart from `run`, so that `tools/order/functions.txt` compiles this loop alone for speed.
+@inline(never)
 priv fn iterate(mut vm: js.Vm, mut l: Block) {
     let n = l.n
     let head = l.code[0]

@@ -278,6 +278,7 @@ priv fn append_units(mut vm: js.Vm, out: u32, to: u32, src: u32, from: u32, n: u
 }
 
 /// Writes `s` to `out` with each match replaced by `rep`, whose references take their spans.
+@inline(never)
 priv fn write_spans(mut vm: js.Vm, s: u32, rep: u32, refs: [Reference], cell: u32, used: u32, out: u32) {
     let rep_len = vm.heap.str_len(rep)
     let to: u32 = 0
