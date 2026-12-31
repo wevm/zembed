@@ -785,6 +785,33 @@ test "sh: runs pipelines and redirections on the private files" {
     try expectScript(box.sh, "printf B >> log; cat log", 0, "AB", "");
 }
 
+test "results: a run's texts and values keep every byte around an escape" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // Each escape moves across the 32 bytes that the reader takes at once.
+    const mixed = "\"\\/\x01\x08\x0c\n\r\té\u{2028}😀{[]}:,";
+    for (0..70) |pad| {
+        var buf: [256]u8 = undefined;
+        const source = try std.fmt.bufPrint(&buf, "printf '%{d}s%s' '' '{s}'; printf '%s' '{s}' >&2", .{ pad, mixed, mixed });
+        var result = try box.sh.exec(source);
+        defer result.deinit();
+        try expectEqualStrings(mixed, std.mem.trimStart(u8, result.stdout, " "));
+        try expectEqual(pad + mixed.len, result.stdout.len);
+        try expectEqualStrings(mixed, result.stderr);
+    }
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var run = try session.exec(
+        \\text('\\"' + '😀'.repeat(10) + '\n\\');
+        \\store('k', ['}]\\"', { b: '\\' }, -1.5]);
+    , .{});
+    defer run.deinit();
+    try expectEqualStrings("\\\"😀😀😀😀😀😀😀😀😀😀\n\\", run.output[0].text);
+    try expectEqualStrings(
+        \\["}]\\\"",{"b":"\\"},-1.5]
+    , run.stored[0].value);
+}
+
 test "sh: inspect reports each command and its verdicts without running any" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();

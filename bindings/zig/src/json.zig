@@ -7,19 +7,136 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
+/// The first quote or backslash of `text` from `from`, or its end. Every other byte of a string
+/// stands for itself, and std's scanner reads them one at a time.
+fn special(text: []const u8, from: usize) usize {
+    const lanes = 32;
+    var i = from;
+    while (text.len - i >= lanes) : (i += lanes) {
+        const chunk: @Vector(lanes, u8) = text[i..][0..lanes].*;
+        const quote = chunk == @as(@Vector(lanes, u8), @splat('"'));
+        const slash = chunk == @as(@Vector(lanes, u8), @splat('\\'));
+        const found = @as(u32, @bitCast(quote)) | @as(u32, @bitCast(slash));
+        if (found != 0) return i + @ctz(found);
+    }
+    while (i < text.len) : (i += 1) if (text[i] == '"' or text[i] == '\\') break;
+    return i;
+}
+
+/// The end of the string whose first quote is at `from`.
+fn stringEnd(text: []const u8, from: usize) error{UnexpectedEndOfInput}!usize {
+    assert(text[from] == '"');
+    var i = special(text, from + 1);
+    while (i < text.len) : (i = special(text, i)) {
+        if (text[i] == '"') return i + 1;
+        i += 2;
+        if (i > text.len) break;
+    }
+    return error.UnexpectedEndOfInput;
+}
+
+/// The end of the object or array that starts at `from`.
+fn treeEnd(text: []const u8, from: usize) error{UnexpectedEndOfInput}!usize {
+    var depth: usize = 0;
+    var i = from;
+    while (i < text.len) switch (text[i]) {
+        '"' => i = try stringEnd(text, i),
+        '{', '[' => {
+            depth += 1;
+            i += 1;
+        },
+        '}', ']' => {
+            i += 1;
+            depth -= 1;
+            if (depth == 0) return i;
+        },
+        else => i += 1,
+    };
+    return error.UnexpectedEndOfInput;
+}
+
+/// Moves the scanner of a whole text past the value that it stands before and that ends at `end`.
+fn passTo(source: *std.json.Scanner, end: usize) void {
+    assert(source.is_end_of_input and source.state == .value);
+    assert(end > source.cursor);
+    source.cursor = end;
+    source.state = .post_value;
+}
+
 /// A JSON value kept as its text, borrowed from the parsed bytes.
 pub const Raw = struct {
     text: []const u8,
 
-    pub fn jsonParse(_: Allocator, source: anytype, _: std.json.ParseOptions) !Raw {
+    pub fn jsonParse(_: Allocator, source: *std.json.Scanner, _: std.json.ParseOptions) !Raw {
+        const kind = try source.peekNextTokenType();
         const start = source.cursor;
-        try source.skipValue();
-        var text = std.mem.trim(u8, source.input[start..source.cursor], " \t\r\n:,");
-        assert(text.len != 0);
-        // A number ends at its delimiter, which the scanner may already have read.
-        if (text[0] != '{' and text[0] != '[' and text[0] != '"')
-            text = std.mem.trimEnd(u8, text, ",}] \t\r\n");
-        return .{ .text = text };
+        switch (kind) {
+            .string => passTo(source, try stringEnd(source.input, start)),
+            .object_begin, .array_begin => passTo(source, try treeEnd(source.input, start)),
+            else => {
+                // A number ends at its delimiter, which the scanner may already have read.
+                try source.skipValue();
+                return .{ .text = std.mem.trimEnd(u8, source.input[start..source.cursor], ",}] \t\r\n") };
+            },
+        }
+        return .{ .text = source.input[start..source.cursor] };
+    }
+};
+
+/// The bytes of a string that can be long, such as a script's output, in `arena`.
+pub const Text = struct {
+    bytes: []const u8 = "",
+
+    pub fn jsonParse(arena: Allocator, source: *std.json.Scanner, _: std.json.ParseOptions) !Text {
+        if (try source.peekNextTokenType() != .string) return error.UnexpectedToken;
+        const start = source.cursor;
+        passTo(source, try stringEnd(source.input, start));
+        const raw = source.input[start + 1 .. source.cursor - 1];
+        // An escape is longer than what it stands for.
+        var out: std.ArrayList(u8) = try .initCapacity(arena, raw.len);
+        var at: usize = 0;
+        while (true) {
+            const end = special(raw, at);
+            out.appendSliceAssumeCapacity(raw[at..end]);
+            if (end == raw.len) return .{ .bytes = out.items };
+            at = end + try unescape(&out, raw[end..]);
+        }
+    }
+
+    /// Appends what the escape at the start of `raw` stands for, and returns its length.
+    fn unescape(out: *std.ArrayList(u8), raw: []const u8) error{SyntaxError}!usize {
+        assert(raw[0] == '\\');
+        const byte: u8 = switch (raw[1]) {
+            '"', '\\', '/' => raw[1],
+            'b' => 8,
+            'f' => 12,
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                const first = try unit(raw);
+                const pair = std.unicode.utf16IsHighSurrogate(first);
+                const point: u21 = if (!pair) first else std.unicode.utf16DecodeSurrogatePair(&.{
+                    first,
+                    try unit(raw[6..]),
+                }) catch return error.SyntaxError;
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(point, &buf) catch return error.SyntaxError;
+                out.appendSliceAssumeCapacity(buf[0..len]);
+                return if (pair) 12 else 6;
+            },
+            else => return error.SyntaxError,
+        };
+        out.appendAssumeCapacity(byte);
+        return 2;
+    }
+
+    // The code unit of the `\uXXXX` at the start of `raw`.
+    fn unit(raw: []const u8) error{SyntaxError}!u16 {
+        if (raw.len < 6 or raw[0] != '\\' or raw[1] != 'u') return error.SyntaxError;
+        var units: [2]u8 = undefined;
+        _ = std.fmt.hexToBytes(&units, raw[2..6]) catch return error.SyntaxError;
+        return std.mem.readInt(u16, &units, .big);
     }
 };
 
@@ -191,8 +308,8 @@ pub const Item = struct {
     operationId: []const u8 = "",
     delayMs: ?Raw = null,
     data: ?Raw = null,
-    text: []const u8 = "",
-    dataUrl: []const u8 = "",
+    text: Text = .{},
+    dataUrl: Text = .{},
     detail: []const u8 = "",
     key: []const u8 = "",
     value: ?Raw = null,
@@ -212,9 +329,9 @@ pub const Item = struct {
 
     pub fn output(item: Item) zembed.Output {
         return switch (item.type) {
-            .image => .{ .image = .{ .data_url = item.dataUrl, .detail = item.detail } },
-            .audio => .{ .audio = .{ .data_url = item.dataUrl } },
-            else => .{ .text = item.text },
+            .image => .{ .image = .{ .data_url = item.dataUrl.bytes, .detail = item.detail } },
+            .audio => .{ .audio = .{ .data_url = item.dataUrl.bytes } },
+            else => .{ .text = item.text.bytes },
         };
     }
 
@@ -225,8 +342,8 @@ pub const Item = struct {
             .store => .{ .store = .{ .key = item.key, .value = if (item.value) |v| v.text else "null" } },
             .@"timer-cleared" => .{ .cleared = item.id },
             .message => .{ .message = .{ .name = item.name, .data = if (item.data) |d| d.text else "null" } },
-            .log => .{ .log = .{ .level = item.level, .text = item.text } },
-            .notice => .{ .notice = item.text },
+            .log => .{ .log = .{ .level = item.level, .text = item.text.bytes } },
+            .notice => .{ .notice = item.text.bytes },
             .yield => .yield,
         };
     }

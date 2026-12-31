@@ -176,8 +176,9 @@ pub const Driver = struct {
     answers: Io.Queue(*Flight),
     buffer: []*Flight = &.{},
     timers: std.ArrayList(Timer) = .empty,
-    /// Holds the last step's reply.
+    /// Holds the last step, which borrows `reply`.
     scratch: Arena,
+    reply: core.Buffer = .{},
     /// The runtime's generation at the last step.
     seen: u64 = 0,
 
@@ -211,6 +212,7 @@ pub const Driver = struct {
         gpa.free(driver.buffer);
         driver.timers.deinit(gpa);
         driver.scratch.deinit();
+        driver.reply.free();
         driver.shared.detach(&driver.waiter);
         driver.* = undefined;
     }
@@ -260,15 +262,14 @@ pub const Driver = struct {
     }
 
     fn next(driver: *Driver) Error!Step {
-        var out: core.Buffer = .{};
+        _ = driver.scratch.reset(.retain_capacity);
+        driver.reply.free();
         {
             const entered = driver.shared.enter();
             defer driver.shared.leave(entered);
-            try core.checkCell(Error, c.zembed_job_step(driver.job, &out.raw));
+            try core.checkCell(Error, c.zembed_job_step(driver.job, &driver.reply.raw));
         }
-        _ = driver.scratch.reset(.retain_capacity);
-        const arena = driver.scratch.allocator();
-        return json.parse(Step, arena, try out.take(arena));
+        return json.parse(Step, driver.scratch.allocator(), driver.reply.bytes());
     }
 
     // Starts each work item once. Inline fallback could block the control thread on its own
@@ -483,14 +484,18 @@ pub const Execution = struct {
 /// Drives a shell or Python job to its end and releases it.
 pub fn script(shared: *host.Shared, job: *c.zembed_job) Runtime.Admission!Execution {
     defer release(shared, job);
-    const Wire = struct { exitCode: u8, stderr: []const u8, stdout: []const u8 };
+    const Wire = struct { exitCode: u8, stderr: json.Text, stdout: json.Text };
     var arena: Arena = .init(shared.gpa);
     errdefer arena.deinit();
-    const text = drive(shared, job, .{}, arena.allocator()) catch |err|
+    var driver: Driver = undefined;
+    driver.init(shared, job);
+    defer driver.deinit();
+    const stop = driver.run(.{}) catch |err|
         // Only a close cancels a script.
         return core.narrow(Runtime.Admission, error.Closed, err);
-    const wire = try json.parse(Wire, arena.allocator(), text);
-    return .{ .exit_code = wire.exitCode, .stdout = wire.stdout, .stderr = wire.stderr, .arena = arena };
+    if (stop != .done) return error.Unsupported;
+    const wire = try json.parse(Wire, arena.allocator(), stop.done);
+    return .{ .exit_code = wire.exitCode, .stdout = wire.stdout.bytes, .stderr = wire.stderr.bytes, .arena = arena };
 }
 
 /// Runs a fresh module under a view's grants.
