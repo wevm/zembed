@@ -1,0 +1,62 @@
+{
+  "about": "Planted bugs in the cell protocol, each against a law of specs/javascript/018-cells/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "blood/cell/run_protocol.blood",
+  "code": [
+    {
+      "id": "fuel_past_slice",
+      "breaks": "C1",
+      "find": "    let now = if slice == 0 { left } else { std.num.min(slice, left) }\n    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n    assert slice == 0 || out.fuel <= slice\n",
+      "replace": "    let now = left\n    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "lose_overdraft",
+      "breaks": "C2",
+      "find": "    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n",
+      "replace": "    let out = Fuel { fuel: now, overdraft: 0 }\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "pause_without_budget",
+      "breaks": "C3",
+      "find": "            if left == 0 { return stop(mut state, .Failed, .Budget) }\n            assert state.slice != 0\n",
+      "replace": "            if left == std.u64.MAX { return stop(mut state, .Failed, .Budget) }\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "resolve_while_paused",
+      "breaks": "C4",
+      "find": "            .Idle | .Running | .Paused | .Done | .Failed => .Refused,\n",
+      "replace": "            .Paused => begin(mut state, .Resolve, left),\n            .Idle | .Running | .Done | .Failed => .Refused,\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "forget_stage",
+      "breaks": "C5",
+      "find": "    let stage = state.stage\n",
+      "replace": "    let stage = Stage.Module\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "proceed_after_end",
+      "breaks": "C6",
+      "find": ".Proceed(left) => if state.phase == .Paused { continue_stage(mut state, left) } else { .Refused },",
+      "replace": ".Proceed(left) => if state.phase == .Paused { continue_stage(mut state, left) } else if state.phase == .Done { begin(mut state, .Jobs, left) } else { .Refused },",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "slice_zero_starves",
+      "breaks": "C7",
+      "find": "let now = if slice == 0 { left } else { std.num.min(slice, left) }",
+      "replace": "let now = std.num.min(slice, left)",
+      "check": ["test", "cell", "-k", "the design without slices: cellrun-whole.cfg"]
+    },
+    {
+      "id": "answer_reruns",
+      "breaks": "C8",
+      "find": "            .Blocked => continue_stage(mut state, left),\n",
+      "replace": "            .Blocked => begin(mut state, .Resolve, left),\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    }
+  ]
+}
