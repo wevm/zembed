@@ -21,6 +21,8 @@ pub fn small_vm() -> js.Vm {
     let vm = new_vm(64)
     let len = js.RESERVE + 8192
     vm.heap.bytes = std.Vec.zeroed_u8(len.to_u64())
+    // A reset takes the limit from the end.
+    vm.heap.end = len
     vm.heap.limit = 8192
     vm
 }
