@@ -1,0 +1,175 @@
+// A row of the benchmark: one workload, which each engine runs in a fresh process.
+namespace bench
+
+/// A program that runs JavaScript cells. Without `file_args` it speaks the protocol of `zembed-cell`.
+/// With them it runs one file, named after them, and prints the cell's texts.
+struct Engine { id: str, path: str, snap: str = "", file_args: Option<Vec<str>> = .None }
+
+enum Row {
+    Script(Script)
+    Session(Session)
+    /// Runs a cell with 20,000 objects to its first call, and writes its snapshot.
+    Write
+    /// Restores that snapshot, answers the call, and runs the cell to its end.
+    Thaw
+}
+
+const SNAP_CELL: str = "const data = []\nfor (let i = 0; i < 20000; i++) data.push({ i, s: 'item ' + i })\nconst v = await tools.wait(1)\ntext(data.length + v)"
+const SNAP_TEXT: str = "20001"
+/// `djs` answers `tools.wait` from this file, as `cell-snap resume` answers call 1.
+const DJS_ANSWERS: str = "{\"tools.wait\":[{\"value\":1}]}"
+/// Gives the engines that run a file the cell's `text`.
+const FILE_PRELUDE: str = "const text = (v) => console.log(String(v))\n"
+
+fn Row.name(r: Row) -> str {
+    match r {
+        .Script(s) => s.name.clone(),
+        .Session(s) => s.name.clone(),
+        .Write => "snapshot-write",
+        .Thaw => "snapshot-thaw",
+    }
+}
+
+fn Row.cells(r: Row) -> u64 { if r is .Session(s) { s.cells } else { 1 } }
+
+fn Engine.is_cell(e: Engine) -> bool { e.file_args.is_none() }
+
+/// Whether the engine has a row at all. Only `djs` among the others restores a running script.
+fn Engine.runs(e: Engine, row: Row) -> bool {
+    match row {
+        .Script(_) => true,
+        .Session(_) => e.is_cell(),
+        .Write | .Thaw => if e.is_cell() { !e.snap.is_empty() } else { e.id == "djs" },
+    }
+}
+
+/// The rows whose names hold `filter`. The long sessions run only when it names them.
+fn rows(filter: str) -> Vec<Row> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Row> = []
+    for s in scripts()? { out.push(.Script(s.clone())) }
+    for s in SESSIONS { out.push(.Session(s.clone())) }
+    out.push(.Write)
+    out.push(.Thaw)
+    if filter.starts_with("soak") { for s in SOAK { out.push(.Session(s.clone())) } }
+    out.retain({ row => row.name().contains(filter) })
+    if out.is_empty() { fail .Failed { name: filter.clone(), why: "no such workload" } }
+    out
+}
+
+/// The files that rows share, in a directory of this process.
+struct Scratch { dir: str }
+
+fn Scratch.open() -> Scratch needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+    let nonce = std.sys.Random.bytes(6) catch { _ => { fail .File { path: "/dev/urandom" } } }
+    let dir = "/tmp/zembed-bench-${std.enc.hex_str_in(nonce, .Lower)}"
+    std.sys.Fs.make_dir_all(dir) catch { _ => { fail .File { path: dir.clone() } } }
+    let s = Scratch { dir }
+    write(s.at("snap.js"), SNAP_CELL)?
+    write(s.at("snap-djs.js"), "$FILE_PRELUDE$SNAP_CELL")?
+    write(s.at("answers.json"), DJS_ANSWERS)?
+    s
+}
+
+fn Scratch.at(s: Scratch, name: str) -> str { "${s.dir}/$name" }
+
+/// Where the snapshot of an engine lies between `Write` and `Thaw`.
+fn Scratch.image(s: Scratch, engine: Engine) -> str { s.at("${engine.id}.snapshot") }
+
+fn Scratch.close(s: Scratch) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(s.dir) }
+
+/// Runs `body` with scratch files, and removes them.
+fn with_scratch(body: |Scratch| -> Result<(), Fault>) needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+    let scratch = Scratch.open()?
+    let ended = body(scratch)
+    scratch.close()
+    if ended is .Err(fault) { fail fault }
+}
+
+/// Runs a row once and checks its answer.
+fn Engine.run(e: Engine, row: Row, scratch: Scratch) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    match row {
+        .Script(s) => if e.file_args is .Some(args) {
+            let file = scratch.at("cell.js")
+            write(file, "$FILE_PRELUDE${s.source}")?
+            e.run_file(joined(args, [file]), s.expect)?
+        } else { e.converse([], { mut p => try run_script(mut p, s) })? },
+        .Session(s) => e.converse([], { mut p => try run_session(mut p, s) })?,
+        .Write => {
+            let image = scratch.image(e)
+            if e.is_cell() { return e.run_snap(["write", scratch.at("snap.js"), image], .None)? }
+            e.run_file(["run", "--body", "--tools", scratch.at("answers.json"), "--snapshot-after", "1", image, scratch.at("snap-djs.js")], "")?
+        },
+        .Thaw => {
+            let image = scratch.image(e)
+            if e.is_cell() { return e.run_snap(["resume", image], .Some(SNAP_TEXT))? }
+            e.run_file(["resume", "--tools", scratch.at("answers.json"), image], SNAP_TEXT)?
+        },
+    }
+}
+
+fn run_script(mut p: Program, s: Script) fails { Fault } { expect("${p.name}: ${s.name}", p.cell(0, s.source)?, s.expect)? }
+
+fn run_session(mut p: Program, s: Session) fails { Fault } { p.session(s)? }
+
+/// Starts the engine's cell process with `flags`, talks to it, and requires a clean end.
+fn Engine.converse(e: Engine, flags: [str], drive: |mut Program| -> Result<(), Fault>) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let used = measure(Launch { argv: joined([e.path.clone()], flags), talks: true }, { mut p =>
+        let talked = drive(mut p)
+        if talked is .Err(_) { return talked }
+        p.child.close_stdin()
+        try p.expect_end()
+    })?
+    clean(e.path, used)?
+}
+
+/// Runs a program that prints its answer. An empty `want` takes any.
+fn Engine.run_file(e: Engine, args: [str], want: str) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let output: Vec<u8> = []
+    let used = measure(Launch { argv: joined([e.path.clone()], args) }, { mut p => try collect(mut p, mut output) })?
+    let used = clean(e.path, used)?
+    if !want.is_empty() { expect(e.path, shown(output).trim(), want)? }
+    used
+}
+
+/// Runs `cell-snap`, whose answer is the text of the report it prints.
+fn Engine.run_snap(e: Engine, args: [str], want: Option<str>) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let output: Vec<u8> = []
+    let used = measure(Launch { argv: joined([e.snap.clone()], args) }, { mut p => try collect(mut p, mut output) })?
+    let used = clean(e.snap, used)?
+    if want is .Some(want) { expect(e.snap, output_of(json(e.snap, output)?), want)? }
+    used
+}
+
+fn collect(mut p: Program, mut into: Vec<u8>) fails { Fault } { into = p.rest()? }
+
+fn clean(name: str, used: Usage) -> Usage fails { Fault } {
+    if used.code != 0 { fail .Failed { name: name.clone(), why: "exit ${used.code}" } }
+    used
+}
+
+/// What each engine cost in each round. The first engine of a round rotates, so each runs in every
+/// place. An engine without the row has no rounds.
+fn sample(engines: [Engine], row: Row, rounds: u64, scratch: Scratch, mut csv: str) -> Vec<Vec<Usage>> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let out: Vec<Vec<Usage>> = Vec.from_fn(engines.len()) { _ => [] }
+    for round in 0..rounds {
+        for slot in 0..engines.len() {
+            let i = (round + slot) % engines.len()
+            let e = engines[i].clone()
+            if !e.runs(row) { continue }
+            let used = e.run(row, scratch)?
+            csv.push("${row.name()},${e.id},${round + 1},${row.cells()},${fixed(used.cpu_ms, 3)},${fixed(mib(used.rss), 6)},${fixed(used.wall_ms, 6)}\n")
+            out[i].push(used)
+        }
+    }
+    out
+}
+
+const CSV_HEADER: str = "case,engine,round,cells,cpu_ms,peak_mib,wall_ms\n"
+
+fn median_of(runs: [Usage], cost: Usage -> f64) -> f64 { median(Vec.from_fn(runs.len()) { i => cost(runs[i]) }) }
+
+fn cpu_of(runs: [Usage]) -> f64 { median_of(runs, { u => u.cpu_ms }) }
+
+fn wall_of(runs: [Usage]) -> f64 { median_of(runs, { u => u.wall_ms }) }
+
+fn rss_of(runs: [Usage]) -> f64 { median_of(runs, { u => u.rss }) }

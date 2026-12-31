@@ -1,6 +1,102 @@
-/// The program `bench`, which measures the speed, memory and size of Zembed's programs.
+/// The program `bench`, which measures the speed, memory and size of Zembed's programs. It runs at the
+/// repository's root, where it reads its workloads and recorded answers from `bench/`.
+///
+/// Each workload runs in a fresh process, from its start to its exit, and counts only when it prints
+/// the recorded answer. `compare` takes two builds of the same programs in alternating rounds.
 namespace bench
 
-pub fn main() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bench: no command yet")
+@derive(Eq, Show)
+enum Fault {
+    /// The arguments fit no command.
+    Usage
+    /// A file cannot be read or written.
+    File { path: str }
+    /// A file has another shape than this program expects.
+    Malformed { path: str, why: str }
+    /// A program does not start.
+    Program { name: str }
+    /// A program ended its output, or took no more input, before its answer was complete.
+    Closed { name: str }
+    /// A program failed to run a workload, or what it cost is unknown.
+    Failed { name: str, why: str }
+    /// The answer differs from the recorded one.
+    Wrong { name: str, want: str, got: str }
+    /// A cell reached its memory limit.
+    HeapLimit
+    /// The command ran and found a problem, which it printed.
+    Found
+}
+
+const USAGE: str = """
+    usage: bench COMMAND
+
+      cells ENGINES [--rounds N] [--filter TEXT] [--samples CSV] [--markdown yes]
+          print the time and peak memory of each workload on each engine
+      compare --zembed PATH --baseline PATH [--snap PATH --baseline-snap PATH] [--rounds N]
+              [--filter TEXT] [--samples CSV]
+          run two builds in alternating rounds, and fail when one workload takes over 20% more
+      heaps CSV --zembed PATH [--rounds N]
+          run each workload under heap limits from 4 to 128 MiB
+      metrics ENGINES [--rounds N] [--wasm ID=PATH]
+          write Uphill's Cells metrics
+      execution MODULE --zembed PATH --snap PATH
+          write Uphill's Benchmarks metrics, native and on the Wasm cell MODULE
+      memory [CELLS]
+          bound the memory of many cells in one process
+      shells SHELLS [--rounds N] [--filter TEXT] [--samples CSV] [--scratch DIR]
+             [--metrics yes] [--record BASH]
+          run the scripts of bench/shells/cases.txt on each shell
+      sizes NAME=PATH...
+          check each file against its limit in bench/budgets.txt
+      usage REPORT COMMAND [ARGS...]
+          run one command, and write its CPU time and peak memory to REPORT
+
+    ENGINES: --zembed PATH --snap PATH [--djs PATH] [--ibex PATH] [--qjs PATH]
+    SHELLS:  --zembed HOST [--baseline HOST] [--bash PATH] [--dash PATH] [--psh PATH]
+             [--node PATH] [--bun PATH] [--host-mjs PATH] [--psh-checkout DIR]
+    """
+
+fn message_of(fault: Fault) -> str {
+    match fault {
+        .Usage => USAGE,
+        .File { path } => "bench: $path cannot be read or written",
+        .Malformed { path, why } => "bench: $path: $why",
+        .Program { name } => "bench: $name does not start",
+        .Closed { name } => "bench: $name stopped before its answer was complete",
+        .Failed { name, why } => "bench: $name: $why",
+        .Wrong { name, want, got } => "bench: $name: wrong answer\n  want $want\n  got  $got",
+        .HeapLimit => "bench: a cell reached its memory limit",
+        .Found => "",
+    }
+}
+
+fn dispatch(args: [str]) -> u8 needs { cell.Host, realm.Linked, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    if args.is_empty() { fail .Usage }
+    let rest = args[1..]
+    match args[0] {
+        "cells" => cells(rest)?,
+        "compare" => compare(rest)?,
+        "heaps" => heaps(rest)?,
+        "metrics" => metrics(rest)?,
+        "execution" => execution(rest)?,
+        "memory" => memory(rest)?,
+        "shells" => shells(rest)?,
+        "sizes" => sizes(rest)?,
+        "usage" => return usage(rest)?,
+        _ => fail .Usage,
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let ran: Result<u8, Fault> = .Ok(0)
+    provide { pages.Sys, realm.Linked } { provide { SystemHost } { ran = try dispatch(std.os.args()) } }
+    match ran {
+        .Ok(code) => code,
+        .Err(fault) => {
+            let text = message_of(fault)
+            if !text.is_empty() { std.sys.Stdio.eprintln(text) }
+            if fault is .Usage { 2 } else { 1 }
+        },
+    }
 }

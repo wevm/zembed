@@ -1,6 +1,6 @@
 """Trace resident memory and CPU over time for a few shell workloads, one run per shell.
 
-Run `zig build bench-shells` first: this reads its fixture and scripts from the scratch
+Run `bench shells` first: this reads its fixture and scripts from the scratch
 directory. Every line shows one idle second after the work: native shells run `sleep 1` after
 the script, and the runtime hosts wait for `ZEMBED_BENCH_IDLE_MS`, since Zembed's `sleep`
 advances its volume's clock without waiting. The observer sums RSS and CPU over the whole

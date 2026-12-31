@@ -2,6 +2,7 @@
 Package {
     name: "bench"
     entry: "bench.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    deps: [Dep { name: "cell" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
     ffi: Ffi {}
 }

@@ -1,0 +1,159 @@
+// Ports the metric lines of bench/cells.zig at v0.46.1, which `.agents/uphill/uphill.yaml` scores.
+namespace bench
+
+const WARM_CELLS: u64 = 21
+const TOOL_CALLS: u64 = 200
+
+/// The Cells category: one subject for each engine, such as `zembed: cell-start 1.560ms`.
+fn metrics(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    // `--wasm` may repeat, so it leaves the flags first.
+    let modules: Vec<str> = []
+    let rest: Vec<str> = []
+    for i in 0..args.len() {
+        if i % 2 == 1 { continue }
+        if i + 1 == args.len() { fail .Usage }
+        if args[i] == "--wasm" { modules.push(args[i + 1].clone()) } else { rest = joined(rest, args[i..i + 2]) }
+    }
+    let f = flags_of(rest, joined(ENGINE_FLAGS, ["--rounds"]))?
+    let engines = engines_of(f)?
+    if engines[0].snap.is_empty() { fail .Usage }
+    let rounds = f.rounds(1)?
+    let out = ""
+    with_scratch({ scratch => try { for e in engines { engine_metrics(e, rounds, scratch, mut out)? } } })?
+    for module in modules {
+        let .Ok(eq) = try module.find("=") else { fail .Usage }
+        if eq + 1 == module.len() { continue }
+        let bytes = read(module[eq + 1..].clone())?
+        out.push("${module[..eq]}: wasm-size ${std.compress.gzip.compress_level(bytes, 9).len()}B\n")
+    }
+    emit(out)?
+}
+
+fn engine_metrics(e: Engine, rounds: u64, scratch: Scratch, mut out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let csv = ""
+    for s in scripts()? {
+        if !s.cells { continue }
+        let runs = sample([e.clone()], .Script(s.clone()), rounds, scratch, mut csv)?
+        out.push("${e.id}: ${s.name} ${fixed(wall_of(runs[0]), 3)}ms\n")
+        if s.name == "cell-start" { out.push("${e.id}: idle-rss ${fixed(rss_of(runs[0]), 0)}B\n") }
+        if s.name == "cpu-objects" { out.push("${e.id}: work-rss ${fixed(rss_of(runs[0]), 0)}B\n") }
+    }
+    if e.is_cell() {
+        out.push("${e.id}: warm-cell ${fixed(warm_cell(e)?, 3)}ms\n")
+        let calls: Vec<f64> = []
+        for _ in 0..rounds { calls.push(tool_call(e)?) }
+        out.push("${e.id}: tool-call ${fixed(median(calls), 4)}ms\n")
+    }
+    if !e.runs(.Thaw) { return }
+    let _ = sample([e.clone()], .Write, 1, scratch, mut csv)?
+    out.push("${e.id}: snapshot-size ${size_of(scratch.image(e))?}B\n")
+    let thaws = sample([e.clone()], .Thaw, rounds, scratch, mut csv)?
+    out.push("${e.id}: thaw ${fixed(wall_of(thaws[0]), 3)}ms\n")
+}
+
+/// The time of a later empty cell in a process that already ran one.
+fn warm_cell(e: Engine) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let times: Vec<f64> = []
+    let _ = e.converse([], { mut p => try { for i in 0..WARM_CELLS {
+        let started = std.sys.Clock.now()
+        expect("warm-cell", p.cell(i, "text(1)")?, "1")?
+        times.push(ms(std.sys.Clock.now() - started))
+    } } })?
+    median(times[1..])
+}
+
+/// The time of one awaited call, from the cell's request to its answer, over many in a row.
+fn tool_call(e: Engine) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let source = "let s = 0\nfor (let i = 0; i < $TOOL_CALLS; i++) s += await tools.echo(i)\ntext(s)"
+    let time: f64 = 0.0
+    let _ = e.converse([], { mut p => try {
+        let started = std.sys.Clock.now()
+        expect("tool-call", p.cell(0, source)?, "${TOOL_CALLS * (TOOL_CALLS - 1) / 2}")?
+        time = ms(std.sys.Clock.now() - started) / TOOL_CALLS.to_f64()
+    } })?
+    time
+}
+
+/// The Benchmarks category: each row once on the native cell and on the Wasm cell in Node.
+/// `$METRIC_PASS` picks `isolated` or `shared`, since CI runs the isolated processes elsewhere.
+fn execution(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    if args.is_empty() { fail .Usage }
+    let f = flags_of(args[1..], ["--zembed", "--snap"])?
+    let e = Engine { id: "zembed", path: f.need("--zembed")?, snap: f.need("--snap")? }
+    let pass = std.sys.Env.var("METRIC_PASS") ?? "all"
+    let node: Vec<str> = ["node", "--no-warnings", "bench/execution.mjs", args[0].clone()]
+    let out = ""
+    with_scratch({ scratch => try {
+        if pass != "isolated" {
+            native_metrics(e, scratch, mut out)?
+            shared_wasm(node, mut out)?
+        }
+        if pass != "shared" { isolated_wasm(node, scratch, mut out)? }
+    } })?
+    emit(out)?
+}
+
+/// `native` is the wall time of a script and the CPU time of a session. The rows that Cells scores,
+/// and `snapshot-thaw`, which it scores as `thaw`, have only their process metrics here.
+fn native_metrics(e: Engine, scratch: Scratch, mut out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    for row in rows("")? {
+        let used = e.run(row, scratch)?
+        let time: Option<f64> = match row {
+            .Script(s) => if s.cells { .None } else { .Some(used.wall_ms) },
+            .Session(_) => .Some(used.cpu_ms),
+            .Write => .Some(used.wall_ms),
+            .Thaw => .None,
+        }
+        if time is .Some(ms) { out.push("native ${row.name()} ${fixed(ms, 3)}ms\n") }
+        process_metrics("native", row.name(), used, mut out)
+    }
+}
+
+fn process_metrics(host: str, name: str, used: Usage, mut out: str) {
+    out.push("$host-wall $name ${fixed(used.wall_ms, 3)}ms\n$host-rss $name ${fixed(used.rss, 0)}B\n")
+}
+
+/// Runs every row in one Node process, which reports the time inside the module after each.
+fn shared_wasm(node: [str], mut out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let rows = rows("")?
+    let argv = joined(node, ["shared", SNAP_CELL, SNAP_TEXT])
+    let used = measure(Launch { argv, talks: true }, { mut p => try {
+        for row in rows {
+            if row is .Write { p.child.close_stdin() } else if !(row is .Thaw) {
+                talk(mut p, row)?
+                p.send("\n")?
+            }
+            let ns = std.num.parse_u64(shown(p.reply()?)) catch { _ => 0 }
+            if ns == 0 { fail .Failed { name: row.name(), why: "no time" } }
+            out.push("wasm-exec ${row.name()} ${ns}ns\n")
+        }
+        p.expect_end()?
+    } })?
+    let _ = clean("node", used)?
+}
+
+fn talk(mut p: Program, row: Row) fails { Fault } {
+    match row {
+        .Script(s) => run_script(mut p, s)?,
+        .Session(s) => p.session(s)?,
+        .Write | .Thaw => {},
+    }
+}
+
+/// Runs each row in a Node process of its own, since a process keeps the peak of its largest row.
+fn isolated_wasm(node: [str], scratch: Scratch, mut out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let image = scratch.at("wasm.snapshot")
+    for row in rows("")? {
+        let extra: Vec<str> = match row {
+            .Write => ["write", image.clone(), SNAP_CELL],
+            .Thaw => ["thaw", image.clone(), SNAP_TEXT],
+            _ => [],
+        }
+        let used = measure(Launch { argv: joined(node, extra), talks: true }, { mut p => try {
+            talk(mut p, row)?
+            p.child.close_stdin()
+            p.expect_end()?
+        } })?
+        process_metrics("wasm", row.name(), clean("node", used)?, mut out)
+    }
+}

@@ -1,0 +1,290 @@
+// Ports bench/shells/runner.zig at v0.46.1: sandboxed and native shells on the scripts of
+// bench/shells/cases.txt. Each sample starts a fresh process, which runs one script and exits. It
+// counts only when its output and status are those of bash 5.3, which expected.txt records.
+//
+// A native shell runs `PATH SCRIPT` in a fresh copy of the fixture. A host runs as
+// `HOST FIXTURE SCRIPT REPORT [RUNS]`, seeds a runtime of its own, and reports the time of each run.
+namespace bench
+
+const CASES: str = "bench/shells/cases.txt"
+const EXPECTED: str = "bench/shells/expected.txt"
+/// A run that takes longer stops and counts as failed.
+const TIMEOUT_NS: u64 = 60_000_000_000
+
+/// A script, and `runs` fresh runtimes that run it in one process.
+struct ShellCase { name: str, group: str, repo: bool, runs: u64, metric: bool, posix: bool, script: str }
+
+struct Shell { name: str, host: str, argv: Vec<str>, hosted: bool }
+
+struct Expected { name: str, status: u8, bytes: u64, digest: str }
+
+/// One sample. A host reports the time of its first runtime and script, and `warm_ms` is the median
+/// of its later runs. A native shell has only the time of its script, the whole run.
+@derive(Copy)
+struct ShellRun { ok: bool, used: Usage, create_ms: f64 = 0.0, exec_ms: f64 = 0.0, warm_ms: f64 = 0.0 }
+
+struct ShellBench { scratch: str, env: Vec<str>, expected: Vec<Expected> }
+
+const SHELL_FLAGS: [str; 15] = [
+    "--zembed", "--baseline", "--bash", "--dash", "--psh", "--node", "--bun", "--host-mjs", "--psh-checkout", "--rounds", "--filter", "--samples",
+    "--scratch", "--metrics", "--record",
+]
+
+fn shells(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let f = flags_of(args, SHELL_FLAGS)?
+    let rounds = f.rounds(1)?
+    let cases = shell_cases(read_text(CASES)?)?
+    let b = ShellBench.open(f.get("--scratch") ?? "/tmp/zembed-shells", expected_of(read_text(EXPECTED)?)?)?
+    if f.get("--record") is .Some(bash) { return b.record(cases, bash)? }
+    let engines = shells_of(f)?
+    if f.get("--metrics").is_some() { return b.metrics(cases, engines, rounds)? }
+    let csv = ""
+    let text = b.compare(cases, engines, rounds, f.get("--filter") ?? "", mut csv)?
+    if f.get("--samples") is .Some(path) { b.add_samples(path, csv)? }
+    print(text)?
+}
+
+fn shells_of(f: Flags) -> Vec<Shell> fails { Fault } {
+    let out: Vec<Shell> = []
+    for name in ["zembed", "baseline", "bash", "dash", "psh"] {
+        let .Some(path) = f.get("--$name") else { continue }
+        out.push(Shell { name: name.clone(), host: "native", argv: [path], hosted: name == "zembed" || name == "baseline" })
+    }
+    for js in ["node", "bun"] {
+        let .Some(path) = f.get("--$js") else { continue }
+        let program: Vec<str> = if js == "node" { [path, "--no-warnings"] } else { [path] }
+        program.push(f.get("--host-mjs") ?? "bench/shells/host.mjs")
+        for name in ["zembed", "just-bash", "psh"] {
+            if name == "psh" && f.get("--psh-checkout").is_none() { continue }
+            out.push(Shell { name: name.clone(), host: js.clone(), argv: joined(program, [name.clone()]), hosted: true })
+        }
+    }
+    if out.is_empty() { fail .Usage }
+    out
+}
+
+fn shell_cases(text: str) -> Vec<ShellCase> fails { Fault } {
+    let out: Vec<ShellCase> = []
+    for c in cases_of(CASES, text)? {
+        let runs = number_of(c, "runs")?
+        let repeat = number_of(c, "repeat")?
+        let group = c.field("group") ?? ""
+        if group.is_empty() || c.field("title").is_none() || c.body.is_empty() { fail .Malformed { path: CASES, why: "${c.name} lacks a field" } }
+        let script = ""
+        for _ in 0..repeat { script.push(c.body) }
+        script.push("\n")
+        out.push(ShellCase {
+            name: c.name.clone(), group, repo: c.field("fixture") == .Some("repo"), runs, metric: c.field("metric").is_some(),
+            posix: c.field("posix").is_some(), script,
+        })
+    }
+    out
+}
+
+/// A field that counts, which is 1 without a line of its own.
+fn number_of(c: Case, key: str) -> u64 fails { Fault } {
+    let .Some(text) = c.field(key) else { return 1 }
+    let n = std.num.parse_u64(text) catch { _ => 0 }
+    if n == 0 { fail .Malformed { path: CASES, why: "${c.name}: bad $key" } }
+    n
+}
+
+fn expected_of(text: str) -> Vec<Expected> fails { Fault } {
+    let out: Vec<Expected> = []
+    for line in text.split("\n") {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let bad = Fault.Malformed { path: EXPECTED, why: "bad line: $line" }
+        let words = line.split(" ")
+        if words.len() != 4 || words[3].len() != 64 { fail bad }
+        let status = std.num.parse_u64(words[1]) catch { _ => 256 }
+        let bytes = std.num.parse_u64(words[2]) catch { _ => { fail bad } }
+        if status > 255 { fail bad }
+        out.push(Expected { name: words[0].clone(), status: status.to_u8(), bytes, digest: words[3].clone() })
+    }
+    out
+}
+
+/// Writes the fixture below the scratch directory, which it empties first.
+fn ShellBench.open(scratch: str, expected: Vec<Expected>) -> ShellBench needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    for sub in ["fixture", "home", "scripts", "out", "run", "empty"] {
+        std.sys.Fs.make_dir_all("$scratch/$sub") catch { _ => { fail .File { path: "$scratch/$sub" } } }
+    }
+    write_fixture("$scratch/fixture")?
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "LC_ALL=C", "TZ=UTC", "HOME=$scratch/home"]
+    for name in ["ZEMBED_BENCH_PSH", "ZEMBED_BENCH_TS"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    ShellBench { scratch: scratch.clone(), env, expected: expected.clone() }
+}
+
+/// Runs a case once and returns what it wrote. A run past the time limit stops and reports `SIGNALED`.
+fn ShellBench.spawn(b: ShellBench, c: ShellCase, shell: Shell, mut output: Vec<u8>) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let script = "${b.scratch}/scripts/${c.name}"
+    write(script, c.script)?
+    let argv = shell.argv.clone()
+    let cwd = ""
+    if shell.hosted {
+        argv = joined(argv, [if c.repo { "${b.scratch}/fixture" } else { "-" }, script, "${b.scratch}/report"])
+        if c.runs > 1 { argv.push("${c.runs}") }
+    } else {
+        // A file and not `-c`, since one argument holds at most 128 KiB on Linux.
+        argv.push(script)
+        cwd = "${b.scratch}/run/work"
+        let _ = try std.sys.Fs.remove_tree(cwd)
+        if c.repo { copy_tree("${b.scratch}/fixture", cwd)? } else { std.sys.Fs.make_dir_all(cwd) catch { _ => { fail .File { path: cwd } } } }
+    }
+    let ran = try measure(Launch { argv, cwd, env: .Some(b.env.clone()), stderr: .Null }, { mut p => try collect_within(mut p, mut output) })
+    match ran {
+        .Ok(used) => used,
+        .Err(.Closed { .. }) => Usage { cpu_ms: 0.0, wall_ms: ms(TIMEOUT_NS), rss: 0.0, code: SIGNALED },
+        .Err(fault) => fail fault,
+    }
+}
+
+fn collect_within(mut p: Program, mut into: Vec<u8>) needs { std.sys.Clock } fails { Fault } {
+    let end = std.sys.Clock.now() + TIMEOUT_NS
+    loop {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        let got = p.child.read_stdout_within(mut p.input, left) catch { _ => { fail .Closed { name: p.name.clone() } } }
+        if got == 0 { break }
+    }
+    into = p.input.view_of().to_vec()
+}
+
+fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { Fault } {
+    let pending: Vec<str> = [""]
+    while pending.try_pop() is .Some(below) {
+        std.sys.Fs.make_dir_all("$to$below") catch { _ => { fail .File { path: "$to$below" } } }
+        for entry in std.sys.Fs.list("$from$below") catch { _ => { fail .File { path: "$from$below" } } } {
+            let path = "$below/${entry.name}"
+            if entry.kind == .Dir { pending.push(path); continue }
+            let _ = std.sys.Fs.copy_file("$from$path", "$to$path") catch { _ => { fail .File { path: "$from$path" } } }
+        }
+    }
+}
+
+/// Runs a case once and checks it. A wrong output stays in the scratch directory under `label`.
+fn ShellBench.sample(b: ShellBench, c: ShellCase, shell: Shell, label: str) -> ShellRun needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let output: Vec<u8> = []
+    let used = b.spawn(c, shell, mut output)?
+    if !is_expected(b.expected, c.name, used.code, output) {
+        write("${b.scratch}/out/${c.name}.${shell.name}.$label", output)?
+        return ShellRun { ok: false, used }
+    }
+    let run = ShellRun { ok: true, used, exec_ms: used.wall_ms }
+    if !shell.hosted { return run }
+    let path = "${b.scratch}/report"
+    let times = report_times(path, read_text(path)?)?
+    run.create_ms = times[0].0
+    run.exec_ms = times[0].1
+    if times.len() > 1 { run.warm_ms = median(Vec.from_fn(times.len() - 1) { i => times[i + 1].0 + times[i + 1].1 }) }
+    run
+}
+
+fn digest_of(output: [u8]) -> str { std.enc.hex_str_in(std.crypto.sha256(output), .Lower) }
+
+fn is_expected(expected: [Expected], name: str, status: u8, output: [u8]) -> bool {
+    for e in expected {
+        if e.name == name { return e.status == status && e.bytes == output.len() && e.digest == digest_of(output) }
+    }
+    false
+}
+
+/// The milliseconds of creation and of the script, from the line of nanoseconds of each run.
+fn report_times(path: str, text: str) -> Vec<(f64, f64)> fails { Fault } {
+    let out: Vec<(f64, f64)> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let bad = Fault.Malformed { path: path.clone(), why: "bad line: $line" }
+        let words = line.split(" ")
+        if words.len() != 2 { fail bad }
+        out.push((ms(std.num.parse_u64(words[0]) catch { _ => { fail bad } }), ms(std.num.parse_u64(words[1]) catch { _ => { fail bad } })))
+    }
+    if out.is_empty() { fail .Malformed { path: path.clone(), why: "no run" } }
+    out
+}
+
+/// Runs each case twice on bash, requires equal results, and writes expected.txt.
+fn ShellBench.record(b: ShellBench, cases: [ShellCase], bash: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let shell = Shell { name: "bash", host: "native", argv: [bash.clone()], hosted: false }
+    let out = "# bash 5.3's stdout and status per case: name, status, bytes, sha256.\n# `bench shells --record BASH` rewrites this file.\n"
+    for c in cases {
+        let first: Vec<u8> = []
+        let second: Vec<u8> = []
+        let status = b.spawn(c, shell, mut first)?.code
+        let again = b.spawn(c, shell, mut second)?.code
+        if status == SIGNALED || again != status || first != second { fail .Failed { name: c.name.clone(), why: "bash differs between two runs" } }
+        out.push("${c.name} $status ${first.len()} ${digest_of(first)}\n")
+        write("${b.scratch}/out/${c.name}.expected", first)?
+    }
+    write(EXPECTED, out)?
+}
+
+/// Runs each selected case on each shell. The first shell rotates with the round and the case.
+fn ShellBench.compare(b: ShellBench, cases: [ShellCase], shells: [Shell], rounds: u64, filter: str, mut csv: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let chosen: Vec<ShellCase> = cases.to_vec()
+    chosen.retain({ c => c.name.contains(filter) || c.group == filter })
+    if chosen.is_empty() { fail .Failed { name: filter.clone(), why: "no such case" } }
+    let times: Vec<Vec<f64>> = Vec.from_fn(chosen.len() * shells.len()) { _ => [] }
+    let failed: Vec<bool> = Vec.from_fn(times.len()) { _ => false }
+    for round in 0..rounds {
+        for i in 0..chosen.len() {
+            let c = chosen[i].clone()
+            for k in 0..shells.len() {
+                let e = (k + round + i) % shells.len()
+                let slot = i * shells.len() + e
+                let shell = shells[e].clone()
+                // dash runs only POSIX scripts, and a process for each script has no warm start.
+                if failed[slot] || (shell.name == "dash" && !c.posix) || (!shell.hosted && c.runs > 1) { continue }
+                let run = b.sample(c, shell, shell.host)?
+                csv.push("${c.name},${shell.name},${shell.host},$round,${if run.ok { "1" } else { "0" }},${run.used.code},${fixed(run.used.wall_ms, 3)},${fixed(run.used.cpu_ms, 3)},${fixed(run.used.rss / 1024.0, 0)},${fixed(run.create_ms, 3)},${fixed(run.exec_ms, 3)},${fixed(run.warm_ms, 3)}\n")
+                if run.ok { times[slot].push(run.exec_ms) } else { failed[slot] = true }
+            }
+            std.sys.Stdio.eprintln("bench: round ${round + 1} ${c.name}")
+        }
+    }
+    let out = "| Case |"
+    for s in shells { out.push(" ${s.name} (${s.host}) |") }
+    out.push("\n| :--- |")
+    for _ in shells { out.push(" ---: |") }
+    out.push("\n")
+    for i in 0..chosen.len() {
+        out.push("| ${chosen[i].name} |")
+        for e in 0..shells.len() {
+            let slot = i * shells.len() + e
+            out.push(if failed[slot] { " fails |" } else if times[slot].is_empty() { " - |" } else { " ${fixed(median(times[slot]), 3)} |" })
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Adds rows to a file of samples, which starts with its header.
+fn ShellBench.add_samples(b: ShellBench, path: str, rows: str) needs { std.sys.Fs } fails { Fault } {
+    let old: Vec<u8> = std.sys.Fs.read(path) catch { _ => [] }
+    let header = if old.is_empty() { "case,shell,host,round,ok,status,wall_ms,cpu_ms,rss_kib,create_ms,exec_ms,warm_ms\n" } else { "" }
+    write(path, "${shown(old)}$header$rows")?
+}
+
+/// The Shells category: Zembed's host on the cases marked `metric`. A case that differs from bash
+/// writes no line.
+fn ShellBench.metrics(b: ShellBench, cases: [ShellCase], shells: [Shell], rounds: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if shells[0].name != "zembed" || shells[0].host != "native" { fail .Usage }
+    let out = ""
+    for c in cases {
+        if !c.metric { continue }
+        let runs: Vec<ShellRun> = []
+        for _ in 0..rounds { runs.push(b.sample(c, shells[0], "metric")?) }
+        if !runs.all({ r => r.ok }) {
+            std.sys.Stdio.eprintln("bench: ${c.name} differs from bash 5.3")
+            continue
+        }
+        // A warm case counts its later runs, and a cold case the runtime and its script.
+        let times = runs.map({ r => if c.runs > 1 { r.warm_ms } else { r.create_ms + r.exec_ms } })
+        out.push("shell-exec ${c.name} ${fixed(median(times), 3)}ms\n")
+        out.push("shell-wall ${c.name} ${fixed(median(runs.map({ r => r.used.wall_ms })), 3)}ms\n")
+        out.push("shell-rss ${c.name} ${fixed(median(runs.map({ r => r.used.rss })), 0)}B\n")
+    }
+    emit(out)?
+}

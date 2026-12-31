@@ -1,0 +1,91 @@
+// The line protocol of `zembed-cell` (apps/zembed_cell), from the host's side: a cell's source and
+// the answers to its tool calls go in, and one report comes out for each.
+namespace bench
+
+/// A script of bench/workloads.txt.
+struct Script { name: str, source: str, expect: str, cells: bool }
+
+const WORKLOADS: str = "bench/workloads.txt"
+
+fn scripts() -> Vec<Script> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Script> = []
+    for c in cases_of(WORKLOADS, read_text(WORKLOADS)?)? {
+        let expect = c.field("expect") ?? { fail .Malformed { path: WORKLOADS, why: "${c.name} has no answer" } }
+        let source = if c.field("file") is .Some(name) { read_text("bench/$name")? } else { c.body.clone() }
+        out.push(Script { name: c.name.clone(), source, expect, cells: c.field("cells").is_some() })
+    }
+    out
+}
+
+/// The most calls one cell makes in turn.
+const MOST_CALLS: u64 = 1000
+
+/// Runs one cell, answers each call with its own input, and returns the texts that it printed.
+fn Program.cell(mut p: Program, id: u64, source: str) -> str fails { Fault } {
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"id\":\"c$id\",\"source\":")
+    std.json.push_str(mut line, source)
+    line.push_str("}\n")
+    p.send(line.view_of())?
+    for _ in 0..MOST_CALLS {
+        let bytes = p.reply()?
+        let reply = json(p.name, bytes)?
+        let report = reply.get_view("report") ?? { return refuse(p.name, bytes)? }
+        match number_at(reply, "status") {
+            0 => {},
+            1 => return output_of(report),
+            2 => {
+                let message = text_at(report, "error")
+                let reason = message.split("\n")[0]
+                if reason == "out of memory" || reason == "InternalError: out of memory" { fail .HeapLimit }
+                return refuse(p.name, bytes)?
+            },
+            _ => return refuse(p.name, bytes)?,
+        }
+        let calls = items_of(report, "calls")
+        if calls.is_empty() { return refuse(p.name, bytes)? }
+        line.clear()
+        for call in calls {
+            line.push_str("{\"id\":\"c$id\",\"call\":${number_at(call, "id")},\"value\":${text_at(call, "input")},\"failed\":false}\n")
+        }
+        p.send(line.view_of())?
+        // Each answer has a reply of its own, and only the last can end the cell.
+        for _ in 1..calls.len() { let _ = p.reply()? }
+    }
+    fail .Failed { name: p.name.clone(), why: "over $MOST_CALLS calls" }
+}
+
+fn refuse(name: str, reply: [u8]) -> str fails { Fault } { fail .Failed { name: name.clone(), why: shown(reply) } }
+
+fn json(name: str, bytes: [u8]) -> std.json.Value fails { Fault } {
+    std.json.decode_value_bytes(bytes, std.json.MAX_DEPTH) catch { _ => { fail .Failed { name: name.clone(), why: "no JSON: ${shown(bytes)}" } } }
+}
+
+fn items_of(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(list) = value.get_view(key) else { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    out
+}
+
+/// A number of a reply. A missing one reads as no status and no call has.
+fn number_at(value: std.json.Value, key: str) -> u64 {
+    let .Some(found) = value.get_view(key) else { return std.u64.MAX }
+    found.as_u64() ?? std.u64.MAX
+}
+
+fn text_at(value: std.json.Value, key: str) -> str {
+    let .Some(found) = value.get_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+/// The texts of a report, one for each line.
+fn output_of(report: std.json.Value) -> str {
+    let texts: Vec<str> = []
+    for item in items_of(report, "output") { texts.push(text_at(item, "text")) }
+    std.text.join(texts, "\n")
+}
+
+fn expect(name: str, got: str, want: str) fails { Fault } {
+    if got != want { fail .Wrong { name: name.clone(), want: want.clone(), got: got.clone() } }
+}

@@ -1,0 +1,203 @@
+// Ports bench/shells/fixture.zig at v0.46.1: the files that every shell of the benchmark starts
+// from, written from a fixed seed. The recorded answers of bench/shells/expected.txt depend on each
+// byte and on the order of the draws.
+//
+// `src`, `tests` and `docs` hold a TypeScript project of 24 modules. `logs/app.log`,
+// `data/events.json` and `data/sales.csv` hold records for text and JSON tools. `data/input.txt` is
+// the input of just-bash's `scripts/benchmark-text-allocation.js`. `jb/data` and `jb/project` are the
+// trees of its `src/commands/find/find.perf.test.ts`, at the revision that bench/shells/README.md
+// pins. Every byte is ASCII, so no locale changes a result.
+namespace bench
+
+const MODULES: [str; 24] = [
+    "auth", "billing", "cache", "cli", "config", "db", "events", "files", "http", "jobs", "logging", "mail",
+    "metrics", "orders", "parser", "queue", "render", "search", "session", "storage", "sync", "theme", "users", "util",
+]
+const VERBS: [str; 16] = ["load", "parse", "build", "fetch", "save", "check", "merge", "split", "write", "read", "close", "open", "apply", "reset", "track", "sort"]
+const NOUNS: [str; 16] = ["User", "Order", "Token", "Config", "Record", "Entry", "Batch", "Event", "Report", "Window", "Buffer", "Schema", "Route", "Cache", "Queue", "Field"]
+const LEVELS: [str; 7] = ["INFO", "INFO", "INFO", "INFO", "DEBUG", "WARN", "ERROR"]
+const OWNERS: [str; 5] = ["ana", "ben", "chen", "dee", "eli"]
+const PATHS: [str; 5] = ["/api/users", "/api/orders", "/api/login", "/health", "/api/cart"]
+const CODES: [str; 8] = ["200", "200", "200", "201", "304", "401", "404", "500"]
+const KINDS: [str; 5] = ["view", "click", "purchase", "refund", "signup"]
+const REGIONS: [str; 4] = ["north", "south", "east", "west"]
+
+const FILES_PER_MODULE: u64 = 16
+const LOG_LINES: u64 = 40_000
+const EVENTS: u64 = 8_000
+const SALES: u64 = 20_000
+const INPUT_BYTES: u64 = 1_048_481
+
+/// A splitmix64 generator, so every platform writes the same bytes.
+struct Rng { state: u64 }
+
+@overflow(wrap)
+fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9e37_79b9_7f4a_7c15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+fn Rng.below(mut r: Rng, n: u64) -> u64 { r.next() % n }
+
+fn Rng.pick(mut r: Rng, items: [str]) -> str { items[r.below(items.len())].clone() }
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Writes the fixture below the directory `root`.
+fn write_fixture(root: str) needs { std.sys.Fs } fails { Fault } {
+    let r = Rng { state: 0x7a65_6d62_6564 }
+    project(root, mut r)?
+    logs(root, mut r)?
+    records(root, mut r)?
+    find_trees(root)?
+}
+
+fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { Fault } {
+    let full = "$root/$path"
+    let parent = full[..full.rfind("/") catch { _ => 0 }].clone()
+    std.sys.Fs.make_dir_all(parent) catch { _ => { fail .File { path: parent.clone() } } }
+    write(full, text)?
+}
+
+fn project(root: str, mut r: Rng) needs { std.sys.Fs } fails { Fault } {
+    for module in MODULES {
+        for n in 0..FILES_PER_MODULE {
+            let text = source_of(mut r, module, n)
+            put(root, "src/$module/${r.pick(VERBS)}$n.ts", text)?
+        }
+        let out = "import { describe, it } from 'vitest'\nimport * as m from '../src/$module'\n\n"
+        for n in 0..12 { out.push("describe('$module $n', () => {\n  it('keeps ${r.pick(NOUNS)}', () => {\n    expect(m).toBeDefined()\n  })\n})\n\n") }
+        put(root, "tests/$module.test.ts", out)?
+    }
+    for n in 0..20 {
+        let out = "# ${r.pick(NOUNS)} guide $n\n\n"
+        for _ in 0..30 {
+            let module = r.pick(MODULES)
+            let verb = r.pick(VERBS)
+            let noun = r.pick(NOUNS)
+            out.push("The $module module calls $verb$noun before it returns. See src/${r.pick(MODULES)} for details.\n")
+        }
+        put(root, "docs/guide-${two(n)}.md", out)?
+    }
+    put(root, "package.json", "{\n  \"name\": \"acme-app\",\n  \"version\": \"2.4.1\",\n  \"type\": \"module\",\n  \"scripts\": { \"build\": \"tsc\", \"test\": \"vitest\" },\n  \"dependencies\": { \"zod\": \"4.1.0\", \"pino\": \"9.0.0\" }\n}\n")?
+    put(root, "README.md", "# acme-app\n\nOrders, billing and users for the ACME store.\n")?
+    put(root, "tsconfig.json", "{ \"compilerOptions\": { \"strict\": true, \"target\": \"es2024\" } }\n")?
+}
+
+fn source_of(mut r: Rng, module: str, n: u64) -> str {
+    let out = "// The $module module, part $n.\n"
+    for _ in 0..1 + r.below(3) {
+        let verb = r.pick(VERBS)
+        let noun = r.pick(NOUNS)
+        out.push("import { $verb$noun } from '../${r.pick(MODULES)}/index'\n")
+    }
+    out.push("\n")
+    for f in 0..3 + r.below(8) {
+        let verb = r.pick(VERBS)
+        let noun = r.pick(NOUNS)
+        out.push("export type $noun$f = { id: number; name: string; size: number }\n\n")
+        out.push("export function $verb$noun(input: $noun$f, limit = ${10 + r.below(990)}): number {\n")
+        match r.below(6) {
+            0 => out.push("  // TODO(${r.pick(OWNERS)}): handle an empty $noun\n"),
+            1 => out.push("  // FIXME: $noun can exceed limit\n"),
+            2 => out.push("  console.log('$verb', input.id)\n"),
+            3 => out.push("  if (input.size > limit) throw new Error('$noun too large')\n"),
+            _ => {},
+        }
+        for k in 0..2 + r.below(6) { out.push("  const v$k = input.size * ${1 + r.below(97)} + input.id\n") }
+        out.push("  return v0 % limit\n}\n\n")
+    }
+    out
+}
+
+fn logs(root: str, mut r: Rng) needs { std.sys.Fs } fails { Fault } {
+    let out = ""
+    for n in 0..LOG_LINES {
+        let level = r.pick(LEVELS)
+        out.push("2026-11-${two(1 + n * 28 / LOG_LINES)}T")
+        out.push("${two(r.below(24))}:")
+        out.push("${two(r.below(60))}:")
+        out.push("${two(r.below(60))}Z $level ")
+        out.push("${r.pick(MODULES)} ")
+        out.push("${r.pick(PATHS)} ")
+        out.push("status=${r.pick(CODES)} ")
+        out.push("latency_ms=${r.below(900) + 1} ")
+        out.push("user=u${r.below(500)}\n")
+    }
+    put(root, "logs/app.log", out)?
+}
+
+fn records(root: str, mut r: Rng) needs { std.sys.Fs } fails { Fault } {
+    let out = "[\n"
+    for n in 0..EVENTS {
+        out.push("  {\"id\": $n, \"user\": \"u${r.below(500)}\", ")
+        out.push("\"type\": \"${r.pick(KINDS)}\", ")
+        out.push("\"amount\": ${r.below(300)}.")
+        out.push("${two(r.below(100))}, ")
+        out.push("\"tags\": [\"${r.pick(MODULES)}\", ")
+        out.push("\"${r.pick(MODULES)}\"], ")
+        out.push("\"ok\": ${if r.below(5) == 0 { "false" } else { "true" }}}${if n + 1 == EVENTS { "" } else { "," }}\n")
+    }
+    out.push("]\n")
+    put(root, "data/events.json", out)?
+    out = "date,region,product,units,price\n"
+    for n in 0..SALES {
+        out.push("2026-${two(1 + n % 12)}-")
+        out.push("${two(1 + r.below(28))},")
+        out.push("${r.pick(REGIONS)},")
+        out.push("${r.pick(NOUNS)},")
+        out.push("${1 + r.below(20)},")
+        out.push("${r.below(200)}.")
+        out.push("${two(r.below(100))}\n")
+    }
+    put(root, "data/sales.csv", out)?
+    out = ""
+    while out.len() < INPUT_BYTES { out.push("aaabbbccc\n") }
+    put(root, "data/input.txt", out[..INPUT_BYTES])?
+}
+
+/// The files of find.perf.test.ts's `createLargeFilesystem`, then of `createProjectFilesystem`.
+fn find_trees(root: str) needs { std.sys.Fs } fails { Fault } {
+    for org in 1..6 {
+        for repo in 1..11 {
+            let at = "jb/data/org$org/repo$repo"
+            for n in 1..6 { put(root, "$at/pulls/$n.json", "{\"pr\": $n}")? }
+            for n in 1..4 {
+                put(root, "$at/pulls/archive/2024/pr$n.json", "{\"archived\": true}")?
+                put(root, "$at/issues/$n.json", "{\"issue\": $n}")?
+            }
+            put(root, "$at/src/index.ts", "export {}")?
+            put(root, "$at/src/lib/utils.ts", "export const util = 1;")?
+            put(root, "$at/src/lib/helpers.ts", "export const helper = 1;")?
+            put(root, "$at/package.json", "{}")?
+            put(root, "$at/README.md", "# Repo")?
+        }
+    }
+    let files = [
+        ("package.json", "{}"), ("tsconfig.json", "{}"), (".eslintrc.js", "module.exports = {}"), (".prettierrc", "{}"),
+        ("jest.config.js", "module.exports = {}"), ("README.md", "# Project"), (".git/config", ""), (".git/HEAD", "ref: refs/heads/main"),
+        (".git/objects/pack/pack-1.pack", ""), (".git/objects/pack/pack-1.idx", ""), ("public/logo.png", ""), ("public/banner.jpg", ""),
+        ("public/icon.gif", ""), ("public/sprite.svg", ""), ("public/favicon.ico", ""),
+    ]
+    let at = "jb/project"
+    for (name, text) in files { put(root, "$at/$name", text)? }
+    for i in 1..11 {
+        put(root, "$at/src/module$i/index.ts", "export {}")?
+        put(root, "$at/src/module$i/utils.ts", "export const x = 1")?
+        put(root, "$at/src/module$i/index.test.ts", "test('x', () => {})")?
+        put(root, "$at/src/module$i/utils.spec.ts", "describe('x', () => {})")?
+        put(root, "$at/.git/objects/ab/object$i", "")?
+        for name in ["index.js", "index.js.map", "index.d.ts"] { put(root, "$at/dist/module$i/$name", "")? }
+    }
+    for i in 1..6 { put(root, "$at/src/__tests__/integration$i.test.ts", "test()")? }
+    for i in 1..21 {
+        let package = "$at/node_modules/package$i"
+        put(root, "$package/index.js", "")?
+        put(root, "$package/lib/util.js", "")?
+        put(root, "$package/package.json", "{}")?
+        for dep in 1..4 { put(root, "$package/node_modules/dep$dep/index.js", "")? }
+    }
+}
