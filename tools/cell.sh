@@ -18,7 +18,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-cell.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 
-# The macOS version is that of the Zig cell. A release runs on every processor of its architecture.
+# A release runs on every processor of its architecture.
 export BLOOD_CPU=generic BLOOD_CC="$tools/order/clang"
 arch=${1%%-*}
 case $1 in

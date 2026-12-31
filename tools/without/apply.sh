@@ -2,8 +2,7 @@
 # tools/without/apply.sh TREE none|sh|py - leave interpreters out of a copy of the
 # workspace (tools/copy.sh).
 #
-# A library holds the shell with `sh`, the shell and Python with `py`, or neither with `none`, as
-# `-Dcore-interpreters` selects for the Zig library. The files here stand in for the packages that
+# A library holds the shell with `sh`, the shell and Python with `py`, or neither with `none`. The files here stand in for the packages that
 # the library lacks. Their `AVAILABLE` is false, so the runtime refuses the tool, and none of the
 # package's code links.
 set -eu

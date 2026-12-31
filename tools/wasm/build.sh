@@ -1,6 +1,5 @@
 #!/bin/sh
-# tools/wasm/build.sh KIND OUT - build WebAssembly from Blood, a drop-in for what Zig builds
-# (`cellWasm` and `coreWasm` in build.zig). KIND is one of these:
+# tools/wasm/build.sh KIND OUT - build a WebAssembly module or library. KIND is one of these:
 #
 #   cell       cell-ts     `zembed-cell.wasm`, and `zembed-cell-ts.wasm` with the TypeScript parser
 #   core       lib         the runtime core without the shell and Python
@@ -16,10 +15,10 @@
 # names a file that receives the linked module with its symbol names, before wasm-opt and the
 # packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
-# ZEMBED_PY_EXT names a directory of C extensions that `core-py` links into Python, as `-Dpy-ext` does
+# ZEMBED_PY_EXT names a directory of C extensions that `core-py` links into Python
 # (tools/pyext/apply.sh).
 #
-# The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
+# The program comes from a copy of the tree whose js/features.blood turns off what a module
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
 # cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
@@ -100,7 +99,7 @@ if [ -n "${ZEMBED_LINK_ARCHIVE:-}" ]; then
   exit
 fi
 
-# The flags of build.zig, with the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
+# The flags include the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
 # object lies in the lowest 1,024 bytes. Flat code lays out its blocks again, which saves 5,700 bytes
 # of the cell. Binaryen cannot flatten the exception handlers of the C extensions.
 if [ -z "$extensions" ]; then set -- --flatten --rereloop; else set -- --enable-exception-handling; fi

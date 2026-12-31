@@ -3,7 +3,8 @@
 
 usage: python3 tools/pyprobe/record.py PROBE [natives]
 
-PROBE is `pyprobe`, which `tools/reference.sh` builds. Run it again only when a program is new.
+PROBE is `pyprobe` of `tools/reference.sh`. Run it again only when
+a program is new or src/python changed.
 """
 import glob
 import os

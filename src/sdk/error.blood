@@ -1,4 +1,4 @@
-// The runtime's errors in the order of `statuses` in src/abi/contract.zon at v0.46.1.
+// The runtime's errors in the order of `statuses` in src/abi/contract.blood.
 namespace sdk
 
 /// Every failure of the runtime. `status` returns the number the C ABI reports.

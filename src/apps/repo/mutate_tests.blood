@@ -2,14 +2,12 @@
 namespace repo
 
 test "mutate: only a failed check is a catch" {
-    assert outcome_from(0, "") == .Pass
-    assert outcome_from(1, "assertion failed") == .Caught
-    assert outcome_from(2, "") == .Unbuilt
-    assert outcome_from(3, "") == .Unbuilt
-    assert outcome_from(124, "") == .Hung
-    assert outcome_from(137, "") == .Killed
-    assert outcome_from(1, "+- compile exe a\na.zig:1:2: error: no\n") == .Unbuilt
-    assert outcome_from(1, "a.lean:1:2: error: no\n") == .Caught
+    assert outcome_from(0) == .Pass
+    assert outcome_from(1) == .Caught
+    assert outcome_from(2) == .Unbuilt
+    assert outcome_from(3) == .Unbuilt
+    assert outcome_from(124) == .Hung
+    assert outcome_from(137) == .Killed
     assert package_dir("src/files/a.blood") == "files"
     assert package_dir("src/apps/repo/a.blood") == "src/apps/repo"
     assert package_dir("src/pages/pages.c") == ""

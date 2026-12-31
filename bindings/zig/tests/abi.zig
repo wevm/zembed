@@ -65,7 +65,7 @@ extern fn zembed_sink_reserve(sink: *Sink, len: u32) ?[*]u8;
 extern fn zembed_runtime_release(view: *Runtime) void;
 extern fn zembed_free(buf: Buf) void;
 
-// Values from `include/zembed.h` and the status table in `src/abi/contract.zon`.
+// Values from `include/zembed.h` and the status table in `src/abi/contract.blood`.
 const op_read: u32 = 0;
 const op_list: u32 = 2;
 const op_stat: u32 = 3;

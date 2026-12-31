@@ -1,4 +1,4 @@
-// What a build of the interpreter links, `-Dpy-ext` for the Zig core. A constant that is false folds
+// What a build of the interpreter links. A constant that is false folds
 // each branch it guards, so the code behind it never links.
 namespace python
 

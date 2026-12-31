@@ -1,6 +1,6 @@
 namespace jsimage.image_tests
 
-/// The SHA-256 of `realm.stored` as `jsimage record ROOT esnext|web|node` records it. A change to
+/// The SHA-256 of `realm.stored` of the images esnext, web and node. A change to
 /// the engine's builtins, the prelude or `src/lib` records new ones.
 const STORED: [str; 3] = [
     "c2785d7c0b1f638ce01ae63c6538544533b043e8517676e5b5c47a4e12edeb19",
@@ -10,7 +10,7 @@ const STORED: [str; 3] = [
 
 /// The sum of the image that `name` states, built from the files of the repository.
 fn sum_of(name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { jsimage.Fault } {
-    let scripts = jsimage.library_scripts("..", jsimage.image_named(name)?)?
+    let scripts = jsimage.library_scripts(".", jsimage.image_named(name)?)?
     let prelude = jsimage.read("src/cell/prelude.js")?
     std.enc.hex_str(std.crypto.sha256(jsimage.record(prelude, "", scripts, jsimage.Locales {})?.stored))
 }

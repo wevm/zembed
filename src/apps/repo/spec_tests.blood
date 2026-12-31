@@ -3,7 +3,7 @@ namespace repo
 
 fn packet_of(bugs: Vec<Mutation>) -> Packet {
     Packet {
-        definitions: "\nEarly ==\n", mutations: bugs.clone(), model_only: false, blood: false,
+        definitions: "\nEarly ==\n", mutations: bugs.clone(), model_only: false,
         rows: [Row { spec: "Turn", config: "turn-mutation-late-start", expect: "Early", deep: false }],
     }
 }
@@ -20,17 +20,18 @@ fn law_faults(line: str, packet: Packet) -> Vec<str> needs { std.sys.Fs, std.tes
 
 test "trace: a law names an invariant, both mutations and a test" {
     provide { std.sys.SystemFs } {
-        let packet = packet_of([bug_of("late", []), bug_of("early", [])])
-        let line = "- **L1. A.** Inv `Early`. Mutation `spec:late_start`, `code:late`. Test `lab:turn`."
-        // `late` states no reason to leave the hosts, so a lab does not serve.
-        assert law_faults(line, packet).len() == 1
-        packet.mutations[0].unreachable = "no host sees it"
+        let check: Vec<str> = ["test", "files", "-k", "the shipped takeover"]
+        let packet = packet_of([bug_of("late", check), bug_of("early", check)])
+        let line = "- **L1. A.** Inv `Early`. Mutation `spec:late_start`, `code:late`. Test `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`."
         assert law_faults(line, packet).is_empty()
         assert law_faults(line.replace("Early", "Late"), packet).len() == 1
         assert law_faults(line.replace("late_start", "late"), packet).len() == 1
         assert law_faults(line.replace("`code:late`", "`code:late`, `code:gone`"), packet).len() == 1
         assert law_faults(line.replace("Test", "See"), packet).len() == 1
-        assert law_faults(line.replace("lab:", "unit:"), packet).len() == 1
+        assert law_faults(line.replace("blood:", "lab:"), packet).len() == 1
+        // The table's own bugs of a law count as cited.
+        assert law_faults("- **L1. A.**", packet).len() == 3
+        packet.mutations.clear()
         assert law_faults("- **L1. A.**", packet).len() == 4
     }
 }
@@ -46,10 +47,9 @@ fn uncovered(packet: Packet, tests: Vec<Named>) -> u64 {
     problems.len()
 }
 
-test "trace: each planted bug of a Blood table runs a test of its law" {
+test "trace: each planted bug runs a test of its law" {
     let check: Vec<str> = ["test", "files", "-k", "every law"]
     let packet = packet_of([bug_of("late", check), bug_of("early", check)])
-    packet.blood = true
     let tests = named("files/takeover_tests#every law holds")
     assert uncovered(packet, tests) == 0
     // A test that no bug runs.
@@ -63,7 +63,7 @@ test "trace: each planted bug of a Blood table runs a test of its law" {
     assert uncovered(packet, tests) == 1
 }
 
-test "trace: a Blood check runs the law's test" {
+test "trace: a check runs the law's test" {
     let name = "files/takeover_tests#takeover packet: every law holds"
     let place = test_place("blood", name) ?? { assert false; return }
     assert place.file == "src/files/takeover_tests.blood"

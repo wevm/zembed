@@ -11,7 +11,7 @@ namespace python.host
 /// turns it off links no interpreter.
 pub const AVAILABLE: bool = true
 
-/// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.zon.
+/// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.blood.
 pub const MAX_ARGV: u64 = 15
 
 /// The fuel of one slice.

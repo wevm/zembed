@@ -1,0 +1,269 @@
+// The committed corpora of tests/shell/fuzz: scripts, and the inputs of each utility or language that reads
+// a script's bytes. Each entry runs on a fresh volume, as a runtime runs a script. An entry holds up to
+// three parts split by a line `--`: the script, or the lines that name a tool and its arguments, then
+// standard input, then `/work/b`. The last entries are the inputs of fixed crashes.
+//
+// A run stays in its bounds, exits with a status that GNU documents for the tool, writes a message
+// whenever that status reports trouble, and leaves a volume whose every entry answers `lstat`.
+//
+// Ports tests/shell/fuzz.zig at v0.46.1. fuzz_tests.blood searches past the corpora.
+namespace shell
+
+/// A tool of a target. An empty `ok` allows any status, as a program can choose its own.
+struct Tested {
+    name: str
+    ok: [u8] = []
+    /// The statuses that report trouble, which come with a message on standard error.
+    trouble: [u8] = []
+    /// The short option that silences those messages, such as `grep -s`. 255 matches none, for a tool
+    /// that only a long option silences.
+    silent: u8 = 0
+}
+
+/// Tools that exit with 0 or 1, and report trouble with 1.
+const BINARY_STATUS: [str; 44] = [
+    "uniq", "cut", "tr", "paste", "nl", "fold", "fmt", "column", "comm", "head", "tail", "wc", "rev", "tac", "expand"
+    "unexpand", "cat", "tee", "base64", "base32", "od", "hexdump", "strings", "dd", "cksum", "md5sum", "sha256sum"
+    "b2sum", "shasum", "seq", "factor", "basename", "dirname", "sleep", "stat", "du", "cp", "mv", "mkdir", "touch", "ln", "rmdir"
+    "find", "date"
+]
+
+priv fn binary_named(names: [str], name: str) -> bool {
+    for one in names { if one == name { return true } }
+    false
+}
+
+priv fn documented(codes: [u8], code: u8) -> bool {
+    for one in codes { if one == code { return true } }
+    false
+}
+
+fn tested(name: str) -> Tested {
+    if binary_named(BINARY_STATUS, name) { return Tested { name: name.clone(), ok: [0, 1], trouble: [1] } }
+    match name {
+        "awk" => Tested { name: name.clone(), trouble: [2] },
+        "jq" => Tested { name: name.clone(), trouble: [2, 3] },
+        "grep" | "egrep" | "fgrep" => Tested { name: name.clone(), ok: [0, 1, 2], trouble: [2], silent: 's' },
+        "rg" => Tested { name: name.clone(), ok: [0, 1, 2], trouble: [2], silent: 255 },
+        "sort" | "printf" | "diff" | "test" | "[" | "numfmt" | "ls" => Tested { name: name.clone(), ok: [0, 1, 2], trouble: [2] },
+        "cmp" => Tested { name: name.clone(), ok: [0, 1, 2], trouble: [2], silent: 's' },
+        "gzip" | "gunzip" | "zcat" => Tested { name: name.clone(), ok: [0, 1, 2], trouble: [1] },
+        "expr" => Tested { name: name.clone(), ok: [0, 1, 2, 3], trouble: [2, 3] },
+        "rm" | "chmod" => Tested { name: name.clone(), ok: [0, 1], trouble: [1], silent: 'f' },
+        "readlink" => Tested { name: name.clone(), ok: [0, 1], silent: 'q' },
+        "realpath" | "mktemp" => Tested { name: name.clone(), ok: [0, 1], trouble: [1], silent: 'q' },
+        "echo" => Tested { name: name.clone(), ok: [0] },
+        "fd" => Tested { name: name.clone(), ok: [0, 1, 2] },
+        _ => Tested { name: name.clone() },
+    }
+}
+
+/// The tools that the first line of an entry may name. Another first line runs the first of them.
+fn tools_of(target: str) -> Vec<str> {
+    let names = match target {
+        "awk" | "sed" | "jq" | "git" => target,
+        "regex" => "grep egrep fgrep rg",
+        "printf" => "printf echo",
+        "find" => "find fd",
+        "date" => "date touch",
+        "text" => "sort uniq cut tr paste nl fold fmt column comm head tail wc rev tac expand unexpand cat tee xargs",
+        "binary" => "base64 base32 xxd od hexdump strings dd gzip gunzip zcat cksum md5sum sha256sum b2sum shasum",
+        "compare" => "diff cmp comm",
+        "scalar" => "expr test [ seq numfmt factor basename dirname sleep timeout",
+        "files" => "ls stat du cp mv rm mkdir touch chmod ln readlink realpath mktemp rmdir",
+        _ => return [],
+    }
+    names.split(" ")
+}
+
+const GLOB: str = "shopt -s extglob globstar\npat=$$(</work/p) s=$$(</work/in)\ncd /work/d\nfor f in $$pat; do printf '<%s>\\n' \"$$f\"; done\ncase $$s in $$pat) echo case;; esac\n[[ $$s == $$pat ]] && echo match\necho \"$${s//$$pat/R}\" \"$${s#$$pat}\" \"$${s##$$pat}\" \"$${s%$$pat}\" \"$${s%%$$pat}\" \"$${s/#$$pat}\"\nshopt -s nullglob dotglob nocaseglob; echo $$pat\n"
+const ARITH: str = "v=$$(</work/in) e=$$(</work/p) a=(1 2 3)\necho \"$$(( e ))\"\n(( e )); echo $$?\nlet \"$$e\"; echo $$? \"$${a[@]}\"\necho \"$${v:e:e}\" \"$$[ $$e ]\"\ndeclare -i n=\"$$e\"; echo \"$$n\"\n"
+const REPOSITORY: str = "mkdir -p /work/r && cd /work/r && git init -q && git config user.name fuzz && git config user.email fuzz@example.com &&\nprintf 'one\\ntwo\\n' > f &&\nmkdir s && echo x > s/g && git add . && git commit -qm first &&\necho three >> f && git add f && git commit -qm second && echo four >> f\n"
+
+/// The most bytes of an entry, and of an output.
+const ENTRY: u64 = 8_192
+const ROOM: u64 = 8 << 20
+
+priv fn put(mut v: files.Volume, path: str, data: [u8]) needs { files.Host } {
+    let _ = answered(mut v, files.Request { op: .Upsert, path: std.bytes.of_str(path), a: data })
+}
+
+priv fn run_on(move v: files.Volume, move argv: Vec<Vec<u8>>, input: [u8]) -> Outcome needs { files.Host, Commands } {
+    let env: Vec<Entry> = []
+    for (name, value) in [("PATH", "/usr/local/bin:/usr/bin:/bin"), ("HOME", "/work"), ("TZ", "UTC"), ("LC_ALL", "C")] {
+        env.push(Entry { name: std.bytes.of_str(name), value: std.bytes.of_str(value) })
+    }
+    let p = Process.new(Config {
+        argv, name: b"bash".to_vec(), stdin: input.to_vec(), env, volume: .Some(v), cwd: b"/work".to_vec(), read: b"/work".to_vec()
+        write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec(), fuel: 500_000, memory: ROOM
+    })
+    while !p.advance(.None) {}
+    p.result()
+}
+
+/// Makes a repository of two commits, then replaces the file of `.git` that the first line of `parts[2]`
+/// names with `parts[1]`: an object, whose bytes go into a valid zlib stream so the parser past it sees
+/// them, the index with a right checksum, or any other file.
+priv fn repository(move v: files.Volume, parts: Vec<Vec<u8>>) -> files.Volume needs { files.Host, Commands } {
+    let made = run_on(v, move [b"-c".to_vec(), std.bytes.of_str(REPOSITORY)], b"")
+    assert made.status == 0
+    let .Some(left) = std.mem.take(mut made.volume) else { assert false; return files.Volume.new() }
+    let which = parts[2][..find_or_end(parts[2], 0, '\n')].to_vec()
+    let data = parts[1].clone()
+    if which.is_empty() { return left }
+    let path = concat(["/work/r/.git/", which[..]])
+    if which == b"index" { data.push_bytes(files.sha1.digest(parts[1], "")) }
+    if std.bytes.starts_with(which, b"objects/") {
+        let name = which[8..].to_vec()
+        if name.len() < 40 {
+            let head = answered(mut left, files.Request { op: .Read, path: b"/work/r/.git/HEAD", end: 1 << 20 })
+            let branch: Vec<u8> = []
+            left.append_data(head, mut branch)
+            let tip = answered(mut left, files.Request { op: .Read, path: concat(["/work/r/.git/", trim(branch["ref: ".len()..], b"\n")]), end: 1 << 20 })
+            name.clear()
+            left.append_data(tip, mut name)
+        }
+        if name.len() < 40 { return left }
+        path = concat(["/work/r/.git/objects/", name[..2], "/", name[2..40]])
+        // One stored block, since an entry is short.
+        let n = data.len()
+        assert n <= ENTRY
+        let packed: Vec<u8> = [0x78, 0x01, 1, (n & 255).to_u8(), (n >> 8).to_u8(), (n & 255 ^ 255).to_u8(), (n >> 8 ^ 255).to_u8()]
+        packed.push_bytes(data)
+        let sum = std.compress.deflate.adler32(data)
+        for shift in [24u32, 16, 8, 0] { packed.push((sum >> shift & 255).to_u8()) }
+        data = packed
+    }
+    // A name whose directory the repository lacks replaces nothing.
+    let _ = try left.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Upsert, path, a: data })
+    left
+}
+
+/// Whether an argument sets the silent option, alone or in a group of short options.
+priv fn silenced(t: Tested, args: [u8]) -> bool {
+    if t.silent == 0 { return false }
+    for arg in std.text.from_utf8_lossy(args).lines() {
+        for long in ["--s", "--q", "--no-m", "--f"] { if arg.starts_with(long) { return true } }
+        let bytes = std.bytes.of_str(arg)
+        if bytes.len() < 2 || bytes[0] != '-' || bytes[1] == '-' { continue }
+        for b in bytes[1..] { if b == t.silent { return true } }
+    }
+    false
+}
+
+/// What the run of an entry broke, or nothing.
+priv fn broken(target: str, entry: [u8]) -> str {
+    let parts: Vec<Vec<u8>> = []
+    for part in split_on(entry[..std.num.min(entry.len(), ENTRY)], b"\n--\n") { if parts.len() < 3 { parts.push(part.clone()) } }
+    while parts.len() < 3 { parts.push([]) }
+    provide { files.Host.None, Commands.None } {
+        let v = files.Volume.new()
+        v.now = 1_767_225_600_000_000_000
+        let _ = answered(mut v, files.Request { op: .Mkdir, path: b"/work/tmp", whole: true })
+        for dir in ["/work/d", "/work/d/sub", "/work/d/sub/deep"] { let _ = answered(mut v, files.Request { op: .Mkdir, path: std.bytes.of_str(dir), whole: true }) }
+        put(mut v, "/work/d/a.txt", b"alpha\nbeta\ngamma\n")
+        put(mut v, "/work/d/b.c", b"int main(void) { return 0; }\n")
+        put(mut v, "/work/d/.hidden", b"h\n")
+        put(mut v, "/work/d/sub/x.md", b"# x\n\ttab\n")
+        put(mut v, "/work/d/sub/deep/y", b"")
+        let names = tools_of(target)
+        let tool = Tested { name: "" }
+        let args = parts[0].clone()
+        if !names.is_empty() {
+            let end = find_or_end(args, 0, '\n')
+            let first = std.text.from_utf8_lossy(args[..end])
+            args = args[std.num.min(end + 1, args.len())..].to_vec()
+            tool = tested(if names.contains(first) { first } else { names[0].clone() })
+        }
+        put(mut v, "/work/p", args)
+        put(mut v, "/work/in", parts[1])
+        put(mut v, "/work/b", parts[2])
+        if target == "git" { v = repository(v, parts) }
+        let dir = match target { "find" | "files" => "/work/d", "git" => "/work/r", _ => "/work" }
+        let script = match target {
+            "script" | "parse" => parts[0].clone(),
+            "glob" => std.bytes.of_str(GLOB),
+            "arith" => std.bytes.of_str(ARITH),
+            _ => std.bytes.of_str("mapfile -t a < /work/p; cd $dir && ${tool.name} \"$${a[@]}\" < /work/in"),
+        }
+        let argv: Vec<Vec<u8>> = if target == "parse" { [b"-n".to_vec()] } else { [] }
+        argv.push(b"-c".to_vec())
+        argv.push(script)
+        let r = run_on(v, move argv, parts[1])
+        let told = std.text.from_utf8_lossy(r.stderr)
+        if r.stdout.len() + r.stderr.len() > ROOM { return "wrote past the memory" }
+        // The shell's own trouble, such as a spent budget, ends with 2 and a message.
+        let spent = told.contains("resource limit reached") || told.contains("out of memory") || told.contains("unsupported arguments")
+        if !names.is_empty() && !spent {
+            if !tool.ok.is_empty() && !documented(tool.ok, r.status) { return "${tool.name} exited ${r.status}: $told" }
+            if documented(tool.trouble, r.status) && told.is_empty() && !silenced(tool, args) { return "${tool.name} exited ${r.status} with no message" }
+            if r.signal != 0 { return "${tool.name} ended on signal ${r.signal}" }
+        }
+        if std.mem.take(mut r.volume) is .Some(left) { walk(mut left) } else { "lost the volume" }
+    }
+}
+
+priv fn split_on(text: [u8], by: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let (from, at) = (0u64, 0u64)
+    while at + by.len() <= text.len() {
+        if text[at] == by[0] && text[at..at + by.len()] == by {
+            out.push(text[from..at].to_vec())
+            at += by.len()
+            from = at
+        } else { at += 1 }
+    }
+    out.push(text[from..].to_vec())
+    out
+}
+
+/// The first name that a folder lists and `lstat` does not answer. A folder without permission counts.
+priv fn walk(mut v: files.Volume) -> str needs { files.Host } {
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let pending: Vec<Vec<u8>> = [b"/work".to_vec()]
+    while pending.try_pop() is .Some(dir) {
+        let r = match try v.apply(access, files.Request { op: .List, path: dir }) {
+            .Ok(r) => r,
+            .Err(e) => if e is .Denied { continue } else { return "a folder does not list" },
+        }
+        let names = if r.count > 0 { split_nul(v.data(r)) } else { [] }
+        for name in names {
+            let full = concat([dir[..], "/", name[..]])
+            let .Ok(st) = try v.apply(access, files.Request { op: .Lstat, path: full }) else { return "${std.text.from_utf8_lossy(full)} has no entry" }
+            if st.meta.mode & files.MODE_TYPE == files.MODE_DIRECTORY { pending.push(full) }
+        }
+    }
+    ""
+}
+
+fn corpus_passes(target: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read("tests/shell/fuzz/$target.txt")?
+    let wrong: Vec<str> = []
+    let entries = split_on(text, b"\n%%\n")
+    for i in 0..entries.len() {
+        let why = broken(target, entries[i])
+        if !why.is_empty() { wrong.push("$target entry $i: $why") }
+    }
+    std.test.assert_eq_str(target, std.text.join(wrong, "\n"), "")
+}
+
+test "corpus: script" { provide { std.sys.SystemFs } { corpus_passes("script")? } }
+
+test "corpus: parse" { provide { std.sys.SystemFs } { corpus_passes("parse")? } }
+
+test "corpus: tools" {
+    provide { std.sys.SystemFs } {
+        for t in ["awk", "sed", "jq", "regex", "printf", "find", "date", "text", "binary", "compare", "scalar", "files", "git"] { corpus_passes(t)? }
+    }
+}
+
+test "corpus: glob and arith" { provide { std.sys.SystemFs } { for t in ["glob", "arith"] { corpus_passes(t)? } } }
+
+test "corpus: a silent failure and an undocumented status fail" {
+    assert broken("compare", b"cmp\n-s\n/work/none\n/work/p").is_empty()
+    assert !silenced(tested("cmp"), b"/work/none\n--x\n-l")
+    assert silenced(tested("grep"), b"-is\na")
+    // `sed` may exit with any status, and `sort` may not.
+    assert broken("sed", b"sed\nq7").is_empty()
+    assert !documented(tested("sort").ok, 7)
+}

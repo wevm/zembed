@@ -12,7 +12,7 @@ namespace python.nested
 /// The deepest chain of nested runs.
 const MAX_NEST: u8 = 4
 
-/// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
+/// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.blood.
 const MAX_LEVEL: u8 = 16
 
 /// The most fuel a child spends after its prelude. A child runs inside one call of its parent, where

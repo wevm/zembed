@@ -8,7 +8,7 @@
 # coverage.sh trace DIR PROGRAM ARGS...    one program without workers, such as `js_sim sim 0 400`
 # coverage.sh merge OUT DIR...             the reports of those runs as one, for `corpus coverage OUT ...`
 #
-# The programs of src/apps do not count, as the Zig engine's tools did not. The suite of bindings/zig
+# The programs of src/apps do not count. The suite of bindings/zig
 # reaches the lines of src/sdk, and runs from that directory. It links the system's SQLite.
 #
 # A run adds its reports to DIR as one directory for each process, so several runs may share a DIR. The exit

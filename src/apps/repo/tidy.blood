@@ -5,7 +5,7 @@
 // 2. Only the packages of UNSAFE name `std.Unsafe`, and only those of EXPORTS hold an `@export`
 //    (AGENTS.md, Blood memory and Blood layout).
 // 3. The Zig binding uses no API that Zig 0.15 to 0.17 removed or deprecated, and names no
-//    `anyerror` outside a vtable or callback, which its line marks (AGENTS.md, Zig rules).
+//    `anyerror` outside a vtable or callback, which its line marks (bindings/zig/AGENTS.md).
 // 4. Markdown holds no semicolon or em dash outside code (AGENTS.md, Prose).
 // 5. Each numbered spec follows the section order of specs/template.md.
 // 6. Each `zig` block of README.md is lines of one program of EXAMPLES, which a suite runs, and each
@@ -22,7 +22,7 @@
 // the compiler do. Its rules 4 and 5 ran on the engine too, and run on the binding alone.
 namespace repo
 
-const EXAMPLES: [str; 2] = ["examples", "bindings/zig/examples"]
+const EXAMPLES: str = "bindings/zig/examples"
 const DOCS: [str; 5] = ["AGENTS.md", "README.md", "CHANGELOG.md", "bench/README.md", "specs"]
 
 fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
@@ -56,10 +56,9 @@ fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
         files += 1
     }
     let programs: Vec<str> = []
-    for path in files_below(EXAMPLES)? {
+    for path in files_below([EXAMPLES])? {
         // The suites run only the programs directly in the folder.
-        let dir = std.path.parent(path) ?? ""
-        if path.ends_with(".zig") && has(EXAMPLES, dir) { programs.push("\n${read_text(path)?}") }
+        if path.ends_with(".zig") && (std.path.parent(path) ?? "") == EXAMPLES { programs.push("\n${read_text(path)?}") }
     }
     for count in COUNTS {
         if number_after(read_text(count.file)?, count.marker) is .None {
@@ -178,7 +177,7 @@ fn table_problems(path: str, bytes: [u8], mut problems: Vec<str>) {
 }
 
 /// One planted bug. `file` names another file than the table's, `check` the command that must catch
-/// it, and `unreachable` why no host can reach it.
+/// it, and `refused` the compiler's error for a bug that Blood's types rule out.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 struct Mutation {
@@ -187,7 +186,6 @@ struct Mutation {
     find: str
     replace: str
     check: Vec<str> = []
-    unreachable: str = ""
     refused: str = ""
     file: str = ""
 }

@@ -1,6 +1,6 @@
 // Ports `Remote` of src/abi/backend.zig at v0.46.1: host file storage behind one call.
 //
-// `op` is a backend operation of src/abi/contract.zon: read, write (the argument holds the
+// `op` is a backend operation of src/abi/contract.blood: read, write (the argument holds the
 // data), list, stat, mkdir, remove, rename (the argument holds the target) and version. Bits 8
 // and up hold the backend's place. A read replies with the file's bytes, or a link's target. A
 // list replies with each entry as a kind byte (0 file, 1 directory, 2 symbolic link), the name

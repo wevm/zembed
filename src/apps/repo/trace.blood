@@ -4,22 +4,13 @@
 // Each invariant of the design config is cited by some law.
 //
 // A law is a line of one capital letter and a number:
-// `- **L2. ...** Inv `Name`. Mutation `spec:x`, `code:y`. Test `jsdiff:name`.`
+// `- **L2. ...** Inv `Name`. Mutation `spec:x`, `code:y`. Test `blood:files/tree_tests#a test`.`
 //
-// The table is `tla/blood.mutations.json`. The law's tests are then its `blood:` and `schedule:`
-// ones. Each planted bug runs one of them, and some bug runs each. A packet without that table has the bugs of the Zig engine in
-// `tla/mutations.json`, and names one test.
-//
-// A test is one of these kinds, for a law whose bug a host can reach:
+// The table is `tla/mutations.json`. Each planted bug of a law runs one of the law's tests, and some
+// bug runs each. A test is one of these kinds:
 //
 //     blood:FOLDER/FILE#NAME   the test NAME of src/FOLDER/FILE.blood
 //     schedule:NAME            the schedules NAME of tools/pyprobe/sims.py on the C library
-//     sim:NAME                 a simulation, tests/sim/NAME.zig
-//     jsdiff:NAME              a case of the file in tests/js that NAME starts with, up to `-`
-//     jsmod:NAME               a graph of tests/js/modules.txt
-//     example:NAME             a program of examples
-//
-// Any other law names `lab:NAME`, and its planted bug states why in `unreachable`.
 //
 // Ports tools/trace.zig at v0.46.1, which looked up only the first mutation of a law.
 namespace repo
@@ -62,14 +53,11 @@ fn packets_of() -> Vec<str> needs { std.sys.Fs } fails { Fault } {
 fn trace_packet(dir: str, model_only: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let rows = rows_of("$dir/tla/check.tsv")?
     let spec = rows[0].spec.clone()
-    let blood = exists("$dir/tla/blood.mutations.json")?
-    let table = if blood { "$dir/tla/blood.mutations.json" } else { "$dir/tla/mutations.json" }
     let packet = Packet {
         definitions: read_text("$dir/tla/$spec.tla")?,
         rows,
-        mutations: if model_only { [] } else { mutations_of(table)?.code },
+        mutations: if model_only { [] } else { mutations_of("$dir/tla/mutations.json")?.code },
         model_only,
-        blood,
     }
     let laws: u64 = 0
     let problems: Vec<str> = []
@@ -89,7 +77,7 @@ fn trace_packet(dir: str, model_only: bool) -> u64 needs { std.sys.Fs, std.sys.S
     problems.len()
 }
 
-struct Packet { definitions: str, rows: Vec<Row>, mutations: Vec<Mutation>, model_only: bool, blood: bool }
+struct Packet { definitions: str, rows: Vec<Row>, mutations: Vec<Mutation>, model_only: bool }
 struct Law { id: str, line: str }
 
 fn is_law(line: str) -> bool {
@@ -128,19 +116,17 @@ fn law_problems(packet: Packet, law: Law, mut cited: Vec<str>, mut problems: Vec
     }
     if packet.model_only { return }
     let bugs = tokens_of(law.line, "`code:")
-    // A Blood table may plant bugs that the Zig table, which the law cites, has not.
-    if packet.blood { for m in packet.mutations { if m.breaks == id && !has(bugs, m.id) { bugs.push(m.id.clone()) } } }
+    // The table may plant bugs that the law does not cite.
+    for m in packet.mutations { if m.breaks == id && !has(bugs, m.id) { bugs.push(m.id.clone()) } }
     if bugs.is_empty() { problems.push("$id: names no code mutation") }
     for name in bugs {
         if mutation_named(packet.mutations, name) is .None { problems.push("$id: code mutation $name is not in the packet's table") }
     }
     let tests: Vec<str> = []
-    if packet.blood {
-        for kind in ["blood", "schedule"] { for name in tokens_of(law.line, "`$kind:") { tests.push("$kind:$name") } }
-    } else {
-        tests = tokens_of(law.line, " Test `")
-        if !tests.is_empty() { tests.truncate(1) }
-    }
+    // The tests follow this word, so a law that cites one elsewhere names none.
+    let told = match find_from(law.line, " Test `", 0) { .Some(at) => law.line[at..].clone(), .None => "" }
+    // The kinds of the Zig engine's tests are no tests, and `test_place` refuses them.
+    for kind in ["blood", "schedule", "sim", "lab", "jsdiff", "jsmod", "example"] { for name in tokens_of(told, "`$kind:") { tests.push("$kind:$name") } }
     if tests.is_empty() { problems.push("$id: names no test"); return }
     test_problems(packet, law, bugs, tests, mut problems)?
 }
@@ -166,14 +152,6 @@ fn test_place(kind: str, name: str) -> Option<Place> {
             .Some(Place { file: "src/${parts[0]}.blood", holds: "\ntest \"${parts[1]}\" ", runs: [folder, program] })
         },
         "schedule" => .Some(Place { file: "tools/pyprobe/sims.py", holds: "\ndef $name(", runs: ["tools/pyprobe/sims.sh"] }),
-        // A simulation with its own step, such as `sim-durability`, may run alone.
-        "sim" => .Some(Place { file: "tests/sim/$name.zig", holds: "", runs: ["sim", "sim-$name"] }),
-        "jsdiff" => {
-            let group = name.split("-")[0]
-            .Some(Place { file: "tests/js/$group.js", holds: "//@ $name\n", runs: ["-Djscase=$name"] })
-        },
-        "jsmod" => .Some(Place { file: "tests/js/modules.txt", holds: "=== $name\n", runs: ["-Djsmod-case=$name"] }),
-        "example" => .Some(Place { file: "examples/$name.zig", holds: "", runs: ["examples"] }),
         _ => .None,
     }
 }
@@ -197,16 +175,8 @@ fn test_problems(packet: Packet, law: Law, bugs: [str], labels: [str], mut probl
         let .Some(colon) = find_from(label, ":", 0) else { problems.push("$id: test $label names no kind"); return }
         let kind = label[..colon].clone()
         let name = label[colon + 1..].clone()
-        if kind == "lab" {
-            let excused = !bugs.is_empty() && (match mutation_named(packet.mutations, bugs[0]) {
-                .Some(m) => !m.unreachable.is_empty(),
-                .None => false,
-            })
-            if !excused { problems.push("$id: names lab test $label, but its code mutation is not marked unreachable") }
-            return
-        }
         let .Some(place) = test_place(kind, name) else {
-            problems.push("$id: test $label is not a blood, schedule, sim, jsdiff, jsmod, or example test")
+            problems.push("$id: test $label is not a blood or schedule test")
             return
         }
         if !exists(place.file)? { problems.push("$id: test file ${place.file} does not exist"); return }
@@ -218,17 +188,16 @@ fn test_problems(packet: Packet, law: Law, bugs: [str], labels: [str], mut probl
 
 struct Named { place: Place, kind: str, name: str }
 
-/// Each bug of a law runs one of its tests, and in a Blood table each test is run by some bug.
+/// Each bug of a law runs one of its tests, and each test is run by some bug.
 fn coverage_problems(packet: Packet, id: str, bugs: [str], tests: Vec<Named>, mut problems: Vec<str>) {
     let planted: Vec<Mutation> = []
     for each in bugs { if mutation_named(packet.mutations, each) is .Some(m) { planted.push(m) } }
     for m in planted {
-        if !m.unreachable.is_empty() || !m.refused.is_empty() { continue }
+        if !m.refused.is_empty() { continue }
         if !tests.any({ t => runs_test(m.check, t.place, t.kind, t.name) }) {
             problems.push("$id: code mutation ${m.id} does not run its test in its check")
         }
     }
-    if !packet.blood { return }
     for t in tests {
         if !planted.any({ m => runs_test(m.check, t.place, t.kind, t.name) }) {
             problems.push("$id: no planted bug of the law runs test ${t.kind}:${t.name}")

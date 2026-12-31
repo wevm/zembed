@@ -1,9 +1,10 @@
-/// Python's C extension interface: src/python/capi in Blood and C. `c/bridge.c` holds the C half. `zig
-/// build blood-pyext` compiles it into `lib`, with the C sources that the Zig bridge shares, the C
-/// runtime and the extensions of `-Dpy-ext`, or the test extension of `tests/python/capi/ext`.
+/// Python's C extension interface: src/python/capi in Blood and C. `c/bridge.c` holds the C half.
+/// `tools/pyext/apply.sh` compiles it into `lib` with the C sources of src/python/capi, the C runtime
+/// and the extensions that it is given, such as the test extension of `tests/python/capi/ext`.
 Package {
     name: "pyext"
     caps: []
+    test_caps: [.Fs]
     deps: [Dep { name: "python" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {

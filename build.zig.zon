@@ -4,23 +4,16 @@
     // Changing the fingerprint makes another package. Keep it unless forking.
     .fingerprint = 0x9ae37d0a632899f3,
     .minimum_zig_version = "0.17.1",
-    // Zero dependencies (AGENTS.md, Build). The tools that check the engine, such as TLC and
-    // Lean, come from tools/ci/install.sh. The release commit alone pins its own C libraries
-    // here with tools/zigpins.zig, each lazy, for `-Dbinding`.
+    // A release alone pins its own C libraries here with tools/zigpins.zig, each lazy, so a build
+    // fetches only the one it links. No other dependency is allowed.
     .dependencies = .{},
-    // What a consumer downloads and hashes: the engine, the cell, and the build. The checks,
-    // proofs, benchmarks, and the vendored oracle stay out.
+    // What a consumer downloads and hashes.
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "bindings/zig/build.zig",
         "bindings/zig/include",
         "bindings/zig/src",
-        "src",
-        "tools/jsencode.zig",
-        "tools/jsimage.zig",
-        "tools/pack.zig",
-        "tools/pyimage.zig",
         "LICENSE-APACHE",
         "LICENSE-MIT",
         "README.md",

@@ -41,15 +41,15 @@ A backend without change calls mounts under a copy-on-write overlay that keeps t
 
 M1 to M8 denote one worker decision on an authorized request. Progress requires a responsive worker and a stable revision within the retry bound. M9 governs the overlay of a read-only backend.
 
-- **M1. Reject a different binding before any other check.** Inv `BindingFirst`. Mutation `spec:skip_binding`, `code:skip_binding`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M2. Fence a stale epoch even on an exact replay.** Inv `EpochFirst`. Mutation `spec:skip_epoch`, `code:skip_epoch`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M3. Reject reuse of a journal key for a different request.** Inv `ExactOnly`. Mutation `spec:alias`, `code:alias`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M4. Report an exact intent without a saved result as uncertain.** Inv `NoRepeat`. Mutation `spec:repeat`, `code:repeat`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M5. Replay an exact saved result even after the revision changes.** Inv `SavedWins`. Mutation `spec:forget`, `code:forget`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M6. Retry a fresh append on a stale revision.** Inv `AppendRetries`. Mutation `spec:drop_append`, `code:drop_append`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M7. Reject a fresh replacement on a stale revision.** Inv `ReplacementConflicts`. Mutation `spec:overwrite`, `code:overwrite`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M8. Commit a fresh request at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `example:live`, `blood:files/live_tests#the shipped decision follows each edge of the packet`.
-- **M9. A directory made where the backend holds nothing hides what the backend later holds below it.** Inv `OpaqueHides`. Mutation `spec:reach`, `code:reach`. Test `example:files`, `blood:files/overlay_tests#a mounted overlay follows each edge of the packet`.
+- **M1. Reject a different binding before any other check.** Inv `BindingFirst`. Mutation `spec:skip_binding`, `code:skip_binding`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M2. Fence a stale epoch even on an exact replay.** Inv `EpochFirst`. Mutation `spec:skip_epoch`, `code:skip_epoch`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M3. Reject reuse of a journal key for a different request.** Inv `ExactOnly`. Mutation `spec:alias`, `code:alias`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M4. Report an exact intent without a saved result as uncertain.** Inv `NoRepeat`. Mutation `spec:repeat`, `code:repeat`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M5. Replay an exact saved result even after the revision changes.** Inv `SavedWins`. Mutation `spec:forget`, `code:forget`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M6. Retry a fresh append on a stale revision.** Inv `AppendRetries`. Mutation `spec:drop_append`, `code:drop_append`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M7. Reject a fresh replacement on a stale revision.** Inv `ReplacementConflicts`. Mutation `spec:overwrite`, `code:overwrite`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M8. Commit a fresh request at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `blood:files/live_tests#the shipped decision follows each edge of the packet`.
+- **M9. A directory made where the backend holds nothing hides what the backend later holds below it.** Inv `OpaqueHides`. Mutation `spec:reach`, `code:reach`. Test `blood:files/overlay_tests#a mounted overlay follows each edge of the packet`.
 
 ## Alternatives
 

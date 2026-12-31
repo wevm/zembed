@@ -285,7 +285,7 @@ pub fn run(o: corpus.options.Options) -> bool needs { std.sys.Clock, std.sys.Fs,
     std.sys.Stdio.eprintln(text)
     let list = "$root/expected-failures.txt"
     if o.update {
-        let lines = "# Failing cases and what differed. Regenerate with -Dpython-update.\n"
+        let lines = "# Failing cases and what differed. `corpus python tests/python --update` writes them.\n"
         for i in ids { if !results[i].pass { lines.push("${cases[i].id}\t${corpus.text.shown(results[i].detail)}\n") } }
         corpus.text.write(list, std.bytes.of_str(lines))?
         corpus.text.write("$root/score.md", std.bytes.of_str(text))?

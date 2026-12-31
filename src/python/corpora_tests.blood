@@ -1,0 +1,134 @@
+// The committed corpora of tests/python/fuzz, and drawn changes of their entries. A refused source reports
+// a message on one of its lines, a run ends within its fuel over a heap that verifies, with a traceback
+// for each status 1, and an LZMA stream in two pieces decodes as it does whole.
+//
+// `blood test python -k "any change" --fuzz` searches. Ports tests/python/fuzz.zig at v0.46.1.
+namespace python.corpora_tests
+
+/// The most bytes of an input.
+const INPUT: u64 = 8_192
+const FUEL: u64 = 2_000_000
+const HEAP: u32 = 8 << 20
+
+/// The entries of `name`, which a line `%%` splits.
+fn entries(name: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read("tests/python/fuzz/$name")?
+    let out: Vec<Vec<u8>> = []
+    let (from, at) = (0u64, 0u64)
+    while at + 4 <= text.len() {
+        if text[at..at + 4] == b"\n%%\n" {
+            out.push(text[from..at].to_vec())
+            from = at + 4
+            at = from
+        } else { at += 1 }
+    }
+    out.push(text[from..].to_vec())
+    out
+}
+
+/// The lines of a source as Python counts them: LF, CRLF and a lone CR each end one.
+fn lines_of(source: [u8]) -> u32 {
+    let lines: u32 = 1
+    for i in 0..source.len() {
+        if source[i] == '\n' || source[i] == '\r' && (i + 1 == source.len() || source[i + 1] != '\n') { lines += 1 }
+    }
+    lines
+}
+
+fn compiles(source: [u8]) -> bool {
+    let a = python.Arena.new()
+    let text = a.text(source)
+    let failure = python.compiler.Failure {}
+    match try python.compiler.compile_module(mut a, text, mut failure) {
+        .Ok(_) => true,
+        .Err(_) => !failure.message.is_empty() && failure.line >= 1 && failure.line <= lines_of(source) + 1,
+    }
+}
+
+/// How a run of `source` ended, or none when it broke a rule. A limit counts as status 0.
+fn ending(source: [u8]) -> Option<u32> {
+    let m = python.world_tests.started(python.Options { memory: HEAP, fuel: FUEL })
+    // A source with a syntax error ends at its first run.
+    if !m.start(source, b"<fuzz>") { return .None }
+    let .Done(r) = m.run(FUEL + 1) else { return .None }
+    if !python.gc.verify(m.vm) { return .None }
+    if r.limited.is_some() { return .Some(0) }
+    let told = m.vm.stderr
+    let blank = true
+    for b in told { if b != '\n' { blank = false } }
+    if r.status == 1 && blank && !told.is_empty() { return .None }
+    .Some(r.status.to_u32())
+}
+
+/// An entry of lzma.txt: a comment, then the bytes in hex.
+fn decodes(entry: [u8], program: [u8]) -> bool {
+    let hex: Vec<u8> = []
+    let comment = true
+    for c in entry {
+        if c == '\n' { comment = false } else if !comment { hex.push(c) }
+    }
+    let source: Vec<u8> = b"data = bytes.fromhex('".to_vec()
+    source.push_bytes(hex)
+    source.push_str("')\n")
+    source.push_bytes(program)
+    hex.len() < 4 || ending(source) == .Some(0)
+}
+
+/// One of the entries with parts of others in it.
+fn changed(mut t: std.Tape, from: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = from[t.pick(from.len())].clone()
+    for _ in 0..1 + t.pick(4) {
+        let other = from[t.pick(from.len())]
+        let (at, start) = (t.pick(out.len() + 1), t.pick(other.len() + 1))
+        let end = std.num.min(other.len(), start + t.pick(40))
+        let next = out[..at].to_vec()
+        next.push_bytes(other[start..end])
+        if t.pick(8) == 0 { next.push(t.pick(256).to_u8()) }
+        next.push_bytes(out[std.num.min(out.len(), at + t.pick(20))..])
+        out = next
+    }
+    out.truncate(INPUT)
+    out
+}
+
+fn all_pass(name: str, passes: ([u8]) -> bool) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let wrong: Vec<str> = []
+    let of = entries(name)?
+    for i in 0..of.len() { if !passes(of[i]) { wrong.push("entry $i") } }
+    std.test.assert_eq_str(name, std.text.join(wrong, ", "), "")
+}
+
+test "corpus: each source compiles or reports an error" {
+    provide { std.sys.SystemFs } {
+        all_pass("compile.txt", { e => compiles(e) })?
+        all_pass("run.txt", { e => compiles(e) })?
+    }
+}
+
+test "corpus: each program ends in its bounds" { provide { std.sys.SystemFs } { all_pass("run.txt", { e => ending(e).is_some() })? } }
+
+test "corpus: each LZMA stream decodes the same in two pieces" {
+    provide { std.sys.SystemFs } {
+        let program = entries("lzma.py")?[0].clone()
+        all_pass("lzma.txt", { e => decodes(e, program) })?
+    }
+}
+
+test "any change of the corpus compiles or reports an error" (seed: u64, mut t: std.Tape) {
+    let from = provide { std.sys.SystemFs } { entries("compile.txt")? }
+    assert compiles(changed(mut t, from))
+}
+
+test "any change of the corpus ends in its bounds" (seed: u64, mut t: std.Tape) {
+    let from = provide { std.sys.SystemFs } { entries("run.txt")? }
+    assert ending(changed(mut t, from)).is_some()
+}
+
+test "drawn changes of the corpora pass, and a wrong stream fails" {
+    let (sources, programs) = provide { std.sys.SystemFs } { (entries("compile.txt")?, entries("run.txt")?) }
+    verify.property(seed: 51, trials: 500) { mut t => compiles(changed(mut t, sources)) }
+    verify.property(seed: 52, trials: 60) { mut t => ending(changed(mut t, programs)).is_some() }
+    // The program checks the two decodings, so its assertion ends one that differs with status 1.
+    assert ending(b"assert 1 == 2") == .Some(1)
+    assert lines_of(b"a\r\nb\rc\n") == 4
+}

@@ -765,7 +765,7 @@ func operationIDs() async throws {
 
 // A manual cell stops inside a synchronous Node read whose answer lands later, then inside a
 // sync action that no handler supplies. Its checkpoint resumes the action's call. Only a worker
-// built with `-Dlib=node` runs it.
+// with the image `node` runs it.
 func blockedSync() async throws {
   // A checkpoint binds the mount's revision.
   let later = Later(readOnly: true, revision: "A")

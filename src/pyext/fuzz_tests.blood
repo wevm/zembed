@@ -1,0 +1,52 @@
+// Any program of API calls on the test extension leaves the bridge whole. Each byte of an input picks a
+// call of `fuzz` (tests/python/capi/ext/_capi_test/fuzz.inc): constructors, containers, arithmetic,
+// collections, reference counts, and forged objects that must fail to cross. The program releases every
+// reference it takes, so three collections leave as many C objects as an empty input does (law X3).
+//
+// `tools/pyext/test.sh --fuzz -k "any program of API calls"` searches. Ports tests/python/capi/fuzz.zig at
+// v0.46.1.
+namespace pyext
+
+/// The most bytes of a program.
+const PROGRAM: u64 = 4_096
+
+/// Runs `t.fuzz` on `input`, after an empty run that makes every mirror of the import. `extra` follows
+/// the program. Returns the C objects that stay, or none when the run or the bridge broke.
+priv fn left_by(input: [u8], extra: str) -> Option<u32> needs { Bridge } {
+    let literal: Vec<u8> = []
+    for b in input {
+        literal.push_str("\\x")
+        for digit in [b >> 4, b & 15] { literal.push(if digit < 10 { '0' + digit } else { 'a' + digit - 10 }) }
+    }
+    let m = machine(python.Options { fuel: 50_000_000, c_heap: 4_194_304 })
+    let source = "import _capi_test as t\nt.fuzz(b'')\nt.fuzz(b'${std.text.from_utf8_lossy(literal)}')\n${extra}import gc\nfor _ in range(3): gc.collect()\n"
+    let ran = finish(mut m, source, 1_000_000_000, { _ => python.unreachable() })
+    if ran.result.status != 0 || verify(mut m) != 0 { return .None }
+    let (objects, _) = object_count(m)
+    .Some(objects)
+}
+
+priv fn whole(input: [u8]) -> bool needs { Bridge } {
+    let empty = left_by([], "")
+    empty.is_some() && left_by(input, "") == empty
+}
+
+test "any program of API calls leaves no object behind" (seed: u64, mut t: std.Tape) {
+    let program: Vec<u8> = []
+    for _ in 0..t.pick(PROGRAM) { program.push(t.pick(256).to_u8()) }
+    assert provide { Bridge } { whole(program) }
+}
+
+test "the corpus and drawn programs of API calls leave no object behind" {
+    let text = provide { std.sys.SystemFs } { std.sys.Fs.read_text("tests/python/capi/fuzz.txt")? }
+    provide { Bridge } {
+        for entry in text.split("\n%%\n") { assert whole(std.bytes.of_str(entry)) }
+        verify.property(seed: 46, trials: 200) { mut t =>
+            let program: Vec<u8> = []
+            for _ in 0..t.pick(300) { program.push(t.pick(256).to_u8()) }
+            whole(program)
+        }
+        // An object that C holds stays, so the count tells of a leak.
+        assert left_by(b"0a10", "t.hold([1, 2])\n") != left_by(b"0a10", "")
+    }
+}

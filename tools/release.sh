@@ -16,7 +16,7 @@
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
 # sh leaves the shell and Python, or Python alone, out of the library (tools/without/apply.sh).
 # ZEMBED_PY_EXT names a directory of C extensions that a Linux library links into
-# Python, as `-Dpy-ext` does (tools/pyext/apply.sh). ZEMBED_SYMBOLS=1 keeps the line tables of an
+# Python (tools/pyext/apply.sh). ZEMBED_SYMBOLS=1 keeps the line tables of an
 # ELF library, for tools/coverage.sh.
 set -eu
 [ $# -eq 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 1; }
@@ -29,8 +29,7 @@ nm=${ZEMBED_NM:-llvm-nm-22}
 ar=${ZEMBED_AR:-llvm-ar-22}
 objcopy=${ZEMBED_OBJCOPY:-llvm-objcopy-22}
 
-# `target` is Blood's name, `format` the object format, and `triple` Clang's for `abi.c`. The macOS
-# and iOS versions are those of the Zig libraries.
+# `target` is Blood's name, `format` the object format, and `triple` Clang's for `abi.c`.
 sqlite=0
 case $1 in
 x86_64-unknown-linux-gnu | x86_64-unknown-linux-musl) format=elf target=$1 triple=x86_64-linux-${1##*-} ;;
@@ -73,7 +72,7 @@ fi
 
 # `--strip-blame` keeps each check and leaves out the source location that a trap prints, as in the
 # cell and the Wasm modules: 1.1 MB of a static program, whose linker cannot drop them.
-# A library runs on every processor of its architecture, as the Zig one does.
+# A library runs on every processor of its architecture.
 export BLOOD_CPU=generic
 set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
 [ "$sqlite" = 0 ] || set -- "$@" -DZEMBED_SQLITE

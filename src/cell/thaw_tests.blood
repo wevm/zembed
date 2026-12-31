@@ -1,5 +1,5 @@
 // Checks the ten bytes a cell writes before the engine's snapshot, which arrive from outside the
-// process. `apps/zembed_cell/engine_tests.blood` fuzzes a whole snapshot, since only a program
+// process. `src/apps/zembed_cell/engine_tests.blood` fuzzes a whole snapshot, since only a program
 // links the realm that a thaw needs.
 namespace cell.thaw_tests
 

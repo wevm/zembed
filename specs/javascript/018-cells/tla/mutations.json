@@ -1,86 +1,62 @@
 {
-  "about": "Planted bugs in src/cell/cellrun.zig, one per law of specs/javascript/018-cells/README.md. Each must be caught by the lab, and by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/cell/cellrun.zig",
+  "about": "Planted bugs in the cell protocol, each against a law of specs/javascript/018-cells/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/cell/run_protocol.blood",
   "code": [
     {
       "id": "fuel_past_slice",
       "breaks": "C1",
-      "find": "    const now = if (slice == 0) left else @min(slice, left);\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);\n    assert(slice == 0 or out.fuel <= slice);",
-      "replace": "    const now = if (slice == 0) left else left;\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "    let now = if slice == 0 { left } else { std.num.min(slice, left) }\n    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n    assert slice == 0 || out.fuel <= slice\n",
+      "replace": "    let now = left\n    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "lose_overdraft",
       "breaks": "C2",
-      "find": "    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
-      "replace": "    const out: Fuel = .{ .fuel = now, .overdraft = 0 };",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "    let out = Fuel { fuel: now, overdraft: left - now }\n    assert out.fuel.saturating_add(out.overdraft) == left\n",
+      "replace": "    let out = Fuel { fuel: now, overdraft: 0 }\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "pause_without_budget",
       "breaks": "C3",
-      "find": "            if (left == 0) return stop(state, .{ .phase = .failed, .reason = .budget });\n            assert(state.slice != 0);",
-      "replace": "            if (left == std.math.maxInt(u64)) return stop(state, .{ .phase = .failed, .reason = .budget });",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "            if left == 0 { return stop(mut state, .Failed, .Budget) }\n            assert state.slice != 0\n",
+      "replace": "            if left == std.u64.MAX { return stop(mut state, .Failed, .Budget) }\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "resolve_while_paused",
       "breaks": "C4",
-      "find": "            if (state.phase != .waiting) return .refused;",
-      "replace": "            if (state.phase != .waiting and state.phase != .paused) return .refused;",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "            .Idle | .Running | .Paused | .Done | .Failed => .Refused,\n",
+      "replace": "            .Paused => begin(mut state, .Resolve, left),\n            .Idle | .Running | .Done | .Failed => .Refused,\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "forget_stage",
       "breaks": "C5",
-      "find": "    return begin(state, state.stage, left);",
-      "replace": "    return begin(state, .module, left);",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "    let stage = state.stage\n",
+      "replace": "    let stage = Stage.Module\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "proceed_after_end",
       "breaks": "C6",
-      "find": "            if (state.phase != .paused) return .refused;",
-      "replace": "            if (state.phase != .paused and state.phase != .done) return .refused;",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": ".Proceed(left) => if state.phase == .Paused { continue_stage(mut state, left) } else { .Refused },",
+      "replace": ".Proceed(left) => if state.phase == .Paused { continue_stage(mut state, left) } else if state.phase == .Done { begin(mut state, .Jobs, left) } else { .Refused },",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     },
     {
       "id": "slice_zero_starves",
       "breaks": "C7",
-      "find": "    const now = if (slice == 0) left else @min(slice, left);",
-      "replace": "    const now = @min(slice, left);",
-      "check": [
-        "sim",
-        "-Dsim-only=zembed"
-      ]
+      "find": "let now = if slice == 0 { left } else { std.num.min(slice, left) }",
+      "replace": "let now = std.num.min(slice, left)",
+      "check": ["test", "cell", "-k", "the design without slices: cellrun-whole.cfg"]
     },
     {
       "id": "answer_reruns",
       "breaks": "C8",
-      "find": "            if (state.phase == .blocked) return continueStage(state, left);",
-      "replace": "            if (state.phase == .blocked) return begin(state, .resolve, left);",
-      "check": [
-        "sim-durability",
-        "-Dsim-optimize=debug"
-      ]
+      "find": "            .Blocked => continue_stage(mut state, left),\n",
+      "replace": "            .Blocked => begin(mut state, .Resolve, left),\n",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
     }
   ]
 }

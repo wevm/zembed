@@ -1,79 +1,65 @@
 {
-  "about": "Planted bugs in src/files/takeover.zig, one per law of specs/core/007-takeover/README.md, and in the code that carries out its decisions. The lab must catch each takeover.zig bug, and tests/sim/store.zig, which the sim step runs, must catch each bug that names it in `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/files/takeover.zig",
+  "about": "Planted bugs in the takeover decisions and the journal that applies them, each against a law of specs/core/007-takeover/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/files/takeover.blood",
   "code": [
     {
       "id": "reload_token",
       "breaks": "G1",
-      "file": "src/sdk/stores.zig",
-      "find": "        if (self.token != head.token) return error.OwnershipLost;",
-      "replace": "        self.token = head.token;",
-      "check": [
-        "sim"
-      ]
+      "file": "src/sdk/owner.blood",
+      "find": "    o.check_current()?\n    let result = o.image.apply",
+      "replace": "    if Host.store_load(o.id)? is .Some(head) { o.token = head.token }\n    let result = o.image.apply",
+      "check": ["test", "sdk", "-k", "owners of one machine answer as their receipts and claims say: seeds 0 to 24"]
     },
     {
       "id": "same_generation",
       "breaks": "G2",
-      "find": "    const next = head + 1;\n    assert(next > head);",
-      "replace": "    const next = head;",
-      "check": [
-        "sim"
-      ]
+      "find": "{ .Some(head + 1) }",
+      "replace": "{ .Some(head) }",
+      "check": ["test", "files", "-k", "the shipped takeover decisions follow each edge of the packet"]
     },
     {
       "id": "resend_unsaved",
       "breaks": "G3",
-      "find": "    return .uncertain;\n}",
-      "replace": "    return .fresh;\n}",
-      "check": [
-        "sim"
-      ]
+      "find": "Never send it again.\n    .Uncertain\n",
+      "replace": "Never send it again.\n    .Fresh\n",
+      "check": ["test", "files", "-k", "the shipped takeover decisions follow each edge of the packet"]
     },
     {
       "id": "hide_saved",
       "breaks": "G4",
-      "find": "    if (receipt.saved) return .saved;",
-      "replace": "    if (receipt.saved) return .uncertain;",
-      "check": [
-        "sim"
-      ]
+      "find": "    if receipt.saved { return .Saved }\n",
+      "replace": "    if receipt.saved { return .Uncertain }\n",
+      "check": ["test", "files", "-k", "the shipped takeover decisions follow each edge of the packet"]
     },
     {
       "id": "reconcile_live",
       "breaks": "G5",
-      "find": "    if (receipt.claimant == mine) return .live;\n",
+      "find": "    if receipt.claimant == mine { return .Live }\n",
       "replace": "",
-      "check": [
-        "sim"
-      ]
+      "check": ["test", "files", "-k", "the shipped takeover decisions answer each receipt as the packet does"]
     },
     {
       "id": "claimant_scoped",
       "breaks": "G6",
-      "file": "src/sdk/journal.zig",
-      "find": "    const found = try find(owner, arena, chain, &name);\n    switch (takeover.claim(receipt(found, &plan))) {",
-      "replace": "    const any = try find(owner, arena, chain, &name);\n    const found = if (any != null and any.?.entry.generation != owner.image.generation) null else any;\n    switch (takeover.claim(receipt(found, &plan))) {",
-      "check": [
-        "sim"
-      ]
+      "file": "src/sdk/journal.blood",
+      "find": "    let found = find(o, chain, name)?\n    match files.takeover.claim(",
+      "replace": "    let any = find(o, chain, name)?\n    let mine = match any { .Some(f) => f.entry.generation == o.image.generation, .None => false }\n    let found: Option<Found> = if mine { any } else { .None }\n    match files.takeover.claim(",
+      "check": ["test", "sdk", "-k", "owners of one machine answer as their receipts and claims say: seeds 0 to 24"]
     },
     {
       "id": "drop_journal",
       "breaks": "G6",
-      "file": "src/files/storage.zig",
-      "find": "        out.writeAll(&(le(self.hops) ++ le(self.present()) ++ le(self.legacy))) catch unreachable;\n        for (self.roots) |root| if (root) |key| out.writeAll(&key) catch unreachable;",
-      "replace": "        out.writeAll(&(le(0) ++ le(0) ++ le(0))) catch unreachable;",
-      "check": [
-        "sim"
-      ]
+      "file": "src/files/image.blood",
+      "find": "    push_u32(mut out, image.hops)\n    push_u32(mut out, present)\n    push_u32(mut out, image.legacy)\n    for root in image.roots { if root is .Some(own) { out.push_bytes(own) } }\n",
+      "replace": "    for _ in 0..3 { push_u32(mut out, 0) }\n",
+      "check": ["test", "sdk", "-k", "owners of one machine answer as their receipts and claims say: seeds 0 to 24"]
     },
     {
       "id": "finish_any_claimant",
-      "breaks": "only the claimant saves a reply",
-      "find": "        receipt.claimant == mine;",
-      "replace": "        receipt.claimant <= mine;",
-      "unreachable": "The journal finishes only a hop it claimed in its own generation, and a takeover fences every earlier owner's commit, so no host reaches a finish by another generation. The lab catches it."
+      "breaks": "G5",
+      "find": "&& receipt.claimant == mine\n",
+      "replace": "&& receipt.claimant <= mine\n",
+      "check": ["test", "files", "-k", "the shipped takeover decisions answer each receipt as the packet does"]
     }
   ]
 }

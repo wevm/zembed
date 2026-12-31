@@ -1,4 +1,10 @@
-/** @module Build and run a Zig consumer from a packed release of this checkout. */
+/**
+ * Build and run a Zig consumer from a packed release of this checkout.
+ *
+ * `zig-package.ts [TAG ARCHIVES]`: a release passes its tag and the folder of its archives. Without them,
+ * one library of this checkout stands in for the release.
+ * @module
+ */
 import * as child from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -16,12 +22,16 @@ const run = (file: string, args: readonly string[], cwd = '.') =>
   child.execFileSync(file, args, { cwd, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'inherit'] }).trim()
 
 // The release's library, under the name that build.zig derives from the target and image.
-const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-const triple = `${arch}-${process.platform === 'darwin' ? 'apple-darwin' : 'unknown-linux-gnu'}`
+const [, , tag = 'v0.0.0', archives] = process.argv
 fs.mkdirSync(release)
-fs.copyFileSync(programs.library({ sqlite: false }), path.join(temp.path, 'libzembedcore.a'))
-const asset = path.join(release, `zembedcore-v0.0.0-${triple}-esnext.tar.gz`)
-run('tar', ['-czf', asset, '-C', temp.path, 'libzembedcore.a'])
+if (archives) fs.cpSync(archives, release, { recursive: true })
+else {
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+  const triple = `${arch}-${process.platform === 'darwin' ? 'apple-darwin' : 'unknown-linux-gnu'}`
+  fs.copyFileSync(programs.library({ sqlite: false }), path.join(temp.path, 'libzembedcore.a'))
+  const asset = path.join(release, `zembedcore-${tag}-${triple}-esnext.tar.gz`)
+  run('tar', ['-czf', asset, '-C', temp.path, 'libzembedcore.a'])
+}
 
 // The release commit pins the libraries in build.zig.zon, and GitHub packs that commit.
 fs.mkdirSync(stage)
@@ -31,7 +41,7 @@ run('git', ['archive', '-o', source, commit])
 run('tar', ['-xf', source, '-C', stage])
 const zon = path.join(stage, 'build.zig.zon')
 const base = url.pathToFileURL(release).href
-run('zig', ['run', 'tools/zigpins.zig', '--', 'zig', zon, 'v0.0.0', release, base])
+run('zig', ['run', 'tools/zigpins.zig', '--', 'zig', zon, tag, release, base])
 const archive = path.join(temp.path, 'zembed.tar.gz')
 run('tar', ['-czf', archive, '-C', temp.path, 'stage'])
 

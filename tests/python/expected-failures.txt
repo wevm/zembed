@@ -1,1 +1,1 @@
-# Failing cases and what differed. Regenerate with -Dpython-update.
+# Failing cases and what differed. `corpus python tests/python --update` writes them.

@@ -1,4 +1,4 @@
-# CPython-passing tests that fail on Zembed (blood/apps/corpus/ext.blood).
+# CPython-passing tests that fail on Zembed (`corpus ext`).
 numpy/_core/tests/test_numeric.py::TestAsType::test_astype
 numpy/_core/tests/test_numeric.py::TestBroadcast::test_signatures
 numpy/_core/tests/test_numeric.py::TestCreationFuncs::test_empty

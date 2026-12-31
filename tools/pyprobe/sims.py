@@ -1,12 +1,11 @@
 """sims.py LIBRARY durability|budget FIRST COUNT [--trace]: the runtime's schedules over the C library.
 
-LIBRARY is a shared library of include/zembed.h, which either engine builds:
+LIBRARY is a shared library of include/zembed.h, of this tree or of release v0.46.1:
 
   cc -shared -o zembed.so -Wl,--whole-archive libzembedcore.a -Wl,--no-whole-archive -lm -lpthread
 
-tests/sim/durability.zig and tests/sim/budget.zig link the Zig SDK, which no other engine can
-stand behind. This driver runs their schedules on any library, with the same sources, cuts and
-expected results. A seed of `durability` names the same schedule here as there. The C API opens only
+The schedules, sources, cuts and expected results are those of tests/sim/durability.zig and
+tests/sim/budget.zig at v0.46.1, and a seed of `durability` names the same schedule. The C API opens only
 its own stores, so the three schedules that refuse a store's commit run in
 src/sdk/store_tests.blood. `budget` covers the shell and Python. `--trace` prints each wait and
 result, so the traces of two libraries compare line by line.
@@ -750,7 +749,7 @@ def refused():
     """The store that refuses a head is sdk/store_tests.blood's."""
 
 
-# In the order of `brains` and `Extra` in tests/sim/durability.zig, so a seed names one schedule in both.
+# In the order of `brains` and `Extra` in tests/sim/durability.zig at v0.46.1, so a seed names one schedule in both.
 BRAINS = [('js', False), ('sh', False), ('py', False), ('js', True), ('sh', True), ('py', True), ('sync', False),
           ('sync', True)]
 EXTRAS = [('stored_killed', refused), ('stored_committed', stored_committed), ('raw', raw), ('nested', nested),

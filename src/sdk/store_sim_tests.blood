@@ -240,20 +240,27 @@ priv fn Totals.line(t: Totals) -> str {
     "before dispatch ${cuts[0]}, after send ${cuts[1]}, after receipt ${cuts[2]}, uncut ${cuts[3]}; ${t.takeovers} takeovers; ${t.fenced} fenced runs; ${t.uncertain} uncertain and ${t.saved} saved reruns; ${t.settled} settled by reply, ${t.released} released, ${t.resent} resent; ${t.refused} refused settlements"
 }
 
+/// Plays the schedule of `seed` and counts what it reached.
+priv fn check_owner(seed: u64, mut totals: Totals) needs { realm.Linked } {
+    let kept = Shared.new_mutex(Fault {})
+    let remotes = Shared.new_mutex(Remotes {})
+    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try schedule(image, seed, mut totals) } } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    assert done is .Ok(_)
+}
+
 /// Plays 25 seeds from `first`, which must reach what Zig's simulation reaches.
 priv fn check_owners(first: u64, reached: str) needs { realm.Linked } {
     let totals = Totals {}
-    for seed in first..first + 25 {
-        let kept = Shared.new_mutex(Fault {})
-        let remotes = Shared.new_mutex(Remotes {})
-        let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try schedule(image, seed, mut totals) } } }
-        remotes.release_mutex()
-        kept.release_mutex()
-        assert done is .Ok(_)
-    }
+    for seed in first..first + 25 { check_owner(seed, mut totals) }
     assert totals.line() == reached
 }
 
+test "owners of one machine answer as their receipts and claims say: any seed" (seed: u64) {
+    let totals = Totals {}
+    provide { realm.Linked } { check_owner(seed, mut totals) }
+}
 test "owners of one machine answer as their receipts and claims say: seeds 0 to 24" {
     provide { realm.Linked } { check_owners(0, "before dispatch 24, after send 22, after receipt 26, uncut 28; 188 takeovers; 195 fenced runs; 48 uncertain and 110 saved reruns; 11 settled by reply, 11 released, 5 resent; 198 refused settlements") }
 }

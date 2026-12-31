@@ -50,11 +50,11 @@ Fulfillment decrements the counts of eligible parents. The engine collects newly
 
 `M` identifies **module evaluation** laws. M1, M2, M3 and M5 are state invariants. A **gate** represents an external promise that the host can settle. M4 requires progress once every gate settles and the host eventually drains continuously enabled jobs.
 
-- **M1. A module's body runs at most once.** Inv `RunsOnce`. Mutation `spec:rerun_async`, `code:rerun_async`. Test `jsmod:tla-shared-dependency-runs-once`, `blood:js/module_tests#modules.js follows Modules.tla`.
-- **M2. A body starts only after each module it imports outside its cycle completed.** Inv `DepsFirst`. Mutation `spec:no_wait`, `code:no_wait`. Test `jsmod:tla-dependency-before-parent`, `blood:js/module_tests#modules.js follows Modules.tla`.
-- **M3. Fulfillment requires completion of all modules reachable from the root. Rejection requires an error from a failed reachable module.** Inv `SettlesRight`. Mutation `spec:resolve_on_error`, `code:resolve_on_error`. Test `jsmod:sync-throw-rejects`, `blood:js/module_tests#modules.js follows Modules.tla`.
-- **M4. Once the host settles every gate, every evaluation promise settles.** Property `EverySettles` under weak fairness of the drain. Mutation `spec:drop_released`, `code:drop_released`. Test `jsmod:tla-release-parent`, `blood:js/module_tests#modules.js follows Modules.tla`.
-- **M5. Evaluating a module again returns the promise its first evaluation returned.** Inv `OnePromise`. Mutation `spec:fresh_promise`, `code:fresh_promise`. Test `jsmod:import-twice-one-promise`, `blood:js/module_tests#modules.js follows Modules.tla`.
+- **M1. A module's body runs at most once.** Inv `RunsOnce`. Mutation `spec:rerun_async`, `code:rerun_async`. Test `blood:js/module_tests#modules.js follows Modules.tla`.
+- **M2. A body starts only after each module it imports outside its cycle completed.** Inv `DepsFirst`. Mutation `spec:no_wait`, `code:no_wait`. Test `blood:js/module_tests#modules.js follows Modules.tla`.
+- **M3. Fulfillment requires completion of all modules reachable from the root. Rejection requires an error from a failed reachable module.** Inv `SettlesRight`. Mutation `spec:resolve_on_error`, `code:resolve_on_error`. Test `blood:js/module_tests#modules.js follows Modules.tla`.
+- **M4. Once the host settles every gate, every evaluation promise settles.** Property `EverySettles` under weak fairness of the drain. Mutation `spec:drop_released`, `code:drop_released`. Test `blood:js/module_tests#modules.js follows Modules.tla`.
+- **M5. Evaluating a module again returns the promise its first evaluation returned.** Inv `OnePromise`. Mutation `spec:fresh_promise`, `code:fresh_promise`. Test `blood:js/module_tests#modules.js follows Modules.tla`.
 
 ## Alternatives
 

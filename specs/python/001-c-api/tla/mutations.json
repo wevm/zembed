@@ -1,96 +1,86 @@
 {
-  "about": "Planted bugs in the C API bridge, each against a law of specs/python/001-c-api/README.md. tests/sim/capi.zig, which the sim-capi step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
-  "file": "src/python/capi/bridge.zig",
+  "about": "Planted bugs in the C API bridge, each against a law of specs/python/001-c-api/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/pyext/c/bridge.c",
   "code": [
     {
       "id": "unrooted",
       "breaks": "X1",
-      "file": "src/python/capi/bridge.zig",
-      "find": "        vm.extra_roots = b.handles[0..b.handle_cap];",
-      "replace": "        vm.extra_roots = b.handles[0..first_free_slot];",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/python/gc.blood",
+      "find": "    for v in vm.extra_roots { m.mark_value(mut mem, v) }\n",
+      "replace": "    for v in vm.extra_roots[..1] { m.mark_value(mut mem, v) }\n",
+      "check": ["tools/pyext/test.sh", "-k", "an object that C holds keeps its identity over collections that move it"]
     },
     {
       "id": "stale_roots",
       "breaks": "X2",
-      "file": "src/python/capi/bridge.zig",
-      "find": "        b.vm.extra_roots = b.handles[0..cap];\n",
-      "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/python/gc.blood",
+      "find": "    for i in 0..vm.extra_roots.len() { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) }\n",
+      "replace": "    for i in 0..vm.extra_roots.len() { if i % 2 == 0 { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) } }\n",
+      "check": ["tools/pyext/test.sh", "-k", "an object that C holds keeps its identity over collections that move it"]
     },
     {
       "id": "leak",
       "breaks": "X3",
-      "file": "src/python/capi/convert.zig",
-      "find": "    if (o.refcnt == 0) dealloc(o);",
+      "file": "src/pyext/c/convert.c",
+      "find": "    if (o->ob_refcnt == 0) dealloc(o);\n",
       "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "check": ["tools/pyext/test.sh", "-k", "X1 to X7 hold for drawn scripts under drawn schedules"]
     },
     {
       "id": "cycle",
       "breaks": "X3",
-      "file": "src/python/gc.zig",
-      "find": "    const cycles = capi.enabled and !minor and capi.beginCycles(vm);\n",
-      "replace": "    const cycles = false;\n",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/pyext/c/bridge.c",
+      "find": "    bool cycles = !minor && cycles_begin(b);\n",
+      "replace": "    bool cycles = false;\n",
+      "check": ["tools/pyext/test.sh", "-k", "X1 to X7 hold for drawn scripts under drawn schedules"]
     },
     {
       "id": "recall",
       "breaks": "X4",
-      "file": "src/python/capi/bridge.zig",
-      "find": "    if (findPending(b, key)) |p| return commit(b, vm, p);\n",
+      "file": "src/pyext/c/bridge.c",
+      "find": "    if (slot != NULL) return commit_result(b, slot, out);\n",
       "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "check": ["tools/pyext/test.sh", "-k", "C runs once when its result needs a collection"]
     },
     {
       "id": "switch_rerun",
       "breaks": "X4",
-      "file": "src/python/vm.zig",
-      "find": "            if (vm.switch_pending and !(capi.enabled and capi.awaitsRerun(vm))) vm.switchThreads();\n",
-      "replace": "            if (vm.switch_pending) vm.switchThreads();\n",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/python/vm.blood",
+      "find": "        if vm.switch_pending && !rerun { vm.switch_threads() }\n",
+      "replace": "        if vm.switch_pending { vm.switch_threads() }\n",
+      "check": ["tools/pyext/test.sh", "-k", "C runs once when a thread switch is due inside it"]
     },
     {
       "id": "nested_runs_on",
       "breaks": "X5",
-      "file": "src/python/vm.zig",
-      "find": "            if (capi.enabled and capi.stopping(vm)) return;\n",
-      "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/python/ext.blood",
+      "find": "        if vm.ext[0].stopping {\n",
+      "replace": "        if vm.ext[0].stopping && vm.fuel == 0 {\n",
+      "check": ["tools/pyext/test.sh", "-k", "the fuel ends a run inside Python that C calls, past any except"]
     },
     {
       "id": "snapshot_loaded",
       "breaks": "X6",
-      "file": "src/python/root.zig",
-      "find": "        if (capi.enabled and capi.loaded(&m.vm)) return error.ExtensionLoaded;\n",
-      "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "file": "src/python/root.blood",
+      "find": "    if EXTENSIONS && m.vm.ext[0].loaded { .None } else { .Some(python.image.write(m.vm)) }\n",
+      "replace": "    if m.vm.fuel == 0 { .None } else { .Some(python.image.write(m.vm)) }\n",
+      "check": ["tools/pyext/test.sh", "-k", "a machine that loaded an extension writes no image"]
     },
     {
       "id": "overrun",
       "breaks": "X7",
-      "file": "src/python/capi/cheap.zig",
-      "find": "            if (size > h.bytes.len - h.top) return null;\n",
+      "file": "src/pyext/c/heap.c",
+      "find": "        if (size > h->len - h->top) return NULL;\n",
       "replace": "",
-      "check": [
-        "sim-capi"
-      ]
+      "check": ["tools/pyext/test.sh", "-k", "a full C heap refuses the next block and keeps the blocks before it"]
+    },
+    {
+      "id": "twins_dropped",
+      "breaks": "X1",
+      "file": "src/python/gc.blood",
+      "find": "    if python.EXTENSIONS && vm.ext[0].loaded { keep_twins(mut vm, mut m) }\n",
+      "replace": "",
+      "check": ["tools/pyext/test.sh", "-k", "a collection that C does not drive keeps the guest object of an instance that C holds"]
     }
   ]
 }

@@ -6,9 +6,9 @@ zig-out/
 *_TTrace_*
 states/
 .uphill/
-# A test262 checkout for `zig build test262`, never committed.
+# A test262 checkout for `conform suite`, never committed.
 vendor/test262/
-# RustPython's Lib for `zig build test:python:regrtest`, never committed.
+# RustPython's Lib for `corpus regrtest`, never committed.
 vendor/rustpython
 .amp/portals/*
 /bindings/swift/.build/

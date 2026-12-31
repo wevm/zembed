@@ -330,9 +330,11 @@ test "the simulation of inspection draws the scripts that it draws in Zig" {
     assert std.enc.hex_str(files.digest(std.bytes.of_str(all))) == "b066171a38b77ac81791d59fd60536797f5ab10eb5ad81630f797448eb235e2b"
 }
 
-test "a report covers each command a run reaches, with its verdicts: seeds 0 to 1999" {
-    for seed in 0u64..2000 {
-        let c = drawn_case(seed)
-        assert "seed $seed: ${wrong(c)}\n${c.script}" == "seed $seed: \n${c.script}"
-    }
+priv fn check_report(seed: u64) {
+    let c = drawn_case(seed)
+    assert "seed $seed: ${wrong(c)}\n${c.script}" == "seed $seed: \n${c.script}"
 }
+
+test "a report covers each command a run reaches, with its verdicts: seeds 0 to 1999" { for seed in 0u64..2000 { check_report(seed) } }
+
+test "a report covers each command a run reaches, with its verdicts: any seed" (seed: u64) { check_report(seed) }

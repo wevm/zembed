@@ -4,7 +4,7 @@
 # those whose name holds TEXT, without the ones that follow the model.
 #
 # The tests link C, so they run in a copy of the workspace that apply.sh prepared. An exit code of 3 means that the
-# copy does not build, so a planted bug (specs/python/001-c-api/tla/blood.mutations.json) shows nothing. It
+# copy does not build, so a planted bug (specs/python/001-c-api/tla/mutations.json) shows nothing. It
 # needs what release.sh needs for this system.
 set -eu
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
@@ -17,6 +17,8 @@ trap 'exit 130' INT TERM
 export ZEMBED_CAPI_CHECK=1 BLOOD_CACHE_DIR="$tree/cache"
 
 "$root/tools/copy.sh" "$tree/copy"
+# fuzz_tests.blood reads its corpus.
+ln -s "$root/tests" "$tree/copy/tests"
 mkdir "$tree/ext"
 ln -s "$root"/tests/python/capi/ext/* "$root"/src/pyext/model/* "$tree/ext"
 "$here/apply.sh" "$tree/copy" "$tree/ext" -Doptimize=ReleaseSafe || exit 3

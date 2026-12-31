@@ -91,12 +91,12 @@ refuses it. A host settles it from a new owner after takeover.
 G1 to G6 constrain one machine under serialized exchanges. They assume a surviving store,
 unique tokens and a host whose evidence is true. They make no progress guarantee.
 
-- **G1. No owner below the head's generation commits.** Inv `Fenced`. Mutation `spec:reload`, `code:reload_token`. Test `sim:store`, `blood:sdk/store_sim_tests#owners of one machine answer as their receipts and claims say: seeds 0 to 24`.
-- **G2. Each takeover raises the generation above every live owner's.** Inv `Rising`. Mutation `spec:reuse`, `code:same_generation`. Test `sim:store`, `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
-- **G3. A request leaves at most once until evidence releases it.** Inv `Once`. Mutation `spec:resend`, `code:resend_unsaved`. Test `sim:store`, `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
-- **G4. A claim of a saved hop returns the saved reply.** Inv `Answered`. Mutation `spec:hide`, `code:hide_saved`. Test `sim:store`, `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
-- **G5. Evidence settles only a hop whose claimant a takeover fenced.** Inv `Settled`. Mutation `spec:live`, `code:reconcile_live`. Test `sim:store`, `blood:files/takeover_tests#the shipped takeover decisions answer each receipt as the packet does`.
-- **G6. Every request that left keeps a receipt the head's owner reads.** Inv `Kept`. Mutation `spec:rekey`, `code:claimant_scoped`. Test `sim:store`, `blood:sdk/store_sim_tests#owners of one machine answer as their receipts and claims say: seeds 0 to 24`.
+- **G1. No owner below the head's generation commits.** Inv `Fenced`. Mutation `spec:reload`, `code:reload_token`. Test `blood:sdk/store_sim_tests#owners of one machine answer as their receipts and claims say: seeds 0 to 24`.
+- **G2. Each takeover raises the generation above every live owner's.** Inv `Rising`. Mutation `spec:reuse`, `code:same_generation`. Test `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
+- **G3. A request leaves at most once until evidence releases it.** Inv `Once`. Mutation `spec:resend`, `code:resend_unsaved`. Test `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
+- **G4. A claim of a saved hop returns the saved reply.** Inv `Answered`. Mutation `spec:hide`, `code:hide_saved`. Test `blood:files/takeover_tests#the shipped takeover decisions follow each edge of the packet`.
+- **G5. Evidence settles only a hop whose claimant a takeover fenced.** Inv `Settled`. Mutation `spec:live`, `code:reconcile_live`. Test `blood:files/takeover_tests#the shipped takeover decisions answer each receipt as the packet does`.
+- **G6. Every request that left keeps a receipt the head's owner reads.** Inv `Kept`. Mutation `spec:rekey`, `code:claimant_scoped`. Test `blood:sdk/store_sim_tests#owners of one machine answer as their receipts and claims say: seeds 0 to 24`.
 
 ## Alternatives
 

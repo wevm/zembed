@@ -1,4 +1,4 @@
-/* The fuzz target's interpreter (tests/python/capi/fuzz.zig): each byte of the input picks
+/* The fuzz target's interpreter (src/pyext/fuzz_tests.blood): each byte of the input picks
    an API call on a pool of owned references, as an extension makes them, and forged objects
    with a builtin type but a raw block must fail to cross with an exception, not a crash.
    Every reference the program takes it releases. Lists that hold themselves and nodes that

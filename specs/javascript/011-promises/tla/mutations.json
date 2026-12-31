@@ -1,57 +1,42 @@
 {
-  "about": "Planted bugs in src/promise.zig, one per law of specs/javascript/011-promises/README.md. Each must be caught by the lab, and by the jsdiff case in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
-  "file": "src/promise.zig",
+  "about": "Planted bugs in promises and the job queue, each against a law of specs/javascript/011-promises/README.md. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "src/js/promise.blood",
   "code": [
     {
       "id": "reject_after_resolve",
       "breaks": "J1",
-      "file": "src/builtins.zig",
-      "find": "    const box = vm.obj(vm.current_native).value;\n    if (vm.obj(box).b != 0) return .undefined;\n    try promise.reject(vm, vm.obj(box).value, arg(args, 0));",
-      "replace": "    const box = vm.obj(vm.current_native).value;\n    try promise.reject(vm, vm.obj(box).value, arg(args, 0));",
-      "check": [
-        "jsdiff",
-        "-Djscase=jobs-already-resolved"
-      ]
+      "file": "src/js/builtins/builtins.blood",
+      "find": "    if vm.obj(pair).b != 0 { return js.UNDEFINED }\n    js.promise.reject(",
+      "replace": "    js.promise.reject(",
+      "check": ["test", "js", "-k", "a settling function changes nothing once either of the pair ran"]
     },
     {
       "id": "wrong_handler",
       "breaks": "J2",
-      "find": "    if (kind != 0) return .undefined;\n    return if (state == 1) on_ok else on_err;",
-      "replace": "    if (kind != 0) return .undefined;\n    return if (state == 2) on_ok else on_err;",
-      "check": [
-        "jsdiff",
-        "-Djscase=jobs-handler"
-      ]
+      "find": "    if state == 1 { on_ok } else { on_err }\n",
+      "replace": "    if state == 2 { on_ok } else { on_err }\n",
+      "check": ["test", "js", "-k", "js.promise follows every edge of Jobs.tla"]
     },
     {
       "id": "lifo",
       "breaks": "J3",
-      "find": "        const r = vm.heap.raw(Value, vm.obj(p).a)[i * 4 ..][0..4];",
-      "replace": "        const r = vm.heap.raw(Value, vm.obj(p).a)[(n - 1 - i) * 4 ..][0..4];",
-      "check": [
-        "jsdiff",
-        "-Djscase=jobs-order"
-      ]
+      "find": "    for i: u32 in 0..o.c {\n",
+      "replace": "    for back: u32 in 0..o.c {\n        let i = o.c - 1 - back\n",
+      "check": ["test", "js", "-k", "js.promise follows every edge of Jobs.tla"]
     },
     {
       "id": "drop_last",
       "breaks": "J4",
-      "find": "    try reserveJobs(vm, n);\n    const fresh = vm.objMut(p);\n    var i: u32 = 0;\n    while (i < n) : (i += 1) {",
-      "replace": "    try reserveJobs(vm, n);\n    const fresh = vm.objMut(p);\n    var i: u32 = 0;\n    while (i + 1 < n) : (i += 1) {",
-      "check": [
-        "jsdiff",
-        "-Djscase=jobs-all-run"
-      ]
+      "find": "    for i: u32 in 0..o.c {\n",
+      "replace": "    for i: u32 in 0..std.num.max(o.c, 1) - 1 {\n",
+      "check": ["test", "js", "-k", "js.promise follows every edge of Jobs.tla"]
     },
     {
       "id": "stuck_queue",
       "breaks": "J5",
-      "find": "    var retried = false;\n    var retry: gc.Retry = .{};\n    while (vm.job_head < vm.job_len) {",
-      "replace": "    var retried = false;\n    var retry: gc.Retry = .{};\n    while (vm.job_head + 1 < vm.job_len) {",
-      "check": [
-        "jsdiff",
-        "-Djscase=jobs-last"
-      ]
+      "find": "    while vm.job_head < vm.job_len {\n",
+      "replace": "    while vm.job_head + 1 < vm.job_len {\n",
+      "check": ["test", "js", "-k", "js.promise follows every edge of Jobs.tla"]
     }
   ]
 }

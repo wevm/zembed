@@ -436,6 +436,8 @@ test "scripts print the same under any schedule, and report faults: seeds 160 to
 test "scripts print the same under any schedule, and report faults: seeds 170 to 179" { check_seeds(170, 22) }
 test "scripts print the same under any schedule, and report faults: seeds 180 to 189" { check_seeds(180, 17) }
 test "scripts print the same under any schedule, and report faults: seeds 190 to 199" { check_seeds(190, 23) }
+// `blood test shell -k "any seed" --release --seeds FIRST:COUNT` takes more.
+test "scripts print the same under any schedule, and report faults: any seed" (seed: u64) { let _ = check_seed(seed) }
 test "pipelines keep all they carry, or end at their memory: seeds 0 to 9" { check_bounds(0, 0) }
 test "pipelines keep all they carry, or end at their memory: seeds 10 to 19" { check_bounds(10, 2) }
 test "pipelines keep all they carry, or end at their memory: seeds 20 to 29" { check_bounds(20, 3) }

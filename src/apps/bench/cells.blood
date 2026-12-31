@@ -1,4 +1,4 @@
-// The line protocol of `zembed-cell` (apps/zembed_cell), from the host's side: a cell's source and
+// The line protocol of `zembed-cell` (src/apps/zembed_cell), from the host's side: a cell's source and
 // the answers to its tool calls go in, and one report comes out for each.
 namespace bench
 

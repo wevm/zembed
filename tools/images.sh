@@ -1,17 +1,19 @@
 #!/bin/sh
-# tools/images.sh realm IMAGE | python - record the startup images that Blood programs link, with
+# tools/images.sh realm IMAGE | python | empty - record the startup images that Blood programs link, with
 # Blood programs alone.
 #
 #   realm IMAGE [english]          IMAGE is esnext, web or node, and `-intl` after it adds Intl and
 #                                  Temporal. Writes src/realm/image.blood and src/realm/*.inc.
 #                                  `english` links the locale files of English and its regions alone.
 #   python                         Writes src/pylib/lib.blood and image.blood.
+#   empty                          Writes stand-ins for missing files, so a fresh checkout builds the
+#                                  programs that start no cell, such as src/apps/repo.
 #
 # Git ignores these files. The realm comes from src/apps/jsimage, and the Python image from
 # src/apps/pyimage. ZEMBED_REALM_DIR names a directory that keeps the recorded files. ZEMBED_CONTRACT and
 # ZEMBED_SCRIPTS (paths without spaces) add a host's own contract and setup scripts.
 set -eu
-usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+usage() { sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
@@ -56,5 +58,6 @@ python)
   "$work/pyimage" "$work/python.img"
   python3 "$root/tools/pylib/pylib.py" "$work/python.img"
   ;;
+empty) [ $# -eq 1 ] || usage ;;
 *) usage ;;
 esac

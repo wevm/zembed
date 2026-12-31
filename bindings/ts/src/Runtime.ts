@@ -1900,7 +1900,7 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
   }
 }
 
-// Statuses and kinds match `backend` in src/abi/contract.zon.
+// Statuses and kinds match `backend` in src/abi/contract.blood.
 const failures: Readonly<Record<string, number>> = {
   EACCES: Abi.backendReplies.denied,
   EBUSY: Abi.backendReplies.busy,

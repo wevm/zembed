@@ -1,6 +1,6 @@
 /**
  * Resume a custom closure on another target and reject a different host contract. It builds three
- * runtimes on the realm that examples/settle.js and examples/image.js set up: the C library, the
+ * runtimes on the realm that settle.js and image.js set up: the C library, the
  * core module, and the C library with another contract. Run it from the root, after `pnpm build`.
  * @module
  */
@@ -22,7 +22,7 @@ async function exchange() {
   // A retained function with more than 255 source positions needs a wide line table.
   const wide = path.join(temp.path, 'wide.js')
   fs.writeFileSync(wide, `globalThis.wide = x => {\n${'x++;\n'.repeat(300)}return x; };`)
-  const scripts = [path.join(root, 'examples/settle.js'), path.join(root, 'examples/image.js'), wide]
+  const scripts = [path.join(root, 'tests/migration/settle.js'), path.join(root, 'tests/migration/image.js'), wide]
   const ledger = { contract: 'ledger-1', scripts }
   const native = programs.zig('sdk-image', ledger)
   const changed = programs.zig('sdk-image', { contract: 'ledger-2', scripts })

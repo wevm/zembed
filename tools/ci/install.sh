@@ -1,10 +1,20 @@
 #!/bin/sh
-# Bootstrap for CI and orbs (AGENTS.md: a shell script only before a Zig binary exists). Installs
-# the pinned Zig, Binaryen's wasm-opt, tla2tools.jar, and, with --lean, Lean 4, each checked by
-# sha256, into $1 and prints their paths for $GITHUB_ENV. No logic beyond download and verify.
-# Usage: install.sh DIR [--lean]
+# install.sh DIR [--tla] [--lean] [--llvm] - install the pinned tools of CI and orbs into DIR, each checked by
+# sha256, and print their paths for $GITHUB_ENV: Zig, Binaryen's wasm-opt, and with a flag tla2tools.jar and
+# Lean 4. --llvm adds LLVM 22 through the system's packages, which Blood compiles and links with.
+# tools/toolchain.sh installs Blood itself.
 set -eu
 dest=$1
+shift
+tla= lean= llvm=
+for flag; do
+  case $flag in
+  --tla) tla=1 ;;
+  --lean) lean=1 ;;
+  --llvm) llvm=1 ;;
+  *) echo "install: no flag $flag" >&2; exit 1 ;;
+  esac
+done
 mkdir -p "$dest"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) zig_name=zig-x86_64-linux-0.17.1 zig_sha=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
@@ -18,11 +28,6 @@ case "$(uname -s)-$(uname -m)" in
     lean_name= lean_sha= ;;
   *) echo "no pinned Zig for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
-# tla2tools v1.8.0 is a pre-release that upstream republishes in place. This is the jar of
-# 2026-11-26, which the release tla2tools-1.8.0-67f9575c of this repository keeps as asset
-# 868378119. With GH_TOKEN or GITHUB_TOKEN it comes through the API, which a private repository needs.
-tla_sha=67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
-tla_token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 # A slow origin can consume the whole job before the compiler starts. Check every mirror's bytes.
 fetch_zig() {
@@ -41,25 +46,56 @@ tar -xJf "$dest/zig.tar.xz" -C "$dest"
 curl -fsSL --retry 6 --retry-all-errors -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
 [ "$(sum "$dest/binaryen.tar.gz")" = "$binaryen_sha" ] || { echo "binaryen sha256 mismatch" >&2; exit 1; }
 tar -xzf "$dest/binaryen.tar.gz" -C "$dest"
-# Dozens of parallel release jobs can trip the API's secondary rate limit with one token. The
-# public download serves the same jar, and the sha256 check below covers both. github.com
-# downloads refuse such bursts with 403 too, so they back off for about a minute.
-if [ -n "$tla_token" ] &&
-  curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $tla_token" -H "Accept: application/octet-stream" -o "$dest/tla2tools.jar" https://api.github.com/repos/wevm/zembed/releases/assets/868378119; then
-  :
-else
-  curl -fsSL --retry 6 --retry-all-errors -o "$dest/tla2tools.jar" https://github.com/wevm/zembed/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
-fi
-[ "$(sum "$dest/tla2tools.jar")" = "$tla_sha" ] || { echo "tla2tools sha256 mismatch" >&2; exit 1; }
 rm -f "$dest/zig.tar.xz" "$dest/binaryen.tar.gz"
 echo "ZIG=$dest/$zig_name/zig"
-echo "TLA2TOOLS_JAR=$dest/tla2tools.jar"
 echo "WASM_OPT=$dest/binaryen-version_133/bin/wasm-opt"
-if [ "${2:-}" = "--lean" ]; then
+if [ -n "$tla" ]; then
+  # tla2tools v1.8.0 is a pre-release that upstream republishes in place. This is the jar of
+  # 2026-11-26, which the release tla2tools-1.8.0-67f9575c of this repository keeps as asset
+  # 868378119. With GH_TOKEN or GITHUB_TOKEN it comes through the API, which a private repository needs.
+  tla_sha=67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
+  tla_token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  # Dozens of parallel release jobs can trip the API's secondary rate limit with one token. The
+  # public download serves the same jar, and the sha256 check below covers both. github.com
+  # downloads refuse such bursts with 403 too, so they back off for about a minute.
+  if [ -n "$tla_token" ] &&
+    curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $tla_token" -H "Accept: application/octet-stream" -o "$dest/tla2tools.jar" https://api.github.com/repos/wevm/zembed/releases/assets/868378119; then
+    :
+  else
+    curl -fsSL --retry 6 --retry-all-errors -o "$dest/tla2tools.jar" https://github.com/wevm/zembed/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
+  fi
+  [ "$(sum "$dest/tla2tools.jar")" = "$tla_sha" ] || { echo "tla2tools sha256 mismatch" >&2; exit 1; }
+  echo "TLA2TOOLS_JAR=$dest/tla2tools.jar"
+fi
+if [ -n "$lean" ]; then
   [ -n "$lean_name" ] || { echo "no pinned Lean for $(uname -s)-$(uname -m)" >&2; exit 1; }
   curl -fsSL --retry 3 --retry-all-errors -o "$dest/lean.tar.zst" "https://github.com/leanprover/lean4/releases/download/v4.36.0/$lean_name.tar.zst"
   [ "$(sum "$dest/lean.tar.zst")" = "$lean_sha" ] || { echo "lean sha256 mismatch" >&2; exit 1; }
   tar --zstd -xf "$dest/lean.tar.zst" -C "$dest"
   rm -f "$dest/lean.tar.zst"
   echo "LEAN=$dest/$lean_name/bin/lean"
+fi
+if [ -n "$llvm" ]; then
+  if [ "$(uname -s)" = Darwin ]; then
+    brew install --quiet llvm@22 lld@22 >&2
+    bin=$(brew --prefix llvm@22)/bin
+    echo "BLOOD_CC=$bin/clang"
+    echo "BLOOD_WASM_LD=$(brew --prefix lld@22)/bin/wasm-ld"
+    echo "ZEMBED_CLANG=$bin/clang"
+    for tool in ar nm objcopy; do echo "ZEMBED_$(echo $tool | tr a-z A-Z)=$bin/llvm-$tool"; done
+  else
+    if [ ! -x /usr/bin/clang-22 ]; then
+      codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+      curl -fsSL --retry 6 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key |
+        sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+      echo "deb https://apt.llvm.org/$codename/ llvm-toolchain-$codename-22 main" |
+        sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+      # A runner's other third-party lists can fail the update.
+      [ -z "${CI:-}" ] || sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources ! -name llvm.list -delete
+      sudo apt-get update -q >&2
+      sudo apt-get install -y -q --no-install-recommends clang-22 lld-22 llvm-22 musl-dev >&2
+    fi
+    echo "BLOOD_CC=/usr/bin/clang-22"
+    echo "BLOOD_WASM_LD=/usr/lib/llvm-22/bin/wasm-ld"
+  fi
 fi

@@ -6,6 +6,7 @@
 #                            tools/release.sh, or `host` for this machine.
 #   core KIND IMAGE          a core module for JavaScript hosts. KIND is core, core-sh or core-py.
 #   cell TARGET IMAGE        the cell program of tools/cell.sh, or `host`, `wasm` or `wasm-ts`
+#   images IMAGE             the recorded realm and Python images, in a folder each
 #   swift [TARGET...]        the package that bindings/swift links, in blood-out/swift: the
 #                            xcframework on a Mac, and the C library with its module map on Linux.
 #                            ZEMBED_IMAGE names its image, by default esnext.
@@ -15,11 +16,11 @@
 # It needs their tools (tools/release.sh, tools/wasm/build.sh) and git.
 #
 # Results lie in blood-out/KEY, and KEY is a hash of every source file and the compiler. A changed
-# source therefore never finds an older library, and the newest KEY alone stays on disk. The build
-# reads a copy of the sources, so it leaves the images of the checkout alone. A second call waits for
-# the first.
+# source therefore never finds an older library, and the newest KEY alone stays on disk. ZEMBED_HOST_KEY
+# names the KEY of outputs that came from another machine. The build reads a copy of the sources, so it
+# leaves the images of the checkout alone. A second call waits for the first.
 set -eu
-usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+usage() { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
@@ -36,25 +37,29 @@ log() { echo "host: $*" >&2; }
 # copy holds them and KEY does not.
 cd "$root"
 git ls-files -co --exclude-standard workspace.blood package.lock include src ':(glob)tools/*.sh' \
-  tools/link tools/order tools/pyext tools/pylib tools/wasm tools/without | grep -v '_tests\.blood$' | sort -u |
+  tools/link tools/order tools/pyext tools/pylib tools/wasm tools/without | grep -v '_tests\.blood$' | LC_ALL=C sort -u |
   while read -r file; do [ ! -f "$file" ] || echo "$file"; done >"$out/files"
 others='bench|cell_snap|conform|corpus|js_sim|py_ext|py_probe|repo|shell_probe'
 grep -vE "^src/apps/($others)/" "$out/files" >"$out/sources"
-key=$({ blood --version; zig version; cat "$out/sources"; git hash-object --stdin-paths <"$out/sources"; } |
-  git hash-object --stdin | cut -c1-16)
+key=${ZEMBED_HOST_KEY:-$({ blood --version; zig version; cat "$out/sources"; git hash-object --stdin-paths <"$out/sources"; } |
+  git hash-object --stdin | cut -c1-16)}
 store=$out/$key
 tree=$out/tree
 if [ ! -d "$store" ]; then
   find "$out" -mindepth 1 -maxdepth 1 -type d ! -name tree -exec rm -rf {} +
   rm -rf "$tree"
+  mkdir "$store"
+fi
+# CI brings a store from another job, without the tree.
+if [ ! -d "$tree" ]; then
   mkdir "$tree"
   tar -cf - -T "$out/files" | tar -xf - -C "$tree"
-  mkdir "$store"
 fi
 export ZEMBED_WASM_TREE="$out/wasm-tree"
 
-# An image is recorded once, and copied into the tree when it is not the one there.
+# Selects the image that the next build links, and names it.
 images() {
+  image=$*
   name=$1${2+-$2}
   custom=
   if [ -n "${ZEMBED_SCRIPTS:-}${ZEMBED_CONTRACT:-}" ]; then
@@ -62,6 +67,10 @@ images() {
       git hash-object --stdin | cut -c1-16)
     name=$name-$custom
   fi
+}
+
+# Records that image once, and copies it into the tree.
+record() {
   if [ ! -d "$store/python" ]; then
     log "record the Python image"
     "$tree/tools/images.sh" python >&2
@@ -86,6 +95,8 @@ build() {
   made=$store/$1/$2
   shift 2
   if [ ! -f "$made" ]; then
+    # shellcheck disable=SC2086
+    record $image
     log "build ${made#"$store/"}"
     mkdir -p "${made%/*}"
     "$@" "$made.part" >&2
@@ -96,8 +107,11 @@ build() {
 
 library() {
   case $1 in *-msvc) file=zembedcore.lib ;; *) file=libzembedcore.a ;; esac
+  # Only Apple's libraries hold SQLite by default, so 0 changes no other.
+  sqlite=${ZEMBED_SQLITE:-}
+  case $1:$sqlite in macos-* | ios-*) ;; *:0) sqlite= ;; esac
   images "$2"
-  build "lib-$1-$name${ZEMBED_SQLITE:+-sqlite$ZEMBED_SQLITE}${ZEMBED_INTERPRETERS:+-$ZEMBED_INTERPRETERS}" $file \
+  build "lib-$1-$name${sqlite:+-sqlite$sqlite}${ZEMBED_INTERPRETERS:+-$ZEMBED_INTERPRETERS}" $file \
     "$tree/tools/release.sh" "$1"
 }
 
@@ -116,10 +130,10 @@ core)
   [ $# -eq 3 ] || usage
   # A JavaScript host supplies the other locales.
   case $3 in *-intl) images "$3" english ;; *) images "$3" ;; esac
-  image=${3#esnext}
-  image=${image#-}
+  suffix=${3#esnext}
+  suffix=${suffix#-}
   # A custom image has a folder of its own.
-  build "core${custom:+-$custom}" "zembed-core${image:+-$image}${2#core}.wasm" "$tree/tools/wasm/build.sh" "$2"
+  build "core${custom:+-$custom}" "zembed-core${suffix:+-$suffix}${2#core}.wasm" "$tree/tools/wasm/build.sh" "$2"
   ;;
 cell)
   [ $# -eq 3 ] || usage
@@ -136,9 +150,16 @@ cell)
     ;;
   esac
   ;;
+images)
+  [ $# -eq 2 ] || usage
+  images "$2"
+  record "$2"
+  echo "$store/python"
+  echo "$store/realm-$name"
+  ;;
 swift)
   shift
-  image=${ZEMBED_IMAGE:-esnext}
+  linked=${ZEMBED_IMAGE:-esnext}
   rm -rf "$out/swift"
   mkdir -p "$out/swift/headers/CZembed"
   cp include/zembed.h "$out/swift/headers/CZembed"
@@ -150,7 +171,7 @@ swift)
     macs=
     parts=
     for target; do
-      made=$(library "$target" "$image")
+      made=$(library "$target" "$linked")
       case $target in
       macos-*) macs="$macs $made" ;;
       *) parts="$parts -library $made -headers $out/swift/headers" ;;
@@ -168,7 +189,7 @@ swift)
     ;;
   *)
     export ZEMBED_SQLITE=1
-    made=$(library "$arch-unknown-linux-gnu" "$image")
+    made=$(library "$arch-unknown-linux-gnu" "$linked")
     ln -s "$made" "$out/swift/libzembedcore.a"
     echo "$out/swift"
     ;;

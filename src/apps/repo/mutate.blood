@@ -1,5 +1,5 @@
-// `repo mutate TABLE` plants each bug of a table in a copy of the tree and requires the check that the
-// bug names to catch it. The table is a mutations.json (tidy.blood, Mutations):
+// `repo mutate TABLE...` plants each bug of its tables in a copy of the tree and requires the check that the
+// bug names to catch it. A table is a mutations.json (tidy.blood, Mutations):
 //
 //     {"about": "...", "file": "src/files/takeover.blood", "code": [{
 //         "id": "reload_token", "breaks": "G1", "find": "...", "replace": "...",
@@ -7,8 +7,7 @@
 //     }]}
 //
 // - `check` is the arguments of `blood`, or a program of the tree by its path. Either runs in the
-//   root. After `--`, the caller names another command, which runs in the
-//   root before the arguments: `-- zig build` for the Zig engine, and
+//   root. After `--`, the caller names a command that takes the place of both:
 //   `-- specs/javascript/018-cells/lean/proofs_check.sh lean` for the Lean proofs, whose tables hold
 //   no check. ZEMBED_MUTANT names the patched file.
 // - Each distinct check passes on the unpatched copy first, or every catch would mean nothing.
@@ -17,8 +16,7 @@
 // - A mutant that runs far longer than the unpatched check hangs, which is a catch.
 // - A bug that Blood's types rule out holds the compiler's error in `refused`. `blood check` has to
 //   refuse the planted package with that text, so a bug that becomes possible is a miss.
-// - A bug that no host can reach holds the reason in `unreachable`, which the run prints.
-// - `--shard I/N` takes the bugs I, I + N and so on, for CI.
+// - `--shard I/N` takes the bugs I, I + N and so on of all the tables together, for CI.
 //
 // The copy in /tmp holds the tracked files, the untracked ones and the linked images, so uncommitted
 // work is tested and the checkout never changes. It stays between runs, for its build caches.
@@ -33,7 +31,7 @@ const BUILD_REFUSED: u8 = 2
 /// The exit code of `timeout` for a command that it ends.
 const TIMED_OUT: u8 = 124
 
-const MUTATE_USAGE: str = "usage: repo mutate TABLE [--only ID] [--shard I/N] [-- COMMAND...]"
+const MUTATE_USAGE: str = "usage: repo mutate TABLE... [--only ID] [--shard I/N] [-- COMMAND...]"
 
 /// What a run plants and how it checks it.
 struct Plan { table: Mutations, only: str, index: u64, count: u64, prefix: Vec<str> }
@@ -58,6 +56,15 @@ fn plan_of(args: [str]) -> Plan needs { std.sys.Fs } fails { Fault } {
     if args.is_empty() { fail .Usage { text: MUTATE_USAGE } }
     let plan = Plan { table: mutations_of(args[0])?, only: "", index: 0, count: 1, prefix: [] }
     let i: u64 = 1
+    while i < args.len() && !args[i].starts_with("--") {
+        let next = mutations_of(args[i])?
+        for m in next.code {
+            let owned = m.clone()
+            owned.file = target_of(next, m)
+            plan.table.code.push(owned)
+        }
+        i += 1
+    }
     while i < args.len() {
         if args[i] == "--" { plan.prefix = args[i + 1..].to_vec(); break }
         if i + 1 == args.len() { fail .Usage { text: MUTATE_USAGE } }
@@ -75,7 +82,7 @@ fn plan_of(args: [str]) -> Plan needs { std.sys.Fs } fails { Fault } {
         i += 2
     }
     if !plan.only.is_empty() && mutation_named(plan.table.code, plan.only) is .None {
-        fail .Usage { text: "repo: ${args[0]} holds no mutation ${plan.only}" }
+        fail .Usage { text: "repo: the tables hold no mutation ${plan.only}" }
     }
     plan
 }
@@ -99,16 +106,10 @@ fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, 
         let m = plan.table.code[i]
         if i % plan.count == plan.index && (plan.only.is_empty() || plan.only == m.id) { chosen.push(m.clone()) }
     }
-    let skipped: u64 = 0
     let missed: u64 = 0
     // Each check that passed, and the milliseconds it took.
     let passed: std.Map<str, u64> = std.Map.new()
     for m in chosen {
-        if !m.unreachable.is_empty() {
-            std.sys.Stdio.eprintln("skip ${m.id} (${m.breaks}): unreachable through the hosts: ${m.unreachable}")
-            skipped += 1
-            continue
-        }
         if !m.refused.is_empty() {
             if !plant(plan, m, tree, 0)? { missed += 1 }
             continue
@@ -130,7 +131,7 @@ fn plant_all(plan: Plan, tree: str) -> u64 needs { std.sys.Fs, std.sys.Process, 
         }
         if !plant(plan, m, tree, passed.get(label) ?? 0)? { missed += 1 }
     }
-    std.sys.Stdio.eprintln("${chosen.len()} of ${plan.table.code.len()} mutations, $missed missed, $skipped unreachable")
+    std.sys.Stdio.eprintln("${chosen.len()} of ${plan.table.code.len()} mutations, $missed missed")
     missed
 }
 
@@ -202,7 +203,7 @@ fn outcome_of(plan: Plan, m: Mutation, tree: str, seconds: u64) -> (Outcome, str
         return if built.text.contains(m.refused) { (.Refused, "") } else { (.Unbuilt, evidence_of(built.text)) }
     }
     let checked = run_check(plan, m, tree, seconds)?
-    let outcome = outcome_from(checked.status, checked.text)
+    let outcome = outcome_from(checked.status)
     let evidence = evidence_of(checked.text)
     if outcome != .Caught || package.is_empty() { return (outcome, evidence) }
     // A program's build fails with the same code as a caught bug.
@@ -231,14 +232,12 @@ fn evidence_of(text: str) -> str {
     last
 }
 
-/// How a check ended, from its exit code and what it printed. `zig build` exits 1 for a compile error
-/// too, and prints `path:line:col: error:` below the step's `compile`.
-fn outcome_from(status: u8, text: str) -> Outcome {
+/// How a check ended, from its exit code.
+fn outcome_from(status: u8) -> Outcome {
     if status == 0 { return .Pass }
     if status == TIMED_OUT { return .Hung }
     if status == 137 { return .Killed }
     if status == BUILD_REFUSED || status == 3 { return .Unbuilt }
-    if text.contains(": error: ") && text.contains("compile ") { return .Unbuilt }
     .Caught
 }
 
