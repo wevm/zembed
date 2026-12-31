@@ -112,3 +112,38 @@ bash-n: 0
 --- file o
 |ab
 \\x00\x00\x00z
+
+=== 13: a long option of complete, compgen and compopt
+status: 0
+bash-n: 0
+--- stdout
+|2
+|2
+|2
+|2
+|2
+|2
+--- stderr
+|bash: line 1: complete: --: invalid option
+|complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]
+|bash: line 1: compgen: --: invalid option
+|compgen: usage: compgen [-V varname] [-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [word]
+|bash: line 1: compopt: --: invalid option
+|compopt: usage: compopt [-o|+o option] [-DEI] [name ...]
+|bash: line 2: complete: --: invalid option
+|complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]
+|bash: line 3: complete: --: invalid option
+|complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]
+|bash: line 4: compgen: --: invalid option
+|compgen: usage: compgen [-V varname] [-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [word]
+
+=== 14: complete and compgen take a word with a plus as a name
+status: 0
+bash-n: 0
+--- stdout
+|0
+|complete -W 'a' +-x
+|complete -W 'a' +o
+|0
+|+-x
+|0
