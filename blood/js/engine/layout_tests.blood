@@ -1,0 +1,250 @@
+// Replaces the derivation of src/fingerprint.zig at e9cc2e9a, which walks the Zig types at compile
+// time. These tests write down everything that decides how a stored image or a snapshot reads and
+// runs, and pin the hash of it beside `LAYOUT`. A change to the engine's representation then fails
+// until `LAYOUT` moves too, so an old checkpoint is refused and never misread.
+//
+// The description takes offsets and widths from the engine's own writers: each field of a cell, a
+// frame or a handler holds a number of its own, and the bytes that `put_obj`, `put_code` and
+// `js.snapshot.write` produce go into the hash. Tuning constants stay out, as in Zig.
+namespace js.engine
+
+/// Each layout that shipped with the hash of its description, oldest first. After a change to the
+/// representation, set a new `LAYOUT` and append its pair. Never edit a pair that shipped.
+priv const LAYOUTS: [(u64, u64); 1] = [(0x300e_972e_2ecb_7bbc, 4_501_464_565_804_392_950)]
+
+/// A flag's or a tag's name with its value.
+priv const FLAGS: [(str, u64); 62] = [
+    ("kind.string", js.KIND_STRING.to_u64()),
+    ("kind.object", js.KIND_OBJECT.to_u64()),
+    ("kind.raw", js.KIND_RAW.to_u64()),
+    ("kind.code", js.KIND_CODE.to_u64()),
+    ("raw.bytes", js.RAW_BYTES.to_u64()),
+    ("raw.values", js.RAW_VALUES.to_u64()),
+    ("raw.props", js.RAW_PROPS.to_u64()),
+    ("string.wide", js.WIDE.to_u64()),
+    ("string.symbol", js.SYMBOL_FLAG.to_u64()),
+    ("string.no_description", js.NO_DESCRIPTION.to_u64()),
+    ("object.has_accessor", js.HAS_ACCESSOR.to_u64()),
+    ("object.is_arguments", js.IS_ARGUMENTS.to_u64()),
+    ("object.is_raw_json", js.IS_RAW_JSON.to_u64()),
+    ("object.name_deleted", js.NAME_DELETED.to_u64()),
+    ("object.length_deleted", js.LENGTH_DELETED.to_u64()),
+    ("object.holey", js.HOLEY.to_u64()),
+    ("object.indexed", js.INDEXED.to_u64()),
+    ("object.length_readonly", js.LENGTH_READONLY.to_u64()),
+    ("object.b_cell", js.B_CELL.to_u64()),
+    ("object.not_dense", js.NOT_DENSE.to_u64()),
+    ("lock.closed", js.LOCK_CLOSED.to_u64()),
+    ("lock.sealed", js.LOCK_SEALED.to_u64()),
+    ("lock.frozen", js.LOCK_FROZEN.to_u64()),
+    ("frame.resumed", js.FRAME_RESUMED.to_u64()),
+    ("frame.host", js.FRAME_HOST.to_u64()),
+    ("frame.job", js.FRAME_JOB.to_u64()),
+    ("frame.construct", js.FRAME_CONSTRUCT.to_u64()),
+    ("frame.executor", js.FRAME_EXECUTOR.to_u64()),
+    ("frame.discard", js.FRAME_DISCARD.to_u64()),
+    ("frame.rethrow", js.FRAME_RETHROW.to_u64()),
+    ("frame.generator", js.FRAME_GENERATOR.to_u64()),
+    ("code.async", js.CODE_ASYNC.to_u64()),
+    ("code.arrow", js.CODE_ARROW.to_u64()),
+    ("code.rest", js.CODE_REST.to_u64()),
+    ("code.method", js.CODE_METHOD.to_u64()),
+    ("code.class", js.CODE_CLASS.to_u64()),
+    ("code.derived", js.CODE_DERIVED.to_u64()),
+    ("code.generator", js.CODE_GENERATOR.to_u64()),
+    ("code.named", js.CODE_NAMED.to_u64()),
+    ("code.arguments", js.CODE_ARGUMENTS.to_u64()),
+    ("code.async_gen", js.CODE_ASYNC_GEN.to_u64()),
+    ("code.sloppy_this", js.CODE_SLOPPY_THIS.to_u64()),
+    ("code.lexical_super", js.CODE_LEXICAL_SUPER.to_u64()),
+    ("code.shared_this", js.CODE_SHARED_THIS.to_u64()),
+    ("code.global_this", js.CODE_GLOBAL_THIS.to_u64()),
+    ("code.sloppy", js.CODE_SLOPPY.to_u64()),
+    ("code.eval", js.CODE_EVAL.to_u64()),
+    ("size.object", js.OBJECT_SIZE.to_u64()),
+    ("size.code", js.CODE_SIZE.to_u64()),
+    ("size.prop", js.PROP_SIZE.to_u64()),
+    ("size.image_header", IMAGE_HEADER.to_u64()),
+    ("inline.from", js.INLINE_PROPS.to_u64()),
+    ("inline.most", js.MAX_INLINE.to_u64()),
+    ("sync.blocked", js.SYNC_BLOCKED.to_u64()),
+    ("value.undefined", js.UNDEFINED.raw),
+    ("value.null", js.NULL.raw),
+    ("value.false", js.FALSE.raw),
+    ("value.true", js.TRUE.raw),
+    ("value.hole", js.HOLE.raw),
+    ("value.string", js.Value.string(16).raw),
+    ("value.object", js.Value.object(16).raw),
+    ("image.heap", STORED_HEAP_OFFSET.to_u64()),
+]
+
+@derive(Copy, Eq)
+priv enum Edit { None, Flag, Version, Pop, Polls, Format, Rename, Field }
+
+priv fn line(mut out: Vec<u8>, name: str, value: u64) {
+    out.push_bytes(name)
+    out.push_byte('=')
+    out.push_u64_le(value)
+}
+
+/// Each opcode's name, number, operands, stack effect and fuel poll.
+priv fn opcodes(mut out: Vec<u8>, edit: Edit) {
+    for i in 0..js.OP_COUNT {
+        let op = js.op_of(i.to_u8())
+        let info = op.info()
+        assert op.byte().to_u32() == i
+        let odd = i == 100
+        line(mut out, if odd && edit == .Rename { "Other" } else { "$op" }, i.to_u64())
+        out.push_byte(info.format.width().to_u8())
+        out.push_byte(info.size)
+        out.push_byte(info.pop + if odd && edit == .Pop { 1u8 } else { 0u8 })
+        out.push_byte(info.push)
+        out.push_byte(if info.dynamic { 1 } else { 0 })
+        out.push_byte(if info.polls != (odd && edit == .Polls) { 1 } else { 0 })
+        if odd && edit == .Format { out.push_byte(1) }
+    }
+}
+
+/// Each class's name and number, and the formats' versions.
+priv fn numbers(mut out: Vec<u8>, edit: Edit) {
+    for i in 0..js.CLASS_COUNT { line(mut out, "${js.class_of(i)}", js.class_of(i).byte().to_u64()) }
+    line(mut out, "image", IMAGE_MAGIC.to_u64() << 32 | IMAGE_VERSION.to_u64())
+    line(mut out, "stored", IMAGE_MAGIC_STORED.to_u64())
+    let snapshot = js.snapshot.VERSION + if edit == .Version { 1u32 } else { 0u32 }
+    line(mut out, "snapshot", js.snapshot.MAGIC.to_u64() << 32 | snapshot.to_u64())
+    for (name, value) in FLAGS {
+        let odd = name == "object.holey" && edit == .Flag
+        line(mut out, name, if odd { value << 1 } else { value })
+    }
+}
+
+/// The realm's fields by name, each with the index of the word that stores it.
+priv fn realm(mut out: Vec<u8>) {
+    let words: Vec<u32> = []
+    for i in 0..js.REALM_WORDS { words.push(i + 1) }
+    let r = js.Realm.from_words(words)
+    assert r.to_words().to_vec() == words
+    let fields: [(str, u32); 84] = [
+        ("primary", r.primary), ("active", r.active), ("symbols", r.symbols), ("global", r.global),
+        ("lexical", r.lexical), ("object", r.object), ("function", r.function), ("array", r.array),
+        ("string", r.string), ("number", r.number), ("boolean", r.boolean), ("err", r.err),
+        ("type_error", r.type_error), ("range_error", r.range_error), ("syntax_error", r.syntax_error),
+        ("reference_error", r.reference_error), ("eval_error", r.eval_error), ("uri_error", r.uri_error),
+        ("internal_error", r.internal_error), ("aggregate_error", r.aggregate_error),
+        ("suppressed_error", r.suppressed_error), ("disposable", r.disposable),
+        ("async_disposable", r.async_disposable), ("promise", r.promise), ("map", r.map), ("set", r.set),
+        ("weakmap", r.weakmap), ("weakset", r.weakset), ("weakref", r.weakref), ("registry", r.registry),
+        ("regexp", r.regexp), ("regexp_static", r.regexp_static), ("iterator", r.iterator),
+        ("map_iterator", r.map_iterator), ("set_iterator", r.set_iterator),
+        ("iterator_proto", r.iterator_proto), ("async_generator", r.async_generator),
+        ("async_iterator", r.async_iterator), ("generator", r.generator), ("result_done", r.result_done),
+        ("result_value", r.result_value), ("generator_function", r.generator_function),
+        ("async_function", r.async_function), ("async_generator_function", r.async_generator_function),
+        ("date", r.date), ("thrower", r.thrower), ("array_values", r.array_values), ("oom", r.oom),
+        ("exit_mark", r.exit_mark), ("js", r.js), ("converted", r.converted), ("symbol", r.symbol),
+        ("bigint", r.bigint), ("array_buffer", r.array_buffer), ("data_view", r.data_view),
+        ("typed_array", r.typed_array), ("ta_int8", r.ta_int8), ("ta_uint8", r.ta_uint8),
+        ("ta_uint8c", r.ta_uint8c), ("ta_int16", r.ta_int16), ("ta_uint16", r.ta_uint16),
+        ("ta_int32", r.ta_int32), ("ta_uint32", r.ta_uint32), ("ta_float16", r.ta_float16),
+        ("ta_float32", r.ta_float32), ("ta_float64", r.ta_float64), ("ta_bigint64", r.ta_bigint64),
+        ("ta_biguint64", r.ta_biguint64), ("sym_iterator", r.sym_iterator),
+        ("sym_async_iterator", r.sym_async_iterator), ("sym_has_instance", r.sym_has_instance),
+        ("sym_to_primitive", r.sym_to_primitive), ("sym_to_string_tag", r.sym_to_string_tag),
+        ("sym_species", r.sym_species), ("sym_is_concat_spreadable", r.sym_is_concat_spreadable),
+        ("sym_registry", r.sym_registry), ("str_return", r.str_return), ("str_empty", r.str_empty),
+        ("host", r.host), ("error_state", r.error_state), ("performance", r.performance),
+        ("dom_exception", r.dom_exception), ("modules", r.modules), ("initializers", r.initializers),
+    ]
+    for (name, word) in fields { line(mut out, name, word.to_u64()) }
+}
+
+/// The bytes of one cell of each kind whose fields hold numbers of their own.
+priv fn cells(mut out: Vec<u8>, edit: Edit) {
+    let vm = js.graph_tests.small_vm()
+    let at = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    let header = js.Header { kind: js.KIND_OBJECT, flags: 1, mark: 2, pad: 3, size: 64, forward: 4, len: 5 }
+    vm.heap.put_header(at, header)
+    let o = js.Object {
+        class: .Map, lock: 6, bits: 7, proto: 8, props: 9, count: 10, cap: 11, a: 12, b: 13, c: 14,
+        value: js.Value.of_u32(15), d: 16, pad2: 17,
+    }
+    if edit == .Field {
+        o.a = 13
+        o.b = 12
+    }
+    vm.heap.put_obj(at, o)
+    out.push_bytes(vm.heap.bytes[at.to_u64()..vm.heap.top.to_u64()])
+    let code = js.graph_tests.cell(mut vm, .Code, js.CODE_SIZE - 16)
+    let c = js.Code {
+        code: 1, consts: 2, caps: 3, lines: 4, name: 5, nparams: 6, nslots: 7, ncaps: 8, flags: 9, stack: 10,
+        source: 11, names: 12, length: 13, pad: 14, pos: 15, text_start: 16, text_end: 17, text: 18, pad2: 19,
+    }
+    vm.heap.put_code(code, c)
+    out.push_bytes(vm.heap.bytes[code.to_u64()..vm.heap.top.to_u64()])
+    let props = js.graph_tests.raw(mut vm, js.RAW_PROPS, 32)
+    vm.heap.put_prop(props, 1, js.Prop { key: 1, flags: 2, value: js.Value.of_u32(3) })
+    out.push_bytes(vm.heap.bytes[props.to_u64()..vm.heap.top.to_u64()])
+}
+
+/// A snapshot whose scalars, realm, frame, handler and pause hold numbers of their own.
+priv fn state(mut out: Vec<u8>) {
+    let vm = js.graph_tests.new_vm(64)
+    let _ = js.graph_tests.text(mut vm, "layout")
+    vm.jobs = 1
+    vm.job_head = 2
+    vm.job_len = 3
+    vm.exception = js.Value.of_u32(4)
+    vm.fuel = 5
+    vm.fuel_overdraft = 6
+    vm.now_ms = 7.0
+    vm.time_origin = 8.0
+    vm.random_state = 9
+    vm.exited = true
+    vm.pending_derived = 10
+    vm.via = 11
+    vm.paused = js.Paused { kind: .Call, floor: 12, base: 13 }
+    vm.sources[1] = js.Source { name: "main.js", text: [14] }
+    vm.put(0, js.Value.of_u32(15))
+    vm.sp = 1
+    vm.frames[0] = js.Frame {
+        closure: 16, code: 17, pc: 18, base: 19, ret_sp: 20, this: js.Value.of_u32(21), rest: js.Value.of_u32(22),
+        promise: 23, derived: 24, handlers: 25, via: 26, args: js.Value.of_u32(27), flags: 28,
+        new_target: js.Value.of_u32(29), cached_code: 0, cached_len: 0, cached_consts: 0, epoch: js.NO_EPOCH,
+    }
+    vm.fp = 1
+    vm.handlers[0] = js.Handler { kind: .Finally, pc: 30, sp: 31 }
+    vm.handlers[1] = js.Handler { kind: .Iter, pc: 32, sp: 33 }
+    vm.nh = 2
+    js.snapshot.write(mut out, vm, [])
+}
+
+priv fn digest(edit: Edit) -> u64 {
+    let out: Vec<u8> = []
+    opcodes(mut out, edit)
+    numbers(mut out, edit)
+    realm(mut out)
+    cells(mut out, edit)
+    state(mut out)
+    js.wyhash.hash(out, 0)
+}
+
+test "the layout digest names the representation the engine has" {
+    let (layout, pinned) = LAYOUTS[LAYOUTS.len() - 1]
+    let now = digest(.None)
+    assert now == pinned
+    assert layout == LAYOUT
+}
+
+test "no two shipped layouts share a digest or a description" {
+    for i in 0..LAYOUTS.len() {
+        for k in 0..i {
+            assert LAYOUTS[i].0 != LAYOUTS[k].0
+            assert LAYOUTS[i].1 != LAYOUTS[k].1
+        }
+    }
+}
+
+test "the description covers flags, versions, opcodes and fields" {
+    let edits: [Edit; 7] = [.Flag, .Version, .Pop, .Polls, .Format, .Rename, .Field]
+    for e in edits { assert digest(e) != digest(.None) }
+}
