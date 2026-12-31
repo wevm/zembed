@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Prepares an Amp orb for zembed: the pinned Zig, wasm-opt, tla2tools.jar and Lean from
-# tools/ci/install.sh, Java 21 for TLC, the pinned Rust with clippy and the wasm32 target, Node 24
-# beside the orb's Node 26, and the TypeScript packages. Each step skips work already present.
+# Prepares an Amp orb for zembed: the pinned Zig, wasm-opt, tla2tools.jar, Lean and LLVM 22 from
+# tools/ci/install.sh, the pinned Blood compiler, Java 21 for TLC, the pinned Rust with clippy and the
+# wasm32 target, Node 24 beside the orb's Node 26, and the TypeScript packages. Each step skips work
+# already present.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,15 +21,19 @@ if ! command -v java >/dev/null; then
     openjdk-21-jre-headless zstd >/dev/null
 fi
 
-step "Zig, wasm-opt, tla2tools.jar and Lean"
-if [[ ! -x $zig_dir/zig || ! -x $lean_dir/bin/lean || ! -f $tools/tla2tools.jar ]]; then
+step "Zig, wasm-opt, tla2tools.jar, Lean and LLVM"
+if [[ ! -x $zig_dir/zig || ! -x $lean_dir/bin/lean || ! -f $tools/tla2tools.jar || ! -x /usr/bin/clang-22 ]]; then
   rm -rf "$tools"
-  tools/ci/install.sh "$tools" --lean >/dev/null
+  tools/ci/install.sh "$tools" --tla --lean --llvm >/dev/null
 fi
 ln -sf "$zig_dir/zig" "$bin/zig"
 ln -sf "$tools/binaryen-version_133/bin/wasm-opt" "$bin/wasm-opt"
 # Lean finds its library through the resolved executable path, so a symlink works.
 ln -sf "$lean_dir/bin/lean" "$bin/lean"
+
+step "Blood"
+tools/toolchain.sh >/dev/null
+ln -sf "$HOME/.blood/bin/blood" "$bin/blood"
 
 step "Rust"
 if [[ ! -x $HOME/.cargo/bin/rustup ]]; then
@@ -56,6 +61,7 @@ step "TypeScript packages"
 pnpm -C bindings/ts install --frozen-lockfile --reporter=silent
 
 step "Done"
+blood --version
 zig version
 java -version 2>&1 | head -1
 lean --version

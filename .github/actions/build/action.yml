@@ -1,0 +1,52 @@
+name: Host outputs
+description: >-
+  Builds outputs of tools/host.sh and uploads them for the jobs that the `outputs` action serves. An output
+  depends on every source, so a commit without a source change takes them from the cache.
+
+inputs:
+  name:
+    description: The artifact's name after `host-`, such as `library-esnext`.
+    required: true
+  outputs:
+    description: One call of tools/host.sh a line, after any `NAME=VALUE` of its environment.
+    required: true
+
+runs:
+  using: composite
+
+  steps:
+    - name: Hash sources
+      id: sources
+      run: |
+        hash=$(git ls-files -s workspace.blood package.lock include src tools | git hash-object --stdin)
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      shell: bash
+
+    - name: Cache outputs
+      id: cache
+      uses: actions/cache@v4
+      with:
+        key: host-${{ runner.os }}-${{ inputs.name }}-${{ steps.sources.outputs.hash }}
+        path: host.tar
+
+    # A tar keeps modes, which an artifact drops. The store's folder names the version of the sources.
+    - name: Build outputs
+      if: steps.cache.outputs.cache-hit != 'true'
+      env:
+        OUTPUTS: ${{ inputs.outputs }}
+      run: |
+        made=()
+        while read -ra words; do
+          [ ${#words[@]} -gt 0 ] || continue
+          paths=$(env "${words[@]}" </dev/null)
+          while read -r path; do made+=("${path#"$PWD/"}"); done <<< "$paths"
+        done <<< "$OUTPUTS"
+        tar -cf host.tar "${made[@]}"
+      shell: bash
+
+    - name: Upload outputs
+      uses: actions/upload-artifact@v4
+      with:
+        name: host-${{ inputs.name }}
+        path: host.tar
+        retention-days: 1

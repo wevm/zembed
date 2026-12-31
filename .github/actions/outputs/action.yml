@@ -1,0 +1,48 @@
+name: Restore host outputs
+description: >-
+  Puts outputs that the `build` action uploaded where tools/host.sh finds them, so no job builds them twice.
+  Recorded images go to the checkout too, where programs link them.
+
+inputs:
+  names:
+    description: The artifacts' names after `host-`, as a glob such as `{cell,library}-esnext`.
+    required: true
+  programs:
+    description: Whether to take the programs of Nightly's `programs` job, which `repo run` copies.
+    default: 'false'
+
+runs:
+  using: composite
+
+  steps:
+    - name: Download outputs
+      uses: actions/download-artifact@v4
+      with:
+        path: ${{ runner.temp }}/host
+        pattern: host-${{ inputs.names }}
+
+    # An unknown name must fail here, not as a slow build in the next step. A Mac takes outputs of a
+    # Linux job, whose compiler names itself otherwise, so the key comes with them.
+    - name: Unpack outputs
+      run: |
+        find "$RUNNER_TEMP/host" -name '*.tar' | grep .
+        find "$RUNNER_TEMP/host" -name '*.tar' -exec tar -xf {} \;
+        [ "$(ls blood-out | wc -l)" -eq 1 ]
+        echo "ZEMBED_HOST_KEY=$(ls blood-out)" >> "$GITHUB_ENV"
+        if [ -d blood-out/*/python ]; then cp blood-out/*/python/* src/pylib; fi
+        if [ -d blood-out/*/realm-esnext ]; then cp blood-out/*/realm-esnext/* src/realm; fi
+      shell: bash
+
+    - name: Download programs
+      if: inputs.programs == 'true'
+      uses: actions/download-artifact@v4
+      with:
+        name: programs
+        path: ${{ runner.temp }}/programs
+
+    - name: Unpack programs
+      if: inputs.programs == 'true'
+      run: |
+        tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs/programs.tar"
+        echo "ZEMBED_PROGRAMS=$RUNNER_TEMP/programs" >> "$GITHUB_ENV"
+      shell: bash

@@ -25,12 +25,12 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
-        with:
-          cache: test262
 
       - name: Compare revisions
         id: upstream
-        run: '"$ZIG" build test262-upstream -- "$GITHUB_OUTPUT"'
+        run: |
+          repo run conform
+          /tmp/conform pin compare "$GITHUB_OUTPUT"
 
       - name: Clone Test262
         uses: actions/checkout@v4
@@ -45,8 +45,9 @@ jobs:
         id: pin
         if: steps.upstream.outputs.revision
         run: |
-          "$ZIG" build test262-pin -- "$GITHUB_OUTPUT"
-          "$ZIG" build test262 jsdiff jsmod
+          /tmp/conform pin record vendor/test262 "$GITHUB_OUTPUT"
+          /tmp/conform suite vendor/test262 tests/test262/zembed-failures.txt
+          repo run test:js:cells
 
   propose:
     name: Propose the verified pin
@@ -66,15 +67,15 @@ jobs:
 
       - name: Install tools
         uses: ./.github/actions/tools
-        with:
-          cache: test262
 
       - name: Update pins
         env:
           ACTIVE: ${{ needs.check.outputs.active }}
           ALL: ${{ needs.check.outputs.all }}
           REVISION: ${{ needs.check.outputs.revision }}
-        run: '"$ZIG" build test262-apply -- "$REVISION" "$ACTIVE" "$ALL"'
+        run: |
+          repo run conform
+          /tmp/conform pin apply "$REVISION" "$ACTIVE" "$ALL"
 
       - name: Propose update
         id: proposal

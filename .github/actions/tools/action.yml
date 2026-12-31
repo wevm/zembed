@@ -1,14 +1,17 @@
 name: Pinned tools
 description: >-
-  The pinned Zig, tla2tools.jar, wasm-opt, and optionally Lean from tools/ci/install.sh, and Zig's
-  global cache, which holds compiler_rt, libc, and the build runner, but no project output.
+  The pinned Blood compiler, LLVM 22, Zig and wasm-opt, and optionally tla2tools.jar and Lean, on
+  PATH and in the environment, with the program `repo` of src/apps/repo, which runs the groups of checks.
 
 inputs:
-  cache:
-    description: The cache key's job part, since jobs build different libc and compiler_rt variants.
-    required: true
+  blood:
+    description: Whether to install Blood and LLVM and to build `repo`. A job without a build leaves them out.
+    default: 'true'
   lean:
-    description: Whether to install Lean 4 for the proofs step.
+    description: Whether to install Lean 4 for the proofs.
+    default: 'false'
+  tla:
+    description: Whether to install tla2tools.jar for the models.
     default: 'false'
 
 runs:
@@ -17,9 +20,16 @@ runs:
   steps:
     - name: Install tools
       env:
+        FLAGS: >-
+          ${{ inputs.blood == 'true' && '--llvm' || '' }}
+          ${{ inputs.lean == 'true' && '--lean' || '' }}
+          ${{ inputs.tla == 'true' && '--tla' || '' }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        tools/ci/install.sh "$RUNNER_TEMP/tools" ${{ inputs.lean == 'true' && '--lean' || '' }} >> "$GITHUB_ENV"
+        # shellcheck disable=SC2086
+        tools/ci/install.sh "$RUNNER_TEMP/tools" $FLAGS > "$RUNNER_TEMP/tools.env"
+        cat "$RUNNER_TEMP/tools.env" >> "$GITHUB_ENV"
+        dirname "$(sed -n 's/^ZIG=//p' "$RUNNER_TEMP/tools.env")" >> "$GITHUB_PATH"
         echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
       shell: bash
 
@@ -35,23 +45,43 @@ runs:
       shell: bash
 
     - name: Cache build runner
-      if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
       uses: actions/cache@v4
       with:
         key: zig-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
         path: ${{ runner.temp }}/zig-global
 
-    # The global cache changes only with the compiler, so one key per pin and job part, restored
-    # over the build runner. The project's .zig-cache is not cached.
-    - name: Cache Zig
-      if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
+    # A job that times out on a cold cache never saves one, so the compiler has a cache of its own.
+    - name: Cache Blood
+      if: inputs.blood == 'true'
       uses: actions/cache@v4
       with:
-        key: zig-global-${{ runner.os }}-${{ inputs.cache }}~${{ hashFiles('tools/ci/install.sh') }}
-        path: ${{ runner.temp }}/zig-global
-        # A job that times out on a cold cache never saves one, so an edit to install.sh starts
-        # from the job's previous cache. Zig keys its entries by compiler version. The `~` ends
-        # the job part, so `release` prefers its own cache to `release-swift`'s.
-        restore-keys: |
-          zig-global-${{ runner.os }}-${{ inputs.cache }}~
-          zig-global-${{ runner.os }}-${{ inputs.cache }}-
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/toolchain.sh') }}
+        path: ~/.blood
+
+    - name: Install Blood
+      if: inputs.blood == 'true'
+      run: |
+        tools/toolchain.sh
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      shell: bash
+
+    - name: Cache repo
+      if: inputs.blood == 'true'
+      id: repo
+      uses: actions/cache@v4
+      with:
+        key: repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/apps/repo/**', 'src/abi/contract.blood', 'tools/toolchain.sh') }}
+        path: ${{ runner.temp }}/bin
+
+    - name: Build repo
+      if: inputs.blood == 'true' && steps.repo.outputs.cache-hit != 'true'
+      run: |
+        tools/images.sh empty
+        mkdir -p "$RUNNER_TEMP/bin"
+        blood build src/apps/repo --release -o "$RUNNER_TEMP/bin/repo"
+      shell: bash
+
+    - name: Add repo
+      if: inputs.blood == 'true'
+      run: echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      shell: bash
