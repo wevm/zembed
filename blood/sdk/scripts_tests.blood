@@ -256,3 +256,74 @@ test "a damaged checkpoint of a script fails or still waits on one call" {
         assert py? > 0
     }
 }
+
+/// A shell of 4,000,000 fuel.
+const METERED: str = r#"{"lite":true,"tools":[{"type":"sh"},{"type":"py"}],"limits":{"fuel":4000000}}"#
+
+// Each command below fits the grant once and not four times (specs/core/011-budget, B1).
+test "a script pays for each command that runs apart" {
+    provide { realm.Linked } {
+        let python = "python3 -c 'for n in range(LOOPS): pass'"
+        let nested = "awk 'BEGIN { system(\"i=0; while [ $$i -lt LOOPS ]; do i=$$((i+1)); done\") }'"
+        for (command, loops) in [(python, "240000"), (nested, "120000")] {
+            let one = command.replace("LOOPS", loops)
+            let alone = quiet_with(METERED, .Sh, "$one; echo on", false)?
+            assert std.text.from_utf8_lossy(alone).contains("on\\n")
+            assert (try quiet_with(METERED, .Sh, "for x in 1 2 3 4; do $one; done; echo on", false)) is .Err(.Limit)
+        }
+    }
+}
+
+/// Cells nested below each other. The last one calls an action.
+const CHAIN: str = r#"const chain = `import * as cell from 'zembed:cell'
+const c = cell.context
+if (c.n > 0) {
+  const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })
+  text(r.status === 'ok' ? r.output[0].text : r.status)
+} else text(await tools.web.get(1))`
+const r = await tools.js.exec(chain, { context: { chain, n: LEVELS } })
+text(r.status === 'ok' ? r.output[0].text : r.status)"#
+
+const DEEP_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"sh"},{"type":"tool","name":"web","actions":[{"name":"get"}]}]}"#
+
+/// Whether a shell that the host spawns on the view of the last cell's action runs.
+priv fn deep_script(image: cell.Image, levels: u64) -> bool needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(DEEP_TOOLS)?
+    let made = try rt.spawn(rt.root(), image, CHAIN.replace("LEVELS", "${levels - 1}"), Spawn { id: .Some(b"c".to_vec()) }, .None)
+    let ran: Result<bool, Error> = match move made {
+        .Ok(cell) => {
+            let m = manual_machine(cell)
+            let ran = try leaf_script(image, rt, mut m)
+            m.release()
+            ran
+        },
+        .Err(e) => .Err(e),
+    }
+    rt.release()
+    ran?
+}
+
+priv fn leaf_script(image: cell.Image, rt: Runtime, mut m: Machine) -> bool needs { Host, files.Host } fails { Error } {
+    for _ in 0..50 {
+        let _ = m.advance_cell(image)?
+        for w in m.take_work() {
+            let .Tool { view, .. } = w.kind else { continue }
+            // `begin_script` counts a call too, whose own check of the depth would hide this one.
+            let shell = move rt.spawn_script(view, .Sh, ScriptRequest { source: b"echo ran" }, Spawn { id: .Some(b"s".to_vec()) }, image)?
+            shell.release()
+            return true
+        }
+    }
+    fail .Limited
+}
+
+// The action is a level below its cell, and its shell one below that (specs/core/011-budget, B2).
+test "a script at the deepest level cannot start another" {
+    provide { realm.Linked, Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let (runs, deeper) = provide { Served(remotes) } { lent { image => (try deep_script(image, 14), try deep_script(image, 15)) } }
+        remotes.release_mutex()
+        assert runs == .Ok(true)
+        assert deeper is .Err(.Limit)
+    }
+}

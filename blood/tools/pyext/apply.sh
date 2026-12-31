@@ -29,7 +29,7 @@ for name in $(cd "$dir" && ls -d ./*/ | sed 's#^\./##; s#/$##' | LC_ALL=C sort);
   count=$((count + 1))
 done
 [ $count -gt 0 ] || { echo "pyext: $dir holds no extension" >&2; exit 1; }
-cp -r "${ZEMBED_PYEXT_C:-$root/blood/pyext/c}" "$work/ext/zembed-bridge"
+cp -r "$root/blood/pyext/c" "$work/ext/zembed-bridge"
 ln -s "$root/src/python/capi" "$work/ext/zembed-bridge/capi"
 # Zig's compiler writes no dependency file for a source with `#embed`, so the bytes are a C text.
 od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$work/ext/zembed-bridge/helpers.inc"

@@ -10,13 +10,13 @@ struct Group { name: str, about: str, script: str }
 
 const GROUPS: [Group; 69] = [
     // Repository.
+    Group { name: "mutate", about: "Plant each bug against the Blood check it names", script: "for t in specs/*/*/tla/blood.mutations.json specs/javascript/018-cells/dst/blood.mutations.json tests/sim/blood/*.mutations.json; do repo mutate \"$$t\"; done" },
     Group { name: "abi", about: "Write each SDK's codes, names and bounds from the contract", script: "repo abi" },
     Group { name: "abi-check", about: "Require each SDK's table to match the contract", script: "repo abi --check" },
     Group { name: "tidy", about: "Check banned calls, prose, tables, planted bugs and Zig's format", script: "@abi-check; repo tidy; zig fmt --check build.zig src tools tests bench examples bindings/zig" },
     Group { name: "trace", about: "Require each law to have an invariant, a mutation and a test", script: "repo trace \"$$@\"" },
     Group { name: "spec", about: "Model-check the packets with TLA2TOOLS_JAR. Takes the options of `repo tlc`", script: "repo tlc \"$${JAVA:-java}\" \"$$TLA2TOOLS_JAR\" \"$$@\"" },
-    Group { name: "proofs", about: "Check the Lean proofs with LEAN, and require each planted bug to break one", script: "for t in specs/*/*/lean/mutations.json; do repo mutate \"$$t\" -- specs/javascript/018-cells/lean/proofs_check.sh \"$${LEAN:-lean}\"; done" },
-    Group { name: "mutate:pyext", about: "Plant the bugs of the C API bridge", script: "blood/tools/pyext/test.sh mutate \"$$@\"" },
+    Group { name: "proofs", about: "Check the Lean proofs with LEAN, and require each planted bug to break one", script: "for t in specs/*/*/lean/mutations.json specs/javascript/018-cells/lean/{execution,proofs}.mutations.json; do repo mutate \"$$t\" -- specs/javascript/018-cells/lean/proofs_check.sh \"$${LEAN:-lean}\"; done" },
     // Blood.
     Group { name: "images", about: "Record the realm and Python images that programs link", script: "blood/tools/images.sh realm esnext; blood/tools/images.sh python" },
     Group { name: "check", about: "Check the whole workspace", script: "cd blood; blood check; blood lint" },

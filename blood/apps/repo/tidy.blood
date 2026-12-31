@@ -25,7 +25,7 @@ namespace repo
 const EXAMPLES: [str; 2] = ["examples", "bindings/zig/examples"]
 const DOCS: [str; 5] = ["AGENTS.md", "README.md", "CHANGELOG.md", "bench/README.md", "specs"]
 
-fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     if !args.is_empty() { fail .Usage { text: "usage: repo tidy" } }
     let files: u64 = 0
     let problems: Vec<str> = []
@@ -44,14 +44,9 @@ fn tidy(args: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails 
         }
         files += 1
     }
-    for path in files_below(["specs", "tests", "blood/tools"])? {
-        if path.ends_with("mutations.json") {
-            mutation_problems(path, mut problems)?
-        } else if path.ends_with("mutations.tsv") {
-            sed_problems(path, mut problems)?
-        } else {
-            continue
-        }
+    for path in files_below(["specs", "tests"])? {
+        if !path.ends_with("mutations.json") { continue }
+        mutation_problems(path, mut problems)?
         files += 1
     }
     let template = sections_of(read_text("specs/template.md")?)
@@ -193,6 +188,7 @@ struct Mutation {
     replace: str
     check: Vec<str> = []
     unreachable: str = ""
+    refused: str = ""
     file: str = ""
 }
 
@@ -216,23 +212,5 @@ fn mutation_problems(path: str, mut problems: Vec<str>) needs { std.sys.Fs } fai
     for m in table.code {
         let count = if m.find.is_empty() { 0 } else { count_of(read_text(target_of(table, m))?, m.find) }
         if count != 1 { report(mut problems, path, 1, ONCE, "$count times for ${m.id}") }
-    }
-}
-
-/// A table of `sed` edits (blood/tools/pyext/mutations.tsv): an id, a law, a file below `blood` and an edit.
-fn sed_problems(path: str, mut problems: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Fault } {
-    let number: u64 = 0
-    for line in read_text(path)?.lines() {
-        number += 1
-        if line.starts_with("#") || line.is_empty() { continue }
-        let fields = line.split("\t")
-        if fields.len() != 4 { report(mut problems, path, number, "a mutation has four fields", line); continue }
-        let file = "blood/${fields[2]}"
-        let sed = std.sys.command("sed")
-        sed.args = [fields[3].clone(), file.clone()]
-        let edited = std.sys.run_bytes(sed, 0) catch { _ => { fail .Program { name: "sed" } } }
-        if edited.stdout == read(file)? || code_of_exit(edited.status) != 0 {
-            report(mut problems, path, number, "a mutation changes its file", "no change for ${fields[0]}")
-        }
     }
 }

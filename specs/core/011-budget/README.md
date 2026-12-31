@@ -73,8 +73,8 @@ waiting close or revocation before it checks.
 B1 and B2 constrain a call tree of any mix of JavaScript, shell and Python. They assume runs
 that end and make no progress guarantee.
 
-- **B1. A call tree spends at most its root's fuel.** Inv `Bounded`. Mutation `spec:reset`, `spec:overspend`, `code:loan_unpaid`, `code:repay_spent`, `code:python_c_free`, `code:fork_copy`. Test `sim:budget`.
-- **B2. No run sits more than 16 levels below its root.** Inv `Shallow`. Mutation `spec:hop`, `code:script_hop`. Test `sim:budget`.
+- **B1. A call tree spends at most its root's fuel.** Inv `Bounded`. Mutation `spec:reset`, `spec:overspend`, `code:loan_unpaid`, `code:repay_spent`, `code:python_c_free`, `code:fork_copy`. Test `sim:budget`, `blood:cell/budget_tests#the design keeps B1 and B2, and the trees follow it for cells and scripts: budget.cfg`, `blood:sdk/scripts_tests#a script pays for each command that runs apart`.
+- **B2. No run sits more than 16 levels below its root.** Inv `Shallow`. Mutation `spec:hop`, `code:script_hop`. Test `sim:budget`, `blood:sdk/scripts_tests#a script at the deepest level cannot start another`.
 
 ## Alternatives
 

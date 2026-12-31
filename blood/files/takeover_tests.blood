@@ -288,3 +288,20 @@ test "a claim of another request conflicts, and the last generation has no succe
     assert successor(0xFFFFFFFFFFFFFFFF) is .None
     assert successor(1) == .Some(2)
 }
+
+// The edges above show what the runtime takes, and this what it refuses.
+test "the shipped takeover decisions answer each receipt as the packet does" {
+    let packet = Packet { planted: .None }
+    let shipped = Shipped { planted: .None }
+    for mine: u8 in 1..4 {
+        assert shipped.next(mine) == packet.next(mine)
+        for state in [Saved.None, .Claimed, .Saved, .Released] {
+            for by: u8 in 1..mine + 1 {
+                let seen = Stored { state, by }
+                assert shipped.claims(seen) == packet.claims(seen)
+                assert shipped.finishes(seen, mine) == packet.finishes(seen, mine)
+                assert shipped.settles(seen, mine) == packet.settles(seen, mine)
+            }
+        }
+    }
+}

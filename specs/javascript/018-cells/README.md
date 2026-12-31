@@ -122,14 +122,14 @@ cell's own stores, with empty output. It does not repeat earlier output or settl
 
 `C` identifies **cell protocol** laws. The number is a stable reference shared by the model, implementation and tests. C1 through C5 and C8 are state invariants. C6 constrains transitions out of terminal states. C7 concerns eventual termination.
 
-- **C1. A run never holds more fuel than a slice, when the cell runs in slices.** Inv `FuelBounded`. Mutation `spec:fuel_past_slice`, `code:fuel_past_slice`. Test `sim:zembed`.
-- **C2. The fuel the engine holds, its overdraft, and what it spent make the budget, across pauses, snapshots, and thaws.** Inv `BudgetConserved`. Mutation `spec:lose_overdraft`, `code:lose_overdraft`. Test `sim:zembed`.
-- **C3. A paused cell has budget left, and a cell fails on its budget only when none remains.** Inv `PauseIffBudget`. Mutation `spec:pause_without_budget`, `code:pause_without_budget`. Test `sim:zembed`.
-- **C4. The host may settle while waiting, proceed while paused, and snapshot at any stop. The cell refuses other calls without changes.** Inv `OnlyAtStops`. Mutation `spec:resolve_while_paused`, `code:resolve_while_paused`. Test `sim:zembed`.
-- **C5. A paused cell continues the stage the engine stopped in, also after a thaw.** Inv `ResumesStage`. Mutation `spec:forget_stage`, `code:forget_stage`. Test `sim:zembed`.
-- **C6. An ended cell stays ended.** Property `EndsAreFinal`. Mutation `spec:proceed_after_end`, `code:proceed_after_end`. Test `sim:zembed`.
-- **C7. Every cell ends.** Property `CellEnds` under weak fairness of the host's calls and the engine's returns. Mutation `spec:slice_zero_starves`, `code:slice_zero_starves`. Test `sim:zembed`.
-- **C8. A blocked cell continues the stage its call blocked in, only on that call's answer, also after a thaw.** Inv `AnswerResumes`. Mutation `spec:answer_reruns`, `code:answer_reruns`. Test `sim:durability`.
+- **C1. A run never holds more fuel than a slice, when the cell runs in slices.** Inv `FuelBounded`. Mutation `spec:fuel_past_slice`, `code:fuel_past_slice`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C2. The fuel the engine holds, its overdraft, and what it spent make the budget, across pauses, snapshots, and thaws.** Inv `BudgetConserved`. Mutation `spec:lose_overdraft`, `code:lose_overdraft`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C3. A paused cell has budget left, and a cell fails on its budget only when none remains.** Inv `PauseIffBudget`. Mutation `spec:pause_without_budget`, `code:pause_without_budget`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C4. The host may settle while waiting, proceed while paused, and snapshot at any stop. The cell refuses other calls without changes.** Inv `OnlyAtStops`. Mutation `spec:resolve_while_paused`, `code:resolve_while_paused`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C5. A paused cell continues the stage the engine stopped in, also after a thaw.** Inv `ResumesStage`. Mutation `spec:forget_stage`, `code:forget_stage`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C6. An ended cell stays ended.** Property `EndsAreFinal`. Mutation `spec:proceed_after_end`, `code:proceed_after_end`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
+- **C7. Every cell ends.** Property `CellEnds` under weak fairness of the host's calls and the engine's returns. Mutation `spec:slice_zero_starves`, `code:slice_zero_starves`. Test `sim:zembed`, `blood:cell/run_protocol_tests#the design without slices: cellrun-whole.cfg`.
+- **C8. A blocked cell continues the stage its call blocked in, only on that call's answer, also after a thaw.** Inv `AnswerResumes`. Mutation `spec:answer_reruns`, `code:answer_reruns`. Test `sim:durability`, `blood:cell/run_protocol_tests#the design keeps every law, and step follows it: cellrun.cfg`.
 
 ## Alternatives
 

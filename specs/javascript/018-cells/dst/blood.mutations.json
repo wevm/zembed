@@ -1,0 +1,62 @@
+{
+  "about": "Planted bugs in the cell around the engine, each against a property of specs/javascript/018-cells. `repo mutate` plants one at a time in a copy of the tree and requires its check to fail.",
+  "file": "blood/cell/cell.blood",
+  "code": [
+    {
+      "id": "typed_slice",
+      "breaks": "a typed cell keeps its language under slicing",
+      "file": "blood/cell/start.blood",
+      "find": "= if language == .Ts { .TypescriptModule }",
+      "replace": "= if language == .Ts && c.run.slice == 0 { .TypescriptModule }",
+      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+    },
+    {
+      "id": "stale_context",
+      "breaks": "a recycled module reads the current stored values",
+      "file": "blood/cell/start.blood",
+      "find": "        if same { c.prepared = c.capture(closure, image) }\n        return c.launch(closure, context)",
+      "replace": "        if same { c.prepared = c.capture(closure, image) }\n        return c.launch(closure, EMPTY_CONTEXT)",
+      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+    },
+    {
+      "id": "stage_not_saved",
+      "breaks": "a thawed cell continues the stage it paused in",
+      "file": "blood/cell/thaw.blood",
+      "find": "out.push(c.run.stage.byte())",
+      "replace": "out.push(1)",
+      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+    },
+    {
+      "id": "phase_not_restored",
+      "breaks": "a thawed cell stops where the snapshot's cell stopped",
+      "file": "blood/cell/thaw.blood",
+      "find": "cell.run_protocol.State { phase, stage,",
+      "replace": "cell.run_protocol.State { phase: .Paused, stage,",
+      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+    },
+    {
+      "id": "fixed_seed",
+      "breaks": "fresh cells draw separate Math.random sequences",
+      "file": "blood/cell/cell.blood",
+      "find": "c.limits.seed } else { draw_seed() }",
+      "replace": "c.limits.seed } else { 0x9E37_79B9_7F4A_7C15 }",
+      "check": ["run", "apps/js_sim", "--release", "--", "sim", "0", "400"]
+    },
+    {
+      "id": "fail_one_early",
+      "breaks": "a sliced run fails on its budget at the step an unsliced run fails at",
+      "file": "blood/cell/run_protocol.blood",
+      "find": "if left == 0 { return stop",
+      "replace": "if left <= 1 { return stop",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    },
+    {
+      "id": "slice_costs_a_unit",
+      "breaks": "a paused run continues with every unit of budget it has left",
+      "file": "blood/cell/run_protocol.blood",
+      "find": "    begin(mut state, stage, left)\n}",
+      "replace": "    begin(mut state, stage, left.saturating_sub(1))\n}",
+      "check": ["test", "cell", "-k", "the design keeps every law, and step follows it: cellrun.cfg"]
+    }
+  ]
+}

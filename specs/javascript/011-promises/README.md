@@ -49,11 +49,11 @@ For a thenable whose `then` requires a JavaScript getter or proxy, the engine de
 
 `J` identifies **job queue** laws. J1 constrains transitions. J2 through J4 are state invariants. J5 requires progress: a continuously enabled checkpoint must eventually run.
 
-- **J1. A promise settles at most once: resolving or rejecting a settled promise changes nothing.** Property `SettlesOnce`. Mutation `spec:settle_twice`, `code:reject_after_resolve`. Test `jsdiff:jobs-already-resolved`.
-- **J2. A reaction runs at most once, only after its promise settled, and with the handler for the state it settled in.** Inv `RunsOnceAfterSettle`. Mutation `spec:wrong_handler`, `code:wrong_handler`. Test `jsdiff:jobs-handler`.
-- **J3. Jobs run in queue order, and a promise queues reactions in registration order.** Inv `InOrder`. Mutation `spec:lifo`, `code:lifo`. Test `jsdiff:jobs-order`.
-- **J4. Each reaction of a settled promise either ran or remains in the queue.** Inv `NoLostReaction`. Mutation `spec:drop_last`, `code:drop_last`. Test `jsdiff:jobs-all-run`.
-- **J5. Every reaction of a settled promise runs.** Property `EveryReactionRuns` under weak fairness of the checkpoint. Mutation `spec:stuck_queue`, `code:stuck_queue`. Test `jsdiff:jobs-last`.
+- **J1. A promise settles at most once: resolving or rejecting a settled promise changes nothing.** Property `SettlesOnce`. Mutation `spec:settle_twice`, `code:reject_after_resolve`. Test `jsdiff:jobs-already-resolved`, `blood:js/promise_tests#a settling function changes nothing once either of the pair ran`.
+- **J2. A reaction runs at most once, only after its promise settled, and with the handler for the state it settled in.** Inv `RunsOnceAfterSettle`. Mutation `spec:wrong_handler`, `code:wrong_handler`. Test `jsdiff:jobs-handler`, `blood:js/promise_tests#js.promise follows every edge of Jobs.tla`.
+- **J3. Jobs run in queue order, and a promise queues reactions in registration order.** Inv `InOrder`. Mutation `spec:lifo`, `code:lifo`. Test `jsdiff:jobs-order`, `blood:js/promise_tests#js.promise follows every edge of Jobs.tla`.
+- **J4. Each reaction of a settled promise either ran or remains in the queue.** Inv `NoLostReaction`. Mutation `spec:drop_last`, `code:drop_last`. Test `jsdiff:jobs-all-run`, `blood:js/promise_tests#js.promise follows every edge of Jobs.tla`.
+- **J5. Every reaction of a settled promise runs.** Property `EveryReactionRuns` under weak fairness of the checkpoint. Mutation `spec:stuck_queue`, `code:stuck_queue`. Test `jsdiff:jobs-last`, `blood:js/promise_tests#js.promise follows every edge of Jobs.tla`.
 
 ## Alternatives
 
