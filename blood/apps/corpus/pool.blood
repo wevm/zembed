@@ -18,8 +18,10 @@ pub struct Ended { task: Task, out: Vec<u8>, why: Why, ms: u64 }
 
 linear struct Live { child: std.sys.IoChild, task: Task, out: Vec<u8>, started: u64, heard: u64 }
 
-fn start(program: str, move task: Task) -> Result<Live, Task> needs { std.sys.Clock, std.sys.Process } {
-    let command = std.sys.command(program)
+/// Starts a worker, as an argument of the program `under` when that is not empty.
+fn start(program: str, under: str, move task: Task) -> Result<Live, Task> needs { std.sys.Clock, std.sys.Process } {
+    let command = std.sys.command(if under.is_empty() { program } else { under })
+    if !under.is_empty() { std.sys.arg(mut command, program) }
     for a in task.args { std.sys.arg(mut command, a) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
     let now = std.sys.Clock.now()
@@ -62,14 +64,14 @@ fn Live.end(move l: Live, why: Why) -> Ended needs { std.sys.Clock, std.sys.Proc
 
 /// Runs `tasks`, `jobs` at a time. `next` takes each worker that ended and may return another task,
 /// which runs before those that wait.
-pub fn run(move tasks: Vec<Task>, jobs: u64, limit: Limit, next: (move Ended) -> Option<Task>) needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
+pub fn run(move tasks: Vec<Task>, jobs: u64, limit: Limit, under: str, next: (move Ended) -> Option<Task>) needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
     let program = std.sys.Process.self_path() catch { e => { fail .Io(e) } }
     tasks.reverse()
     let live: Vec<Live> = Vec.new_linear()
     loop {
         while live.len_linear() < jobs && !tasks.is_empty() {
             let .Some(task) = tasks.try_pop() else { break }
-            match start(program, task) {
+            match start(program, under, task) {
                 .Ok(l) => live.push_linear(l),
                 .Err(task) => if next(Ended { task, out: [], why: .NotStarted, ms: 0 }) is .Some(t) { tasks.push(t) },
             }
@@ -127,13 +129,13 @@ pub fn worker_ids(list: str) -> Vec<u64> fails { corpus.Fault } {
 
 /// Runs the cases `ids` of `total` in `jobs` workers of `args`, and returns a verdict for each case. The
 /// case after a worker's last verdict crashed or hung, and another worker takes the rest.
-pub fn verdicts(args: Vec<str>, ids: [u32], total: u64, jobs: u64, quiet_ns: u64) -> Vec<Verdict> needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
+pub fn verdicts(args: Vec<str>, ids: [u32], total: u64, jobs: u64, quiet_ns: u64, under: str) -> Vec<Verdict> needs { std.sys.Clock, std.sys.Process } fails { corpus.Fault } {
     let results: Vec<Verdict> = Vec.from_fn(total) { _ => Verdict { detail: b"not run".to_vec() } }
     let shares: Vec<Vec<u32>> = Vec.from_fn(jobs) { _ => [] }
     for i in 0..ids.len() { shares[i % jobs].push(ids[i]) }
     let tasks: Vec<Task> = []
     for k in 0..jobs { if !shares[k].is_empty() { tasks.push(worker_task(args, "$k", shares[k])) } }
-    run(tasks, jobs, .Quiet(quiet_ns)) { move ended =>
+    run(tasks, jobs, .Quiet(quiet_ns), under) { move ended =>
         let k = corpus.text.number(ended.task.name) ?? 0
         let done: u64 = 0
         for line in corpus.text.lines(ended.out) {

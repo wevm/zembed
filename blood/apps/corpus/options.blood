@@ -11,6 +11,8 @@ pub struct Options {
     jobs: u64 = 2
     shard: u64 = 0
     shards: u64 = 1
+    /// Start each worker as an argument of this program, as blood/tools/coverage.sh does.
+    under: str = ""
     /// Keep each module's lines in this directory.
     out: str = ""
     /// Show this case alone.
@@ -42,6 +44,7 @@ pub fn Options.parse(args: [str]) -> Options fails { corpus.Fault } {
             "--out" => { o.out = value },
             "--case" => { o.case = value },
             "--worker" => { o.worker = .Some(value) },
+            "--under" => { o.under = value },
             "--shard" => {
                 let parts = value.split("/")
                 if parts.len() != 2 { fail .Usage }

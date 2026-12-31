@@ -6,8 +6,10 @@
 // corpus regrtest ROOT LIB [--out DIR]         the CPython tests that RustPython passes: tests/python/regrtest
 // corpus ext ROOT SITE TESTS CORE              numpy's and pandas' tests: tests/python/ext
 // corpus gen script|utils SEED COUNT [NAME]    new shell cases, to record with bash
+// corpus coverage DIR PREFIX=FLOOR...          a merged kcov report against floors, in percent
 //
-// Flags: --only PREFIX,... --jobs N --shard K/N, and --update to rewrite the lists of expected failures.
+// Flags: --only PREFIX,... --jobs N --shard K/N, --update to rewrite the lists of expected failures, and
+// --under PROGRAM to start each worker as an argument of PROGRAM (blood/tools/coverage.sh).
 namespace corpus
 
 /// Why a run cannot go on: a file, or a list or golden that does not parse.
@@ -17,6 +19,7 @@ fn dispatch(args: Vec<str>) -> bool needs { corpus.disk.Names, corpus.ext.Linked
     if args.is_empty() { fail .Usage }
     let rest = args[1..]
     match args[0] {
+        "coverage" => corpus.coverage.run(rest)?,
         "ext" => corpus.ext.run(corpus.options.Options.parse(rest)?)?,
         "gen" => {
             corpus.gen.run(rest)?
@@ -34,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     match ran {
         .Ok(expected) => if expected { 0 } else { 1 },
         .Err(.Usage) => {
-            std.sys.Stdio.eprintln("usage: corpus shell|python ROOT [FLAGS] | corpus regrtest ROOT LIB [FLAGS] | corpus ext ROOT SITE TESTS CORE [FLAGS] | corpus gen script|utils SEED COUNT [NAME]")
+            std.sys.Stdio.eprintln("usage: corpus shell|python ROOT [FLAGS] | corpus regrtest ROOT LIB [FLAGS] | corpus ext ROOT SITE TESTS CORE [FLAGS] | corpus gen script|utils SEED COUNT [NAME] | corpus coverage DIR PREFIX=FLOOR...")
             2
         },
         .Err(.Bad(why)) => {

@@ -74,3 +74,16 @@ test "a path with a zero byte names no file, not the file before it" {
         assert (try corpus.disk.stat_of(b"/dev/null\0x", true)) is .Err(.Invalid)
     }
 }
+
+const REPORT: str = "{\"files\": [{\"file\": \"/r/blood/sdk/run.blood\", \"percent_covered\": \"90.00\", \"covered_lines\": \"9\", \"total_lines\": \"10\"}, {\"file\": \"/r/blood/sdk/net.blood\", \"covered_lines\": \"1\", \"total_lines\": \"10\"}, {\"file\": \"/r/blood/js/heap.blood\", \"covered_lines\": \"4\", \"total_lines\": \"4\"}]}"
+
+test "a coverage group counts the files below its prefix, and holds a floor to the line" {
+    let sdk = corpus.coverage.group(std.bytes.of_str(REPORT), "blood/sdk/")?
+    assert (sdk.covered, sdk.total, sdk.rows.len()) == (10, 20, 2)
+    std.test.assert_eq_str("the least covered file comes first", sdk.rows[0].name, "blood/sdk/net.blood")
+    assert sdk.meets(50.0)
+    assert !sdk.meets(50.1)
+    let all = corpus.coverage.group(std.bytes.of_str(REPORT), "blood/")?
+    assert (all.covered, all.total) == (14, 24)
+    assert !corpus.coverage.group(std.bytes.of_str(REPORT), "src/")?.meets(0.0)
+}

@@ -197,7 +197,7 @@ pub fn run(o: corpus.options.Options) -> bool needs { std.sys.Clock, std.sys.Fs,
     for i in 0..all.cases.len() {
         if groups[i] is .Category(_) && o.wants(all.cases[i].id) && i % o.shards == o.shard { ids.push(i.to_u32()) }
     }
-    let results = corpus.pool.verdicts(["shell", root.clone()], ids, all.cases.len(), o.jobs, QUIET_NS)?
+    let results = corpus.pool.verdicts(["shell", root.clone()], ids, all.cases.len(), o.jobs, QUIET_NS, o.under)?
     let text = score(all, groups, results)
     let end = std.bytes.find(text, 0, text.len(), "\n## Categories")
     std.sys.Stdio.eprintln(text[..end].clone())
