@@ -8,9 +8,9 @@
 set -eu
 commit=79c3a96ce49a944a8640944fd781c74d646e7f8a
 version=0.0.28
-sums="36c78273e0ad5477a7cb2892e83e04e00bf12878a7c8cacdb491b5527de1d8ab  blood-0.0.28-linux-arm64.tar.gz
-092eece0201483ff31c0665cd287284823b623fa9024aa9e051471027758e614  blood-0.0.28-linux-x86_64.tar.gz
-416ebd5a1a278551b659e323709e760a918c4f705f36f92399d2eac821786b03  blood-0.0.28-macos-arm64.tar.gz"
+sums="c2ec0267bd09d9ca8983a6296fa0521e4f05698636c2876439410f8b33dde7b6  blood-0.0.28-linux-arm64.tar.gz
+01ed502a24662aaa319d9a731d2577a264d098c26af0db95e5ea9cbe4f95a49e  blood-0.0.28-linux-x86_64.tar.gz
+4d0bdf175ba0756ebd623c158779c58574a48c910099445122c32b4cb859bb6a  blood-0.0.28-macos-arm64.tar.gz"
 home=$HOME/.blood/toolchains/v$version
 stamp=$home/zembed-commit
 
