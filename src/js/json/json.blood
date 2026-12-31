@@ -78,10 +78,6 @@ pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value
     }
 }
 
-// Byte classes of a `find_stop_nibble` scan: a control byte, a quote and a backslash.
-const SPECIAL_LOW: [u8; 16] = [1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 1]
-const SPECIAL_HIGH: [u8; 16] = [1, 1, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
 /// The first control byte, quote or backslash of `bytes[from..to]`, or `to`. Such a byte ends a
 /// run of a Latin-1 string that needs no escape.
 @inline
@@ -95,7 +91,35 @@ fn find_special(bytes: [u8], from: u64, to: u64) -> u64 {
         i += 8
     }
     if i >= to { return to }
-    std.bytes.find_stop_nibble(bytes, i, to, SPECIAL_LOW, SPECIAL_HIGH)
+    find_special_far(bytes, i, to)
+}
+
+/// `find_special` with comparisons, since SSE2 has no byte shuffle for the table of
+/// `std.bytes.find_stop_nibble`.
+@inline(never)
+priv fn find_special_far(bytes: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while to - i >= 32 {
+        let v = std.simd.u8x32.load(bytes, i)
+        if std.simd.boolx32.any(special_lanes(v)) {
+            return i + std.simd.boolx32.bitmask(special_lanes(v)).trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while to - i >= 8 {
+        let hits = special_bytes(std.bytes.load_u64_le(bytes, i))
+        if hits != 0 { return i + hits.trailing_zeros() / 8 }
+        i += 8
+    }
+    while i < to && bytes[i] >= 0x20 && bytes[i] != '"' && bytes[i] != '\\' { i += 1 }
+    i
+}
+
+@inline(always)
+priv fn special_lanes(v: simd<u8, 32>) -> simd<bool, 32> {
+    let marks = std.simd.u8x32.min(v ^ std.simd.u8x32.splat('"'), v ^ std.simd.u8x32.splat('\\'))
+    // A control byte is below 0x20, and a mark leaves 0.
+    std.simd.u8x32.min(marks, std.simd.u8x32.sat_sub(v, std.simd.u8x32.splat(0x1F))) == std.simd.u8x32.splat(0)
 }
 
 /// The top bit of each byte of `w` that is a control byte, a quote or a backslash. A borrow may
