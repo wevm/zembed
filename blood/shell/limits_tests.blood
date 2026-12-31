@@ -21,3 +21,12 @@ test "values past a limit" {
         assert shell.number(r.status.to_i64()) == std.bytes.of_str(LIMIT_ROWS[i].4)
     }
 }
+
+// 300 children pass the 256 processes that a run may hold (MAX_PROCS), so each has to free its place
+// once `wait` has its status. bash 5.2 prints 300.
+test "a child that was waited for frees its place" {
+    let script = "n=0; for ((i=0;i<300;i++)); do (exit 3) & wait $$!; [ $$? = 3 ] && n=$$((n+1)); done; echo $$n"
+    let r = provide { files.Host.None, Commands.None } { replay((script, "", "300\n", "", "0"), .None) }
+    assert std.text.from_utf8_lossy(r.stderr) == ""
+    assert std.text.from_utf8_lossy(r.stdout) == "300\n"
+}
