@@ -1,6 +1,6 @@
 #!/bin/sh
-# tools/pyprobe/sims.sh durability|budget FIRST COUNT [--trace] - run the schedules of sims.py on the C
-# library of this tree, built without optimization.
+# tools/pyprobe/sims.sh durability|budget FIRST COUNT... [--trace] - run the schedules of sims.py on the C
+# library of this tree, built without optimization. Several triples share one build.
 #
 # The schedules of synchronous calls need the `node` image, and most programs another, so this builds a copy of
 # the tree and records the image there. It keeps the recorded image in /tmp for its next run. It needs Python 3
@@ -35,4 +35,9 @@ all=-Wl,--whole-archive none=-Wl,--no-whole-archive
 # shellcheck disable=SC2086
 cc -std=gnu2x -O1 -fPIC -I"$root/include" -shared -o "$work/zembed.so" "$root/src/capi/abi.c" \
   $all "$work/blood.a" $none -lm -lpthread || exit 3
-python3 "$root/tools/pyprobe/sims.py" "$work/zembed.so" "$@"
+while [ $# -ge 3 ]; do
+  trace=
+  [ "${4:-}" != --trace ] || trace=--trace
+  python3 "$root/tools/pyprobe/sims.py" "$work/zembed.so" "$1" "$2" "$3" $trace
+  shift 3
+done
