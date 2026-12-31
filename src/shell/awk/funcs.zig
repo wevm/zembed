@@ -360,8 +360,10 @@ fn bits(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
     const y = toBits(try argNum(vm, args, 1));
     if (eql(u8, name, "lshift")) return num(@floatFromInt(x << @intCast(@min(y, 63))));
     if (eql(u8, name, "rshift")) return num(@floatFromInt(x >> @intCast(@min(y, 63))));
+    // gawk parses these three with any count and refuses a short one when the call runs.
+    if (args.len < 2) return vm.fatal("{s}: called with less than two arguments", .{name});
     var r = x;
-    for (args[1..], 1..) |_, k| {
+    for (1..args.len) |k| {
         const v = toBits(try argNum(vm, args, @intCast(k)));
         if (eql(u8, name, "and")) r &= v else if (eql(u8, name, "or")) r |= v else r ^= v;
     }
