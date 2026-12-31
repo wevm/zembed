@@ -80,3 +80,25 @@ test "bench: a report has one line of times for each run" {
     assert refused(try report_times("r", "\n"))
     assert refused(try report_times("r", "1\n"))
 }
+
+/// Adds rows to a missing file, to the file this makes, and to a link that names itself, which no
+/// call can read.
+fn adds_samples(dir: str) needs { std.sys.Fs, std.test.Asserts } fails { Fault, std.sys.IoError } {
+    let b = ShellBench { scratch: "", env: [], expected: [] }
+    b.add_samples("$dir/new.csv", "a\n")?
+    b.add_samples("$dir/new.csv", "b\n")?
+    let lines = read_text("$dir/new.csv")?.split("\n")
+    assert lines.len() == 4 && lines[0].starts_with("case,shell,") && lines[1] == "a" && lines[2] == "b"
+    let loop_ = "$dir/loop.csv"
+    std.sys.Fs.symlink(loop_, loop_)?
+    assert refused(try b.add_samples(loop_, "a\n"))
+    assert std.sys.Fs.read_link(loop_)? == loop_
+}
+
+test "bench: samples join a file, and one that cannot be read stays" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.test.TempDir.with_prefix("bench-samples")?
+        defer dir.close_quiet()
+        adds_samples(dir.path())?
+    }
+}

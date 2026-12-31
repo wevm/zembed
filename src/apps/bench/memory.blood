@@ -99,7 +99,7 @@ fn phase(name: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
         for label in ["Rss:", "Pss:", "Private_Dirty:"] {
             if !row.starts_with(label) { continue }
             let value = row[label.len()..].trim().split(" ")[0].clone()
-            if label == "Pss:" { pss = .Some(std.num.parse_u64(value) catch { _ => 0 }) }
+            if label == "Pss:" { pss = count_of(value) }
             line.push(" $label $value KiB")
         }
     }

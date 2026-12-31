@@ -38,8 +38,10 @@ fn measure(launch: Launch, drive: |mut Program| -> Result<(), Fault>) -> Usage n
     let used = start(name, by_usage, drive)?
     let text = std.sys.Fs.read_text(report) catch { _ => { fail .Program { name } } }
     let _ = try std.sys.Fs.remove_tree(report)
-    let numbers = text.trim().split(" ").map({ word => std.num.parse_u64(word) catch { _ => 0 } })
-    if numbers.len() != 3 { fail .Malformed { path: report, why: "not three numbers" } }
+    let words = text.trim().split(" ")
+    let numbers: Vec<u64> = []
+    for word in words { if count_of(word) is .Some(n) { numbers.push(n) } }
+    if words.len() != 3 || numbers.len() != 3 { fail .Malformed { path: report, why: "not three numbers" } }
     Usage { cpu_ms: ms(numbers[0] * 1000), wall_ms: ms(numbers[2] * 1000), rss: numbers[1].to_f64(), code: used.code }
 }
 
@@ -50,7 +52,7 @@ fn start(name: str, launch: Launch, drive: |mut Program| -> Result<(), Fault>) -
     command.cwd = launch.cwd.clone()
     command.env = launch.env.clone()
     let options = std.sys.SpawnOptions {
-        stdin: launch.stdin.clone(),
+        stdin: launch.stdin,
         stdout: launch.stdout.clone(),
         stderr: launch.stderr.clone(),
         own_group: launch.own_group,
@@ -101,7 +103,7 @@ fn proc_field(key: str) -> Option<u64> needs { std.sys.Fs } {
     for line in shown(status).split("\n") {
         if !line.starts_with(key) { continue }
         let words = line[key.len()..].trim().split(" ")
-        return .Some(std.num.parse_u64(words[0]) catch { _ => { return .None } })
+        return count_of(words[0])
     }
     .None
 }

@@ -250,7 +250,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "compile" {
         let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
-        let start = if args.len() > 2 { std.num.parse_u64(args[2]) catch { _ => 0 } } else { 0 }
+        let start = if args.len() > 2 { number(args[2])? } else { 0 }
         return compile(pack, start)?
     }
     if args.len() >= 6 && args[0] == "run" {

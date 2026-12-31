@@ -57,7 +57,7 @@ fn write_fixture(root: str) needs { std.sys.Fs } fails { Fault } {
 
 fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { Fault } {
     let full = "$root/$path"
-    let parent = full[..full.rfind("/") catch { _ => 0 }].clone()
+    let parent = full[..full.rfind("/") catch { std.NotFound { .. } => 0 }].clone()
     std.sys.Fs.make_dir_all(parent) catch { _ => { fail .File { path: parent.clone() } } }
     write(full, text)?
 }

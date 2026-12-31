@@ -24,7 +24,7 @@ fn limits_of(text: str) -> Vec<(str, u64)> fails { Fault } {
     for line in text.split("\n") {
         if line.is_empty() || line.starts_with("#") { continue }
         let words = line.split(" ")
-        let limit = if words.len() == 2 { std.num.parse_u64(words[1]) catch { _ => 0 } } else { 0 }
+        let limit = if words.len() == 2 { count_of(words[1]) ?? 0 } else { 0 }
         if limit == 0 || out.any({ l => l.0 == words[0] }) { fail .Malformed { path: BUDGETS, why: "bad line: $line" } }
         out.push((words[0].clone(), limit))
     }

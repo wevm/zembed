@@ -84,7 +84,7 @@ fn shell_cases(text: str) -> Vec<ShellCase> fails { Fault } {
 /// A field that counts, which is 1 without a line of its own.
 fn number_of(c: Case, key: str) -> u64 fails { Fault } {
     let .Some(text) = c.field(key) else { return 1 }
-    let n = std.num.parse_u64(text) catch { _ => 0 }
+    let n = count_of(text) ?? 0
     if n == 0 { fail .Malformed { path: CASES, why: "${c.name}: bad $key" } }
     n
 }
@@ -96,8 +96,8 @@ fn expected_of(text: str) -> Vec<Expected> fails { Fault } {
         let bad = Fault.Malformed { path: EXPECTED, why: "bad line: $line" }
         let words = line.split(" ")
         if words.len() != 4 || words[3].len() != 64 { fail bad }
-        let status = std.num.parse_u64(words[1]) catch { _ => 256 }
-        let bytes = std.num.parse_u64(words[2]) catch { _ => { fail bad } }
+        let .Some(status) = count_of(words[1]) else { fail bad }
+        let .Some(bytes) = count_of(words[2]) else { fail bad }
         if status > 255 { fail bad }
         out.push(Expected { name: words[0].clone(), status: status.to_u8(), bytes, digest: words[3].clone() })
     }
@@ -260,9 +260,16 @@ fn ShellBench.compare(b: ShellBench, cases: [ShellCase], shells: [Shell], rounds
     out
 }
 
-/// Adds rows to a file of samples, which starts with its header.
+/// Adds rows to a file of samples, which starts with its header. Only a missing file starts anew: one
+/// that cannot be read keeps its samples.
 fn ShellBench.add_samples(b: ShellBench, path: str, rows: str) needs { std.sys.Fs } fails { Fault } {
-    let old: Vec<u8> = std.sys.Fs.read(path) catch { _ => [] }
+    let old: Vec<u8> = match try std.sys.Fs.read(path) {
+        .Ok(bytes) => bytes,
+        .Err(e) => {
+            if e.kind != .NotFound { fail .File { path: path.clone() } }
+            []
+        },
+    }
     let header = if old.is_empty() { "case,shell,host,round,ok,status,wall_ms,cpu_ms,rss_kib,create_ms,exec_ms,warm_ms\n" } else { "" }
     write(path, "${shown(old)}$header$rows")?
 }

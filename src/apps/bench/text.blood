@@ -31,6 +31,12 @@ fn Flags.rounds(f: Flags, fallback: u64) -> u64 fails { Fault } {
     n
 }
 
+/// The number that `text` holds, or none for text of another kind and for more than 64 bits.
+fn count_of(text: str) -> Option<u64> {
+    let n = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    .Some(n)
+}
+
 fn joined(a: [str], b: [str]) -> Vec<str> {
     let out = a.to_vec()
     for x in b { out.push(x.clone()) }
