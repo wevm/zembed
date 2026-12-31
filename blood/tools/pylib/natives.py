@@ -1,16 +1,18 @@
-"""Writes blood/python/natives_table.blood from a dump of `natives.all`.
+"""Writes blood/python/natives_table.blood from the lists beside this file.
 
-usage: python3 blood/tools/pylib/natives.py DUMP
+usage: python3 blood/tools/pylib/natives.py
 
-DUMP holds one line per native, in the order of `natives.all` in `src/python/natives.zig`: the tag
-of its owner, the class (or the owner again), its name, its kind and its `min`.
+`natives.txt` holds one line per native, in the table's order: the tag of its owner, the class (or
+the owner again), its name, its kind and the fewest arguments it reads. `arguments.txt` holds the kinds
+that an argument can have, then the kinds of the arguments of each function of `_native` that does
+not check its own. `tools/reference/names.py` wrote both from the Zig engine.
 """
 import os
 import re
-import sys
 import textwrap
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "../../python")
 # The first entry of each file, in the order of `natives.all`.
 FIRST = [
     ("nat_core", "class object __new__"), ("nat_num", "class int __new__"),
@@ -28,8 +30,8 @@ FIRST = [
 KINDS = ["method", "static", "classmethod", "property", "setter", "deleter", "function"]
 
 
-def rows_of(path):
-    with open(path) as f:
+def rows_of(name):
+    with open(os.path.join(HERE, name)) as f:
         return [line.split(" ") for line in f.read().splitlines()]
 
 
@@ -38,18 +40,14 @@ def snake(name):
 
 
 def argument_rows(names):
-    """The packed argument row of each native, from `nat_args.zig`: the count plus one in four bits,
+    """The packed argument row of each native, from `arguments.txt`: the count plus one in four bits,
     then five bits for each kind. A native without a row holds 0."""
-    with open(os.path.join(ROOT, "../../src/python/nat_args.zig")) as f:
-        text = f.read()
-    body = text[text.index("const Kind = enum {"):text.index("fn holds(")]
-    tags = re.findall(r"^    (\w+),$", body, re.M)
+    (_, *tags), *functions = rows_of("arguments.txt")
     with open(os.path.join(ROOT, "nat_args.blood")) as f:
         listed = re.search(r"const KIND_ALL[^=]*= \[(.*?)\]", f.read(), re.S).group(1)
     assert [snake(t) for t in tags] == [snake(t) for t in re.findall(r"\w+", listed)]
     rows = {}
-    for name, kinds in re.findall(r'\.name = "(\w+)", \.args = &\.\{(.*?)\} \}', text, re.S):
-        found = re.findall(r"\.(\w+)", kinds)
+    for name, *found in functions:
         row = len(found) + 1
         for i, kind in enumerate(found):
             row |= tags.index(kind) << 4 + 5 * i
@@ -64,7 +62,7 @@ def array(items):
 
 
 def main():
-    rows = rows_of(sys.argv[1])
+    rows = rows_of("natives.txt")
     n = len(rows)
     with open(os.path.join(ROOT, "names.blood")) as f:
         listed = re.search(r"const CLS_TEXT: \[str; \d+\] = \[(.*?)\]", f.read(), re.S).group(1)
