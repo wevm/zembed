@@ -1,7 +1,7 @@
 /**
  * Runs the C API bridge's cases on a wasm core module that links the test extension of
  * `tests/python/capi/ext`, through the TypeScript SDK's sources. Each case's expected output
- * is what CPython 3.15 printed. `zig build test:ts:capi` runs it as
+ * is what CPython 3.15 printed. `repo run test:capi` builds CORE with that extension and runs
  * `node --import ./scripts/resolve.ts test/capi.ts CORE CASES SRC`. A copy of SRC holds CORE
  * as its Python module, so the modules `pnpm build:wasm` staged stay as they were.
  * @module

@@ -1,5 +1,5 @@
 // Records tests/intl/parity.jsonl: each case's source and the SHA-256 of the text Node prints for
-// it. `zig build test:zig:sdk` runs every case on the Intl image and compares hashes, so Node,
+// it. `repo run test:intl-parity` runs every case on the Intl image and compares hashes, so Node,
 // never Zembed, sets each expected value.
 //
 //   node tests/intl/record.mjs DJS/scripts/intl-num/intl-number.jsonl DJS/scripts/intl-loc/intl-locale.jsonl \

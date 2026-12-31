@@ -121,7 +121,7 @@ fn exception(report: [u8]) -> Option<Vec<u8>> {
     .Some(report[..end].to_vec())
 }
 
-/// Runs the pairs of tests/migration/typescript.mjs, one JSON object per line of standard input.
+/// Runs the pairs of tests/migration/parity.mjs, one JSON object per line of standard input.
 /// Its `js` is what the TypeScript compiler printed for `ts`.
 fn pairs(image: cell.Image) -> u8 needs { std.sys.Random, std.sys.Stdio } {
     let code: u8 = 0
