@@ -220,7 +220,7 @@ priv fn claim_narrow(mut vm: js.Vm, len: u32) -> u32 {
     let at = vm.heap.top
     let size = js.align_up(len.to_u64() + 16, 16).to_u32()
     assert at + size <= vm.heap.limit
-    std.slice.fill(mut vm.heap.bytes.items.slice_mut((at + 16 + len).to_u64(), (at + size).to_u64()), 0)
+    js.fill_bytes(mut vm.heap.bytes.items.slice_mut((at + 16 + len).to_u64(), (at + size).to_u64()), 0)
     vm.heap.put_header(at, js.Header { kind: js.KIND_STRING, flags: 0, mark: 0, pad: 0, size, forward: 0, len })
     vm.heap.top = at + size
     at

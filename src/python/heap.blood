@@ -369,7 +369,7 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, cls: u32, size: u32) -> u32 fails { E
 /// Zeroes the bytes from `from` to `to`.
 @inline
 pub fn Heap.zero(mut h: Heap, from: u32, to: u32) {
-    std.slice.fill(mut h.bytes.slice_mut(from.to_u64(), to.to_u64()), 0)
+    js.fill_bytes(mut h.bytes.slice_mut(from.to_u64(), to.to_u64()), 0)
 }
 
 /// `bump` for the machine's quick instructions, which take the slow path instead of asking for a
@@ -587,7 +587,7 @@ pub fn Heap.put_bytes(mut h: Heap, dst: Span, src: [u8]) {
 
 @inline
 pub fn Heap.fill_bytes(mut h: Heap, dst: Span, x: u8) {
-    std.slice.fill(mut h.bytes.slice_mut(dst.at.to_u64(), (dst.at + dst.n).to_u64()), x)
+    js.fill_bytes(mut h.bytes.slice_mut(dst.at.to_u64(), (dst.at + dst.n).to_u64()), x)
 }
 
 @inline(always)

@@ -213,7 +213,7 @@ priv fn fill(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { j
     let to = s.at + end * size
     if size == 1 {
         vm.heap.mark(from, to - from)
-        std.slice.fill(mut vm.heap.bytes.items.slice_mut(from.to_u64(), to.to_u64()), bits.to_u8())
+        js.fill_bytes(mut vm.heap.bytes.items.slice_mut(from.to_u64(), to.to_u64()), bits.to_u8())
         return this
     }
     while from < to {

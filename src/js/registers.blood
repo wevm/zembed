@@ -88,7 +88,7 @@ pub fn lower(bytes: [u8], slots: u32, high: u32) -> Option<Vec<u8>> {
     let len = bytes.len()
     let map: Vec<u8> = Vec.zeroed_u8(size(len.to_u32(), slots + high).to_u64())
     // An escape without a wide operand marks dead instructions and operand bytes.
-    std.slice.fill(mut map.items.slice_mut(0, len), 255)
+    js.fill_bytes(mut map.items.slice_mut(0, len), 255)
     let pc: u64 = 0
     while pc < len {
         let d = depth[pc]

@@ -220,7 +220,7 @@ fn Block.fill(mut l: Block, mut vm: js.Vm, v: js.Value, index: u8) {
     vm.heap.mark(span.at + lo, hi - lo)
     let from = span.at.to_u64()
     if step == 1 {
-        std.slice.fill(mut vm.heap.bytes.items.slice_mut(from + lo.to_u64(), from + stop.to_u64()), byte)
+        js.fill_bytes(mut vm.heap.bytes.items.slice_mut(from + lo.to_u64(), from + stop.to_u64()), byte)
     } else {
         let pos = lo
         while pos < stop {

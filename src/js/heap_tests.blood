@@ -37,6 +37,14 @@ test "copy_in writes the text and no other byte" {
     }
 }
 
+test "fill_bytes writes its range and no other byte" {
+    for n in 0..41u64 {
+        let bytes = ramp(64)
+        js.fill_bytes(mut bytes[9..9 + n], 250)
+        for i in 0..64u64 { assert bytes[i] == if i >= 9 && i < 9 + n { 250 } else { ramp(64)[i] } }
+    }
+}
+
 /// The digits of `x`, one division at a time.
 priv fn digits(x: i64) -> Vec<u8> {
     let back: Vec<u8> = []

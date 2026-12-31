@@ -53,7 +53,7 @@ pub fn new_buffer(mut vm: js.Vm, len: u64, max: Option<u64>) -> js.Value fails {
 
 priv fn zero(mut vm: js.Vm, at: u32, n: u32) {
     vm.heap.mark(at, n)
-    std.slice.fill(mut vm.heap.bytes.items.slice_mut(at.to_u64(), (at + n).to_u64()), 0)
+    js.fill_bytes(mut vm.heap.bytes.items.slice_mut(at.to_u64(), (at + n).to_u64()), 0)
 }
 
 pub fn shared(vm: js.Vm, value: js.Value) -> bool {

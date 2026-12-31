@@ -339,7 +339,7 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } 
     if payload <= 112 {
         clear(mut h.bytes, at.to_u64(), end)
     } else {
-        std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
+        fill_bytes(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
     }
     std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u32())
     std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64() + 4, h.top - at)
@@ -734,6 +734,18 @@ pub fn Heap.fill_values(mut h: Heap, cell: u32, from: u32, to: u32, v: Value) {
 pub fn Heap.move_bytes(mut h: Heap, dst: u32, src: u32, count: u32) {
     h.mark(dst, count)
     copy_within(mut h.bytes, dst.to_u64(), src.to_u64(), count.to_u64())
+}
+
+/// Sets every byte to `x`. The loop tests its end last, so that a build for size makes it one
+/// `memset` too: `std.slice.fill` stays a loop of byte stores there, as in the Wasm modules.
+@inline
+pub fn fill_bytes(mut bytes: [u8], x: u8) {
+    if bytes.len() == 0 { return }
+    loop (i: u64 = bytes.len() - 1) {
+        bytes[i] = x
+        if i == 0 { break }
+        continue(i - 1)
+    }
 }
 
 /// Copies `n` bytes from offset `from` to offset `to`, which may overlap. Most copies are a few
