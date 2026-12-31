@@ -1,0 +1,82 @@
+// The rules by which `bench` accepts an answer, a size or a regression, each beside an input that
+// breaks it. The workloads need built programs, which `bench` itself runs.
+namespace bench
+
+fn refused<T: ?Discard>(got: Result<T, Fault>) -> bool { got is .Err(_) }
+
+test "bench: a median is the middle of the sorted values" {
+    assert median([3.0, 1.0, 2.0]) == 2.0
+    assert median([10.0, 1.0, 2.0, 4.0]) == 3.0
+    assert median([5.0]) == 5.0
+}
+
+test "bench: a regression passes both 20% and the floor" {
+    assert !past(12.0, 10.0, 0.25)
+    assert past(12.01, 10.0, 0.25)
+    assert !past(1.25, 1.0, 0.25)
+    assert past(1.26, 1.0, 0.25)
+    assert !past(8.0, 10.0, 0.25)
+}
+
+test "bench: flags come in pairs, once each" {
+    let known = ["--a", "--b"]
+    assert flags_of(["--a", "1", "--b", "2"], known)?.get("--b") == .Some("2")
+    assert flags_of(["--a", "1"], known)?.get("--b") == .None
+    assert refused(try flags_of(["--a"], known))
+    assert refused(try flags_of(["--a", "1", "--a", "2"], known))
+    assert refused(try flags_of(["--c", "1"], known))
+    assert flags_of(["--rounds", "1000"], ["--rounds"])?.rounds(1)? == 1000
+    assert refused(try flags_of(["--rounds", "1001"], ["--rounds"])?.rounds(1))
+    assert refused(try flags_of(["--rounds", "0"], ["--rounds"])?.rounds(1))
+}
+
+test "bench: a case is its fields and a body without its last newlines" {
+    let cases = cases_of("x", "# note\n\n## case: a\n## expect: 1:2\n## cells: yes\nx: 1\n\ny \n\n## case: b\nz\n")?
+    assert cases.len() == 2
+    assert cases[0].field("expect") == .Some("1:2")
+    assert cases[0].body == "x: 1\n\ny "
+    assert cases[1].name == "b" && cases[1].fields.is_empty() && cases[1].body == "z"
+    assert refused(try cases_of("x", "# none\n"))
+    assert refused(try cases_of("x", "## case: a\n## expect\nz\n"))
+}
+
+test "bench: a shell case repeats its body on one line" {
+    let head = "## case: a\n## title: t\n## group: g\n"
+    let cases = shell_cases("$head## runs: 21\n## repeat: 3\ntrue; \n")?
+    assert cases[0].script == "true; true; true; \n" && cases[0].runs == 21 && !cases[0].repo
+    assert shell_cases("$head## fixture: repo\nls\n")?[0].repo
+    assert refused(try shell_cases("$head## runs: 0\ntrue\n"))
+    assert refused(try shell_cases("## case: a\n## title: t\ntrue\n"))
+}
+
+test "bench: a shell's answer needs the status, the length and the digest" {
+    // sha256 of `abc`, from FIPS 180-2.
+    let known = expected_of("# note\na 1 3 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n")?
+    assert is_expected(known, "a", 1, "abc")
+    assert !is_expected(known, "a", 0, "abc")
+    assert !is_expected(known, "a", 1, "abd")
+    assert !is_expected(known, "a", 1, "abcd")
+    assert !is_expected(known, "b", 1, "abc")
+    assert refused(try expected_of("a 256 3 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"))
+    assert refused(try expected_of("a 1 3 ba78\n"))
+}
+
+test "bench: a budget names each file once" {
+    let limits = limits_of("# note\ncell_bytes 100\nwasm_bytes 7\n")?
+    assert limit_of(limits, "wasm_bytes")? == 7
+    assert refused(try limit_of(limits, "wasm"))
+    assert refused(try limits_of("a 1\na 2\n"))
+    assert refused(try limits_of("a x\n"))
+    assert refused(try limits_of("a 0\n"))
+}
+
+test "bench: a session's host knows each line of the cell" {
+    assert waiting(3, 2) == "{\"status\":0,\"report\":{\"calls\":[{\"id\":3,\"input\":\"{\\\"i\\\":3}\",\"tool\":\"t\"},{\"id\":4,\"input\":\"{\\\"i\\\":4}\",\"tool\":\"t\"}],\"output\":[]}}"
+    assert waiting(1, 0) == "{\"status\":0,\"report\":{\"calls\":[],\"output\":[]}}"
+}
+
+test "bench: a report has one line of times for each run" {
+    assert report_times("r", "1000000 2000000\n3000000 500000\n")? == [(1.0, 2.0), (3.0, 0.5)]
+    assert refused(try report_times("r", "\n"))
+    assert refused(try report_times("r", "1\n"))
+}

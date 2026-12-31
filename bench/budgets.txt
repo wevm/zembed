@@ -1,0 +1,21 @@
+# The byte limits of what a release ships: `bench sizes NAME=PATH...` fails for a file above its
+# limit. Each line is a name and its limit. Raise one only for a change that has to grow, with the
+# cause in the commit body. The history up to v0.46.1 is in that tag's bench/budgets.zon.
+#
+# The limits are those of v0.46.1, the last release of the Zig engine.
+
+# `zembed-cell` for x86-64 and arm64, on Linux and macOS (blood/tools/cell.sh).
+cell_bytes 2520000
+
+# `zembed-cell.wasm`, and `zembed-cell-ts.wasm` with the TypeScript parser.
+wasm_bytes 882500
+typed_wasm_bytes 905000
+
+# The runtime core for JavaScript hosts, on the image esnext: alone, with the shell, and with the shell
+# and Python.
+core_wasm_bytes 1510000
+core_sh_wasm_bytes 3157500
+core_py_wasm_bytes 6277000
+
+# The runtime core alone on the image esnext-intl.
+intl_wasm_bytes 7573000

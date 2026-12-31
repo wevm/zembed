@@ -1,5 +1,5 @@
 # bash 5.3's stdout and status per case: name, status, bytes, sha256.
-# `zig build bench-shells -- --record BASH` rewrites this file.
+# `bench shells --record BASH` rewrites this file.
 start-empty 0 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 start-empty-warm 0 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 start-repo 0 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855

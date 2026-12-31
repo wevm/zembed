@@ -1,0 +1,118 @@
+// Flags, numbers and files, which every command shares.
+namespace bench
+
+/// `--name value` pairs, each name once.
+struct Flags { pairs: Vec<(str, str)> }
+
+/// Reads flags that `known` lists.
+fn flags_of(args: [str], known: [str]) -> Flags fails { Fault } {
+    if args.len() % 2 != 0 { fail .Usage }
+    let pairs: Vec<(str, str)> = []
+    for i in 0..args.len() / 2 {
+        let name = args[2 * i]
+        if !known.to_vec().any({ k => k == name }) || pairs.any({ p => p.0 == name }) { fail .Usage }
+        pairs.push((name.clone(), args[2 * i + 1].clone()))
+    }
+    Flags { pairs }
+}
+
+fn Flags.get(f: Flags, name: str) -> Option<str> {
+    for p in f.pairs { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+
+fn Flags.need(f: Flags, name: str) -> str fails { Fault } { f.get(name) ?? { fail .Usage } }
+
+/// How many times each workload runs, from 1 to 1000.
+fn Flags.rounds(f: Flags, fallback: u64) -> u64 fails { Fault } {
+    let .Some(text) = f.get("--rounds") else { return fallback }
+    let n = std.num.parse_u64(text) catch { _ => { fail .Usage } }
+    if n == 0 || n > 1000 { fail .Usage }
+    n
+}
+
+fn joined(a: [str], b: [str]) -> Vec<str> {
+    let out = a.to_vec()
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+fn shown(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(x, decimals) }
+
+fn left(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+fn right(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+fn mib(bytes: f64) -> f64 { bytes / 1_048_576.0 }
+
+/// The middle value, or the mean of the two middle ones.
+fn median(values: [f64]) -> f64 {
+    assert !values.is_empty()
+    let sorted = values.to_vec()
+    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let mid = sorted.len() / 2
+    if sorted.len() % 2 == 1 { sorted[mid] } else { (sorted[mid - 1] + sorted[mid]) / 2.0 }
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read(path) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read_text(path) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => { fail .File { path: path.clone() } } }
+}
+
+fn print(text: str) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(text) catch { _ => { fail .File { path: "stdout" } } }
+}
+
+/// Appends metric lines to the file `$UPHILL_METRICS`, or prints them without one.
+fn emit(text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let .Some(path) = std.sys.Env.var("UPHILL_METRICS") else { return print(text)? }
+    let file = std.sys.Fs.open(path, .Append) catch { _ => { fail .File { path } } }
+    let wrote = try std.sys.Fs.write_all(file, text)
+    let closed = try std.sys.Fs.close(move file)
+    if wrote is .Err(_) || closed is .Err(_) { fail .File { path } }
+}
+
+/// One block of a file of cases: `## case: NAME`, more `## KEY: VALUE` lines, and a body.
+struct Case { name: str, fields: Vec<(str, str)>, body: str }
+
+fn Case.field(c: Case, key: str) -> Option<str> {
+    for f in c.fields { if f.0 == key { return .Some(f.1.clone()) } }
+    .None
+}
+
+fn cases_of(path: str, text: str) -> Vec<Case> fails { Fault } {
+    let out: Vec<Case> = []
+    let blocks = text.split("## case: ")
+    for block in blocks[1..] {
+        let lines = block.split("\n")
+        let fields: Vec<(str, str)> = []
+        let at: u64 = 1
+        while at < lines.len() && lines[at].starts_with("## ") {
+            let .Ok(colon) = try lines[at].find(": ") else { fail .Malformed { path: path.clone(), why: "no value in ${lines[at]}" } }
+            fields.push((lines[at][3..colon].clone(), lines[at][colon + 2..].clone()))
+            at += 1
+        }
+        let body = std.text.join(lines[at..].to_vec(), "\n")
+        while body.ends_with("\n") { body = body[..body.len() - 1].clone() }
+        out.push(Case { name: lines[0].clone(), fields, body })
+    }
+    if out.is_empty() { fail .Malformed { path: path.clone(), why: "no case" } }
+    out
+}

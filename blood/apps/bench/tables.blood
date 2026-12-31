@@ -1,0 +1,216 @@
+// Ports the tables of bench/cells.zig at v0.46.1: `bench cells`, `bench compare` and `bench heaps`.
+namespace bench
+
+const ENGINE_FLAGS: [str; 5] = ["--zembed", "--snap", "--djs", "--ibex", "--qjs"]
+
+/// The engines the flags name, `zembed` first. An empty path names none, as an unset option does.
+fn engines_of(f: Flags) -> Vec<Engine> fails { Fault } {
+    let out: Vec<Engine> = [Engine { id: "zembed", path: f.need("--zembed")?, snap: f.get("--snap") ?? "" }]
+    if f.get("--djs") is .Some(path) { out.push(Engine { id: "djs", path, file_args: .Some(["run", "--body"]) }) }
+    if f.get("--ibex") is .Some(path) { out.push(Engine { id: "ibex", path, file_args: .Some(["run", "--bundler", "native"]) }) }
+    if f.get("--qjs") is .Some(path) { out.push(Engine { id: "quickjs", path, file_args: .Some(["-m"]) }) }
+    out.retain({ e => !e.path.is_empty() })
+    if out.is_empty() || out[0].id != "zembed" { fail .Usage }
+    out
+}
+
+fn cells(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    let f = flags_of(args, joined(ENGINE_FLAGS, ["--rounds", "--filter", "--samples", "--markdown"]))?
+    let engines = engines_of(f)?
+    let rounds = f.rounds(3)?
+    let filter = f.get("--filter") ?? ""
+    let csv = CSV_HEADER
+    let text = ""
+    let is_markdown = f.get("--markdown").is_some()
+    if is_markdown && !filter.is_empty() { fail .Usage }
+    with_scratch({ scratch => try {
+        text = if is_markdown { markdown(engines, rounds, scratch, mut csv)? } else { table(engines, rows(filter)?, rounds, scratch, mut csv)? }
+    } })?
+    if f.get("--samples") is .Some(path) { write(path, csv)? }
+    print(text)?
+}
+
+/// Two tables: the CPU time of sessions, which wait on the host, and the wall time of the others.
+fn table(engines: [Engine], rows: [Row], rounds: u64, scratch: Scratch, mut csv: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let names = ""
+    let units = ""
+    for e in engines {
+        names.push(" | ${right(e.id, 18)}")
+        units.push(" |        ms  RSS MiB")
+    }
+    let sessions = ""
+    let others = ""
+    for row in rows {
+        let line = left(row.name(), 21)
+        for runs in sample(engines, row, rounds, scratch, mut csv)? {
+            if runs.is_empty() { line.push(" | ${right("-", 18)}"); continue }
+            let time = if row is .Session(_) { cpu_of(runs) } else { wall_of(runs) }
+            line.push(" | ${right(fixed(time, 3), 9)} ${right(fixed(mib(rss_of(runs)), 2), 8)}")
+        }
+        if row is .Session(_) { sessions.push("$line\n") } else { others.push("$line\n") }
+    }
+    let out = ""
+    if !sessions.is_empty() { out.push("Code Mode sessions, median CPU time of $rounds runs\n${left("Session", 21)}$names\n${left("", 21)}$units\n$sessions") }
+    if !sessions.is_empty() && !others.is_empty() { out.push("\n") }
+    if !others.is_empty() { out.push("Median wall time of $rounds runs, including startup and compile\n${left("Workload", 21)}$names\n${left("", 21)}$units\n$others") }
+    out
+}
+
+/// One build's costs over another's.
+@derive(Copy)
+struct Ratio { cpu: f64, wall: f64, rss: f64 }
+
+/// Whether the median of `runs` is past the bound over `base`: 20%, and an absolute floor that covers
+/// the noise of a start and of page placement.
+fn slow(runs: [Usage], base: [Usage]) -> bool { past(cpu_of(runs), cpu_of(base), 0.25) }
+
+fn large(runs: [Usage], base: [Usage]) -> bool { past(mib(rss_of(runs)), mib(rss_of(base)), 0.5) }
+
+fn past(value: f64, base: f64, floor: f64) -> bool { value - base > floor.max(base * 0.2) }
+
+/// Runs two builds in alternating rounds. One noisy stretch can push a short row past the bound, so
+/// a row regresses only when a second measurement does too.
+fn compare(args: [str]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    let f = flags_of(args, ["--zembed", "--snap", "--baseline", "--baseline-snap", "--rounds", "--filter", "--samples"])?
+    let rounds = f.rounds(9)?
+    if rounds < 9 || f.get("--snap").is_some() != f.get("--baseline-snap").is_some() { fail .Usage }
+    let engines = [
+        Engine { id: "zembed", path: f.need("--zembed")?, snap: f.get("--snap") ?? "" },
+        Engine { id: "baseline", path: f.need("--baseline")?, snap: f.get("--baseline-snap") ?? "" },
+    ]
+    let rows = rows(f.get("--filter") ?? "")?
+    let csv = CSV_HEADER
+    let out = "Medians of $rounds alternating rounds: zembed, baseline, and zembed / baseline\n${left("Workload", 21)} |     CPU ms  baseline  ratio |    wall ms  baseline  ratio |    RSS MiB  baseline  ratio\n"
+    let ratios: Vec<Ratio> = []
+    let regressed = false
+    with_scratch({ scratch => try { for row in rows {
+        if !engines[0].runs(row) { continue }
+        let (line, ratio, bad) = compare_row(engines, row, rounds, scratch, mut csv)?
+        out.push(line)
+        ratios.push(ratio)
+        regressed = regressed || bad
+    } } })?
+    if ratios.is_empty() { fail .Failed { name: "compare", why: "no such workload without --snap" } }
+    let mean = "Geometric mean of ${ratios.len()} rows: CPU ${fixed(geomean(ratios.map({ r => r.cpu })), 3)}, wall ${fixed(geomean(ratios.map({ r => r.wall })), 3)}, RSS ${fixed(geomean(ratios.map({ r => r.rss })), 3)}\n"
+    if f.get("--samples") is .Some(path) { write(path, csv)? }
+    print("$out$mean")?
+    if regressed { fail .Found }
+}
+
+fn compare_row(engines: [Engine], row: Row, rounds: u64, scratch: Scratch, mut csv: str) -> (str, Ratio, bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    let runs = sample(engines, row, rounds, scratch, mut csv)?
+    if slow(runs[0], runs[1]) || large(runs[0], runs[1]) {
+        std.sys.Stdio.eprintln("${row.name()}: past the bound, measuring again")
+        runs = sample(engines, row, rounds, scratch, mut csv)?
+    }
+    let line = left(row.name(), 21)
+    let pairs: [(f64, f64, u64); 3] = [(cpu_of(runs[0]), cpu_of(runs[1]), 3), (wall_of(runs[0]), wall_of(runs[1]), 3), (mib(rss_of(runs[0])), mib(rss_of(runs[1])), 2)]
+    for (own, base, decimals) in pairs {
+        line.push(" | ${right(fixed(own, decimals), 10)} ${right(fixed(base, decimals), 9)} ${right(fixed(own / base, 3), 6)}")
+    }
+    let is_slow = slow(runs[0], runs[1])
+    let is_large = large(runs[0], runs[1])
+    if is_slow { line.push(" CPU regression") }
+    if is_large { line.push(" RSS regression") }
+    let ratio = Ratio { cpu: pairs[0].0 / pairs[0].1, wall: pairs[1].0 / pairs[1].1, rss: pairs[2].0 / pairs[2].1 }
+    ("$line\n", ratio, is_slow || is_large)
+}
+
+fn geomean(values: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for v in values { sum += v.ln() }
+    (sum / values.len().to_f64()).exp()
+}
+
+const HEAPS: [u64; 8] = [4, 8, 16, 20, 24, 32, 64, 128]
+
+/// Runs each script and session under each heap limit. A script that needs more reports `oom`.
+fn heaps(args: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    if args.is_empty() { fail .Usage }
+    let f = flags_of(args[1..], ["--zembed", "--rounds"])?
+    let engine = Engine { id: "zembed", path: f.need("--zembed")? }
+    let rounds = f.rounds(1)?
+    let rows: Vec<Row> = []
+    for s in scripts()? { rows.push(.Script(s.clone())) }
+    for s in SESSIONS { rows.push(.Session(s.clone())) }
+    for s in SOAK { rows.push(.Session(s.clone())) }
+    let csv = "case,heap_mib,round,status,cpu_ms,peak_mib\n"
+    for row in rows {
+        for round in 0..rounds {
+            for slot in 0..HEAPS.len() {
+                let limit = HEAPS[(slot + round) % HEAPS.len()]
+                csv.push("${row.name()},$limit,${round + 1},")
+                match try run_limited(engine, row, limit) {
+                    .Ok(used) => csv.push("ok,${fixed(used.cpu_ms, 3)},${fixed(mib(used.rss), 6)}\n"),
+                    .Err(.HeapLimit) => csv.push("oom,,\n"),
+                    .Err(fault) => fail fault,
+                }
+            }
+        }
+    }
+    write(args[0], csv)?
+}
+
+fn run_limited(e: Engine, row: Row, limit: u64) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let flags = ["--memory-bytes", "${limit * 1_048_576}"]
+    match row {
+        .Script(s) => e.converse(flags, { mut p => try run_script(mut p, s) })?,
+        .Session(s) => e.converse(flags, { mut p => try run_session(mut p, s) })?,
+        .Write | .Thaw => fail .Usage,
+    }
+}
+
+/// The tables of the README: `zembed` beside three engines, and its cost against the best of them.
+const MARKDOWN: [(str, str, bool); 12] = [
+    ("cell-start", "Cell startup", false),
+    ("cpu-loop", "Numeric loop", false),
+    ("cpu-calls", "Function calls", false),
+    ("cpu-json", "JSON", false),
+    ("app-schema", "Schema validation", false),
+    ("app-generator", "Generators", false),
+    ("array-pipeline", "Array pipeline", false),
+    ("memory-map-churn", "Map churn", false),
+    ("memory-u8-16MiB", "16 MiB buffer", false),
+    ("cell-start", "Empty cell memory", true),
+    ("memory-map-churn", "Map churn memory", true),
+    ("memory-live-100000", "100,000 live objects", true),
+]
+
+fn markdown(engines: [Engine], rounds: u64, scratch: Scratch, mut csv: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    if engines.len() != 4 || engines[0].snap.is_empty() { fail .Usage }
+    let measured: Vec<(str, Vec<Vec<Usage>>)> = []
+    for s in scripts()? {
+        if !MARKDOWN.any({ m => m.0 == s.name }) { continue }
+        measured.push((s.name.clone(), sample(engines, .Script(s.clone()), rounds, scratch, mut csv)?))
+    }
+    let out = "| Workload | zembed | djs | Ibex | QuickJS | Zembed vs best |\n| :--- | ---: | ---: | ---: | ---: | ---: |\n"
+    for (name, label, memory) in MARKDOWN {
+        for (of, runs) in measured {
+            if of != name { continue }
+            let values = runs.map({ r => if memory { mib(rss_of(r)) } else { wall_of(r) } })
+            out.push(markdown_row(label, values, if memory { "MiB" } else { "ms" }))
+        }
+    }
+    let pair = engines[..2]
+    let _ = sample(pair, .Write, 1, scratch, mut csv)?
+    let sizes: Vec<f64> = []
+    for e in pair { sizes.push(size_of(scratch.image(e))?.to_f64()) }
+    let thaws = sample(pair, .Thaw, rounds, scratch, mut csv)?
+    out.push("\n| Operation | zembed | djs | Zembed vs best |\n| :--- | ---: | ---: | ---: |\n")
+    out.push(markdown_row("Snapshot size", sizes, "bytes"))
+    out.push(markdown_row("Restore and finish", thaws.map({ r => wall_of(r) }), "ms"))
+    out
+}
+
+fn markdown_row(label: str, values: [f64], unit: str) -> str {
+    let line = "| $label"
+    let best = values[1]
+    for v in values[1..] { best = best.min(v) }
+    for v in values { line.push(" | ${fixed(v, if unit == "bytes" { 0 } else { 2 })} $unit") }
+    "$line | ${fixed(best / values[0], 2)}× |\n"
+}
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let stat = std.sys.Fs.stat(path) catch { _ => { fail .File { path: path.clone() } } }
+    stat.len
+}

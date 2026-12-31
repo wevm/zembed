@@ -1,0 +1,19 @@
+// Ports bench/python/usage.zig at v0.46.1. `bench usage REPORT COMMAND` runs one command for
+// `measure` and bench/python/run.py, whose own memory would count as the command's. The command has the
+// streams of this process, and its group, which the caller stops after its time limit.
+namespace bench
+
+/// Writes `CPU_US PEAK_BYTES WALL_US` to the report. Returns the command's status, or 255 after a signal.
+fn usage(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Fault } {
+    if args.len() < 2 { fail .Usage }
+    let name = args[1].clone()
+    forget_peak()
+    let held = (proc_field("VmHWM:") ?? 0) * 1024
+    let launch = Launch { argv: args[1..].to_vec(), stdin: .Inherit, stdout: .Inherit, own_group: false }
+    let used = start(name, launch, { _ => .Ok(()) })?
+    if used.rss.to_u64() <= held { fail .Failed { name, why: "its peak memory is below that of bench" } }
+    write(args[0], "${micros(used.cpu_ms)} ${used.rss.to_u64()} ${micros(used.wall_ms)}\n")?
+    used.code
+}
+
+fn micros(ms: f64) -> u64 { (ms * 1000.0).round().to_u64() }

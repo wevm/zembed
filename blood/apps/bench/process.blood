@@ -1,0 +1,156 @@
+// A program under measurement: its lines, and what `wait4` reports once it ends.
+//
+// Linux starts a child's peak memory at the peak of the process that started it, and this program can
+// hold more than a cell or dash does. So on Linux a fresh `bench usage` starts each program. It holds
+// less, and fails when the program's peak is not above its own.
+namespace bench
+
+/// What one process cost, from its start to its exit.
+@derive(Copy)
+struct Usage { cpu_ms: f64, wall_ms: f64, rss: f64, code: u8 }
+
+/// How a program starts. The words of `argv` begin with its path.
+struct Launch {
+    argv: Vec<str>,
+    cwd: str = "",
+    env: Option<Vec<str>> = .None,
+    /// A pipe takes the lines that `Program.send` writes.
+    stdin: std.sys.StdinMode = .Null,
+    /// Whether a stop also ends what the program started.
+    own_group: bool = true,
+    stdout: std.sys.Stream = .Capture,
+    stderr: std.sys.Stream = .Inherit,
+}
+
+struct Program { child: std.sys.IoChild, name: str, input: std.bytes.Bytes, at: u64 = 0 }
+
+/// The status of a program that a signal ended.
+const SIGNALED: u8 = 255
+
+/// Runs a program: `drive` talks to it, and its input ends when `drive` returns.
+fn measure(launch: Launch, drive: |mut Program| -> Result<(), Fault>) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let name = launch.argv[0].clone()
+    let .Some(id) = proc_field("Pid:") else { return start(name, launch, drive)? }
+    let report = "/tmp/zembed-bench.$id"
+    let _ = try std.sys.Fs.remove_tree(report)
+    let by_usage = launch.clone()
+    by_usage.argv = joined(["/proc/self/exe", "usage", report.clone()], launch.argv)
+    let used = start(name, by_usage, drive)?
+    let text = std.sys.Fs.read_text(report) catch { _ => { fail .Program { name } } }
+    let _ = try std.sys.Fs.remove_tree(report)
+    let numbers = text.trim().split(" ").map({ word => std.num.parse_u64(word) catch { _ => 0 } })
+    if numbers.len() != 3 { fail .Malformed { path: report, why: "not three numbers" } }
+    Usage { cpu_ms: ms(numbers[0] * 1000), wall_ms: ms(numbers[2] * 1000), rss: numbers[1].to_f64(), code: used.code }
+}
+
+/// Starts a program as this process's own child.
+fn start(name: str, launch: Launch, drive: |mut Program| -> Result<(), Fault>) -> Usage needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Fault } {
+    let command = std.sys.command(launch.argv[0].clone())
+    for word in launch.argv[1..] { std.sys.arg(mut command, word) }
+    command.cwd = launch.cwd.clone()
+    command.env = launch.env.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: launch.stdin.clone(),
+        stdout: launch.stdout.clone(),
+        stderr: launch.stderr.clone(),
+        own_group: launch.own_group,
+        reset_sigpipe: true,
+    }
+    let started = std.sys.Clock.now()
+    let child = std.sys.spawn_io(command, options) catch { _ => { fail .Program { name: name.clone() } } }
+    let program = Program { child, name: name.clone(), input: std.bytes.Bytes.new() }
+    let ended = drive(mut program)
+    let Program { child, .. } = move program
+    if ended is .Err(fault) {
+        child.abort()
+        fail fault
+    }
+    finish(move child, name, started)?
+}
+
+fn finish(move child: std.sys.IoChild, name: str, started: u64) -> Usage needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    child.close_stdin()
+    let pid = match move child.detach() {
+        .Ok(pid) => pid,
+        .Err(refused) => {
+            let std.sys.IoDetachError { child, .. } = move refused
+            child.abort()
+            fail .Program { name: name.clone() }
+        },
+    }
+    let (exit, used) = std.perf.wait4_rusage(pid.to_i32()) catch { _ => { fail .Program { name: name.clone() } } }
+    let wall = std.sys.Clock.now() - started
+    let rss = used.peak_rss_bytes ?? 0
+    let cpu = used.user_ns + used.sys_ns
+    if rss == 0 || cpu == 0 { fail .Failed { name: name.clone(), why: "the system reports no CPU time or memory" } }
+    let code = if exit is .Code { code } { code } else { SIGNALED }
+    Usage { cpu_ms: ms(cpu), wall_ms: ms(wall), rss: rss.to_f64(), code }
+}
+
+/// Sets this process's peak memory to what it holds now.
+fn forget_peak() needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.open("/proc/self/clear_refs", .WriteOnly) else { return }
+    let _ = try std.sys.Fs.write_all(file, b"5")
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// A number of this process that Linux reports, or nothing on another system. There a child starts
+/// with a peak of its own.
+fn proc_field(key: str) -> Option<u64> needs { std.sys.Fs } {
+    let .Ok(status) = try std.sys.Fs.read("/proc/self/status") else { return .None }
+    for line in shown(status).split("\n") {
+        if !line.starts_with(key) { continue }
+        let words = line[key.len()..].trim().split(" ")
+        return .Some(std.num.parse_u64(words[0]) catch { _ => { return .None } })
+    }
+    .None
+}
+
+fn ms(ns: u64) -> f64 { ns.to_f64() / 1_000_000.0 }
+
+fn Program.send(mut p: Program, bytes: [u8]) fails { Fault } {
+    p.child.write_all(bytes) catch { _ => { fail .Closed { name: p.name.clone() } } }
+}
+
+/// The next line without its newline, or nothing at the end of the output.
+fn Program.line(mut p: Program) -> Option<Vec<u8>> fails { Fault } {
+    let seen = p.at
+    loop {
+        let len = p.input.len()
+        let end = std.bytes.find_byte(p.input.view_of(), seen, len, '\n')
+        if end < len {
+            let line = p.input.view_of()[p.at..end].to_vec()
+            p.at = end + 1
+            return .Some(line)
+        }
+        // The lines before this one are done, so their bytes make room.
+        p.input.consume(p.at)
+        p.at = 0
+        seen = p.input.len()
+        if !p.more()? {
+            if seen > 0 { fail .Closed { name: p.name.clone() } }
+            return .None
+        }
+    }
+}
+
+/// The next line of a program that still owes one.
+fn Program.reply(mut p: Program) -> Vec<u8> fails { Fault } {
+    p.line()? ?? { fail .Closed { name: p.name.clone() } }
+}
+
+/// Reads what the program wrote. Returns false at the end of its output.
+fn Program.more(mut p: Program) -> bool fails { Fault } {
+    let got = p.child.read_stdout_some(mut p.input) catch { _ => { fail .Closed { name: p.name.clone() } } }
+    got > 0
+}
+
+/// Reads the whole output, which must be all that is left.
+fn Program.rest(mut p: Program) -> Vec<u8> fails { Fault } {
+    while p.more()? {}
+    p.input.view_of()[p.at..].to_vec()
+}
+
+fn Program.expect_end(mut p: Program) fails { Fault } {
+    if p.line()? is .Some(line) { fail .Wrong { name: p.name.clone(), want: "", got: shown(line) } }
+}

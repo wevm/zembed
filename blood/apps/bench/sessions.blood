@@ -1,0 +1,105 @@
+// Ports bench/sessions.zig at v0.46.1: the sessions of a Code Mode host. A session runs one source
+// in several cells of one process, with stored values and nested calls. The host here only compares
+// each reply with the exact line it expects, so the time is the cell's.
+namespace bench
+
+const TINY: str = "store('v',6*7)"
+const SUM: str = "let s=0; for(let i=1;i<=500000;i++)s+=i; store('v',s)"
+const OBJECTS: str = "const a=[]; for(let i=1;i<=10000;i++)a.push({i,label:'item'+i});\nlet s=0; for(const v of a) s+=v.i+v.label.length; store('v',s)"
+const SERIAL: str = "let s=0; for(let i=1;i<=128;i++){const v=await tools.t({i});\ns+=i*v.i;} store('v',s)"
+const PARALLEL: str = "const a=[]; for(let i=1;i<=64;i++) a.push(tools.t({i}));\nconst b=await Promise.all(a);let s=0;\nfor(let j=0;j<b.length;j++)s+=(j+1)*b[j].i;store('v',s)"
+const COUNTER: str = "store('v',(load('v') || 0)+1)"
+const YIELDING: str = "text('before'); yield_control(); text('after'); store('v',42)"
+
+/// What the host does while a cell runs.
+@derive(Copy, Eq)
+enum Calls {
+    /// The cell calls nothing.
+    Silent
+    /// 128 calls in turn, each answered with its own number.
+    Serial
+    /// 64 calls at once, answered last to first.
+    Parallel
+    /// The cell prints two texts around a yield.
+    Yield
+    /// Each cell adds 1 to the value that the cell before it stored.
+    Counter
+}
+
+/// `stores` is the value every cell stores under `v`. A `Counter` stores the cell's number instead.
+struct Session { name: str, source: str, cells: u64, stores: u64, calls: Calls }
+
+// The sums are n(n+1)/2, plus 78,894 label bytes for objects, and n(n+1)(2n+1)/6 for tools.
+const SESSIONS: [Session; 13] = [
+    Session { name: "session-cold", source: TINY, cells: 1, stores: 42, calls: .Silent },
+    Session { name: "session-warm", source: TINY, cells: 100, stores: 42, calls: .Silent },
+    Session { name: "session-numeric", source: SUM, cells: 1, stores: 125_000_250_000, calls: .Silent },
+    Session { name: "session-heap", source: OBJECTS, cells: 1, stores: 50_083_894, calls: .Silent },
+    Session { name: "session-sequential", source: SERIAL, cells: 1, stores: 707_264, calls: .Serial },
+    Session { name: "session-parallel", source: PARALLEL, cells: 1, stores: 89_440, calls: .Parallel },
+    Session { name: "session-yield", source: YIELDING, cells: 1, stores: 42, calls: .Yield },
+    Session { name: "session-store", source: COUNTER, cells: 100, stores: 0, calls: .Counter },
+    Session { name: "session-journal", source: SERIAL, cells: 2, stores: 707_264, calls: .Serial },
+    Session { name: "session-loops", source: SUM, cells: 20, stores: 125_000_250_000, calls: .Silent },
+    Session { name: "session-objects", source: OBJECTS, cells: 20, stores: 50_083_894, calls: .Silent },
+    Session { name: "session-tools", source: SERIAL, cells: 20, stores: 707_264, calls: .Serial },
+    Session { name: "session-store-long", source: COUNTER, cells: 1000, stores: 0, calls: .Counter },
+]
+
+/// The long sessions, which run only when a filter names them.
+const SOAK: [Session; 3] = [
+    Session { name: "soak-counter", source: COUNTER, cells: 50_000, stores: 0, calls: .Counter },
+    Session { name: "soak-objects", source: OBJECTS, cells: 1000, stores: 50_083_894, calls: .Silent },
+    Session { name: "soak-tools", source: SERIAL, cells: 1000, stores: 707_264, calls: .Serial },
+]
+
+fn Program.session(mut p: Program, s: Session) fails { Fault } {
+    for i in 0..s.cells { p.session_cell(s, i)? }
+}
+
+fn Program.session_cell(mut p: Program, s: Session, index: u64) fails { Fault } {
+    let counts = s.calls == .Counter
+    let stored = if counts && index > 0 { "{\"key\":\"v\",\"value\":\"$index\"}" } else { "" }
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"id\":\"s\",\"source\":")
+    std.json.push_str(mut line, s.source)
+    line.push_str(",\"context\":")
+    std.json.push_str(mut line, "{\"stored\":[$stored],\"room\":1048576}")
+    line.push_str("}\n")
+    p.send(line.view_of())?
+    match s.calls {
+        .Serial => for id in 1..=128 {
+            p.expect_line(waiting(id, 1))?
+            p.answer(id)?
+        },
+        .Parallel => {
+            p.expect_line(waiting(1, 64))?
+            for k in 0..64 {
+                if k > 0 { p.expect_line(waiting(1, 0))? }
+                p.answer(64 - k)?
+            }
+        },
+        .Silent | .Yield | .Counter => {},
+    }
+    let (output, yielded) = if s.calls == .Yield {
+        ("{\"text\":\"before\",\"type\":\"text\"},{\"text\":\"after\",\"type\":\"text\"}", ",\"yield\":true")
+    } else { ("", "") }
+    let value = if counts { index + 1 } else { s.stores }
+    p.expect_line("{\"status\":1,\"report\":{\"calls\":[],\"output\":[$output],\"stores\":[{\"key\":\"v\",\"value\":\"$value\"}]$yielded}}")?
+}
+
+/// The reply of a cell that waits on `count` new calls from the number `first` on.
+fn waiting(first: u64, count: u64) -> str {
+    let calls: Vec<str> = []
+    for id in first..first + count { calls.push("{\"id\":$id,\"input\":\"{\\\"i\\\":$id}\",\"tool\":\"t\"}") }
+    "{\"status\":0,\"report\":{\"calls\":[${std.text.join(calls, ",")}],\"output\":[]}}"
+}
+
+fn Program.answer(mut p: Program, id: u64) fails { Fault } {
+    p.send("{\"id\":\"s\",\"call\":$id,\"value\":{\"i\":$id},\"failed\":false}\n")?
+}
+
+fn Program.expect_line(mut p: Program, want: str) fails { Fault } {
+    let got = p.reply()?
+    if !got.view_of().eq(want) { fail .Wrong { name: p.name.clone(), want: want.clone(), got: shown(got) } }
+}

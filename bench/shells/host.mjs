@@ -1,6 +1,6 @@
 /**
  * @module Run one benchmark script on a sandboxed shell for JavaScript hosts: Zembed's
- * TypeScript SDK, just-bash, or psh's Wasm module. `bench/shells/runner.zig` spawns it.
+ * TypeScript SDK, just-bash, or psh's Wasm module. `bench shells` spawns it.
  *
  * node host.mjs SHELL DIR SCRIPT REPORT [RUNS]
  *

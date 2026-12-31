@@ -1,0 +1,37 @@
+// Ports bench/budget.zig at v0.46.1: the byte limits of what a release ships.
+namespace bench
+
+const BUDGETS: str = "bench/budgets.txt"
+
+/// Checks each `NAME=PATH` against the limit of its name.
+fn sizes(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if args.is_empty() { fail .Usage }
+    let limits = limits_of(read_text(BUDGETS)?)?
+    let over = false
+    for arg in args {
+        let .Ok(eq) = try arg.find("=") else { fail .Usage }
+        let limit = limit_of(limits, arg[..eq])?
+        let size = size_of(arg[eq + 1..].clone())?
+        print("${arg[..eq]}: $size bytes, budget $limit\n")?
+        over = over || size > limit
+    }
+    if over { fail .Found }
+}
+
+/// The lines `NAME BYTES` of the budget file. A `#` starts a comment.
+fn limits_of(text: str) -> Vec<(str, u64)> fails { Fault } {
+    let out: Vec<(str, u64)> = []
+    for line in text.split("\n") {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let words = line.split(" ")
+        let limit = if words.len() == 2 { std.num.parse_u64(words[1]) catch { _ => 0 } } else { 0 }
+        if limit == 0 || out.any({ l => l.0 == words[0] }) { fail .Malformed { path: BUDGETS, why: "bad line: $line" } }
+        out.push((words[0].clone(), limit))
+    }
+    out
+}
+
+fn limit_of(limits: [(str, u64)], name: str) -> u64 fails { Fault } {
+    for l in limits { if l.0 == name { return l.1 } }
+    fail .Malformed { path: BUDGETS, why: "no limit for $name" }
+}
