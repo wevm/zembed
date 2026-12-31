@@ -172,9 +172,9 @@ fn usage(sh: *Shell, name: Bytes) void {
         "[-P prefix] [-S suffix] [name ...]", .{});
 }
 
+/// `c` is any byte of a script's word, so `--x` asks about a dash.
 fn takesArg(c: u8) bool {
     assert(c != 0);
-    assert(c != '-');
     return std.mem.findScalar(u8, "oAGWFCXPSV", c) != null;
 }
 
@@ -189,7 +189,8 @@ fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
             i += 1;
             break;
         }
-        if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
+        // Only `compopt` reads `+o`. Here bash takes a word with a plus as a name.
+        if (arg.len < 2 or arg[0] != '-') break;
         p.given = true;
         var k: u32 = 1;
         while (k < arg.len) : (k += 1) {
@@ -208,7 +209,7 @@ fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
                 break :blk argv[i];
             };
             k = @intCast(arg.len);
-            if (try argOption(sh, name, &p.spec, c, value, arg[0] == '+')) |s| {
+            if (try argOption(sh, name, &p.spec, c, value)) |s| {
                 return .{ .status = s };
             }
         }
@@ -242,7 +243,7 @@ fn flag(p: *Parsed, c: u8, name: Bytes) bool {
     return is_complete;
 }
 
-fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: bool) Error!?u8 {
+fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     switch (c) {
@@ -251,7 +252,7 @@ fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: boo
                 sh.report("{s}: {s}: invalid option name", .{ name, value });
                 return 2;
             };
-            if (off) spec.options &= ~(@as(u16, 1) << k) else spec.options |= @as(u16, 1) << k;
+            spec.options |= @as(u16, 1) << k;
         },
         'A' => {
             const k = actionIndex(value) orelse {
@@ -483,7 +484,7 @@ pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         }
         const attached = arg.len > 2;
         if (arg[1] != 'o' or (!attached and i + 1 >= argv.len)) {
-            sh.report("compopt: {s}: invalid option", .{arg});
+            sh.report("compopt: {s}: invalid option", .{arg[0..2]});
             sh.usage("compopt: usage: compopt [-o|+o option] [-DEI] [name ...]", .{});
             return 2;
         }

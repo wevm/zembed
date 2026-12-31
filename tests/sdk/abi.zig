@@ -51,6 +51,9 @@ const Stat = extern struct {
 
 extern fn zembed_runtime_open(options: Str, host: *const Host, store: ?*anyopaque, out: *?*Runtime) i32;
 extern fn zembed_runtime_spawn(view: *Runtime, source: Str, options: Str, out: *?*Job) i32;
+extern fn zembed_runtime_restore_checkpoint(view: *Runtime, language: Str, bytes: Str, replies: Str, out: *?*Job) i32;
+extern fn zembed_job_step(job: *Job, out: *Buf) i32;
+extern fn zembed_job_checkpoint(job: *Job, out: *Buf) i32;
 extern fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32;
 extern fn zembed_job_state(job: *Job, out: *Buf) i32;
 extern fn zembed_job_delta(job: *Job, out: *Buf) i32;
@@ -217,6 +220,71 @@ test "a full read never consumes edits and a skipped edit starts a new base" {
     try testing.expectEqual(0, zembed_job_delta(job.?, &report));
     defer zembed_free(report);
     try testing.expectEqualStrings(full.ptr.?[0..full.len], report.ptr.?[0..report.len]);
+}
+
+test "a restored job reports the saved wait and its operation IDs before its first step" {
+    const host: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
+    var first: ?*Runtime = null;
+    try testing.expectEqual(0, zembed_runtime_open(str("{}"), &host, null, &first));
+    defer zembed_runtime_release(first.?);
+    const source = "await Promise.all([tools.price('tea'), tools.stock('tea')]); await tools.order()";
+    var job: ?*Job = null;
+    try testing.expectEqual(0, zembed_runtime_spawn(first.?, str(source), str("{\"id\":\"turn-7\"}"), &job));
+    defer zembed_job_release(job.?);
+    var out: Buf = undefined;
+    try testing.expectEqual(0, zembed_job_step(job.?, &out));
+    zembed_free(out);
+    var saved: Buf = undefined;
+    try testing.expectEqual(0, zembed_job_checkpoint(job.?, &saved));
+    defer zembed_free(saved);
+
+    // An operation ID is the run's ID and the call's number, so the host finds the calls it
+    // already runs. The first step delivers a queued reply, so both calls still wait.
+    const replies = [_][]const u8{ "[]", "[{\"id\":1,\"value\":4}]" };
+    for (replies) |queued| for ([_]bool{ true, false }) |delta| {
+        var next: ?*Runtime = null;
+        try testing.expectEqual(0, zembed_runtime_open(str("{}"), &host, null, &next));
+        defer zembed_runtime_release(next.?);
+        var resumed: ?*Job = null;
+        try testing.expectEqual(0, zembed_runtime_restore_checkpoint(
+            next.?,
+            str("js"),
+            str(saved.ptr.?[0..saved.len]),
+            str(queued),
+            &resumed,
+        ));
+        defer testing.expect(releasesCleanly(resumed.?)) catch @panic("a release wrote to its caller's stack");
+        overwriteStack();
+        const read = if (delta) zembed_job_delta(resumed.?, &out) else zembed_job_state(resumed.?, &out);
+        try testing.expectEqual(0, read);
+        defer zembed_free(out);
+        try testing.expectEqualStrings(
+            \\{"status":"waiting","pending":[
+        ++
+            \\{"type":"tool","id":1,"name":"price","input":"tea","operationId":"turn-7/1"},
+        ++
+            \\{"type":"tool","id":2,"name":"stock","input":"tea","operationId":"turn-7/2"}],"events":[]}
+        , out.ptr.?[0..out.len]);
+    };
+}
+
+const stack_bytes = 256 << 10;
+
+// Overwrites the stack that earlier calls used, as any call of a host does.
+noinline fn overwriteStack() void {
+    var used: [stack_bytes]u8 = undefined;
+    @memset(&used, 0xaa);
+    std.mem.doNotOptimizeAway(&used);
+}
+
+// Whether a release leaves its caller's stack alone, which covers what earlier calls used.
+noinline fn releasesCleanly(job: *Job) bool {
+    var used: [stack_bytes]u8 = undefined;
+    @memset(&used, 0xaa);
+    std.mem.doNotOptimizeAway(&used);
+    zembed_job_release(job);
+    std.mem.doNotOptimizeAway(&used);
+    return std.mem.allEqual(u8, &used, 0xaa);
 }
 
 /// A reservation into one fixed buffer, which a read fills once.

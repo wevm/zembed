@@ -3118,7 +3118,7 @@ pub const Cell = struct {
             return w.print("{s}/{d}", .{ cell.run_id, id });
         };
         const to = loop.target(id);
-        return loop.machine.writeOperation(w, to.node, to.id);
+        return Runtime.Machine.writeOperation(cell, w, to.node, to.id);
     }
 
     // A caller's ID names the run. Without one, 16 random hex digits keep two runs' operation
@@ -3253,6 +3253,7 @@ pub const Cell = struct {
     pub fn settleWork(cell: *Cell, token: u64, reply: WorkReply) NextError!void {
         const loop = cell.loop orelse return error.UnknownCall;
         if (loop.broken) return error.Closed;
+        loop.machine.root().cell = cell;
         errdefer loop.broken = true;
         try loop.machine.settle(token, reply);
     }
@@ -3329,6 +3330,8 @@ pub const Cell = struct {
     noinline fn dropLoop(cell: *Cell) void {
         const loop = cell.loop.?;
         const gpa = cell.view.allocator;
+        // The machine clears the root cell's job, and the cell may have moved since the last step.
+        loop.machine.root().cell = cell;
         loop.driver.deinit();
         loop.machine.deinit();
         loop.pending.deinit(gpa);
@@ -7985,9 +7988,9 @@ pub const Runtime = struct {
         }
 
         /// Write the stable operation ID of call `local` in `node`: the run's ID, the call
-        /// number of each enclosing `js.exec` from the root, then `local`.
-        fn writeOperation(m: *const Machine, w: *Io.Writer, node: *const Node, local: u32) Io.Writer.Error!void {
-            const root_cell = m.root().cell;
+        /// number of each enclosing `js.exec` from the root, then `local`. The caller passes the
+        /// root's cell, since the root node's pointer goes stale when the owner moves the cell.
+        fn writeOperation(root_cell: *const Cell, w: *Io.Writer, node: *const Node, local: u32) Io.Writer.Error!void {
             // An unnamed run's calls carry an empty operation ID.
             if (root_cell.run_id.len == 0) {
                 assert(root_cell.unnamed);
@@ -8003,7 +8006,7 @@ pub const Runtime = struct {
                 chain[depth] = at.call;
                 depth += 1;
             }
-            assert(at == m.root());
+            if (root_cell.loop) |loop| assert(at == loop.machine.root());
             try w.writeAll(root_cell.run_id);
             while (depth > 0) {
                 depth -= 1;
@@ -8015,7 +8018,7 @@ pub const Runtime = struct {
         fn operation(m: *const Machine, gpa: Allocator, node: *const Node, local: u32) Error![]u8 {
             var out = Io.Writer.Allocating.init(gpa);
             errdefer out.deinit();
-            m.writeOperation(&out.writer, node, local) catch return error.OutOfMemory;
+            writeOperation(m.root().cell, &out.writer, node, local) catch return error.OutOfMemory;
             return out.toOwnedSlice() catch error.OutOfMemory;
         }
 
