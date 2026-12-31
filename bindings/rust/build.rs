@@ -474,7 +474,10 @@ fn hex(bytes: &[u8]) -> String {
 fn from_source(target: &str) -> io::Result<()> {
     let mut script = Command::new("../../blood/tools/host.sh");
     script.args(["lib", target, &image_name()]);
-    script.env("ZEMBED_SQLITE", if cfg!(feature = "sqlite") { "1" } else { "0" });
+    script.env(
+        "ZEMBED_SQLITE",
+        if cfg!(feature = "sqlite") { "1" } else { "0" },
+    );
     let mut stdout = io::stdout().lock();
     if let Some(paths) = env::var_os("ZEMBED_IMAGE_SCRIPTS") {
         let mut scripts = Vec::new();
