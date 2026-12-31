@@ -2,6 +2,12 @@
 Package {
     name: "corpus"
     entry: "corpus.main"
-    caps: [.Env, .Fs, .Stdio]
-    ffi: Ffi {}
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    deps: [Dep { name: "files" }, Dep { name: "js" }, Dep { name: "python" }, Dep { name: "shell" }]
+    ffi: Ffi {
+        symbols: [
+            "openat", "close", "pread", "pwrite", "statx", "mkdirat", "unlinkat", "renameat", "linkat", "symlinkat", "readlinkat",
+            "fchmodat", "utimensat", "dlopen", "dlsym", "malloc", "free", "memcpy", "@indirect",
+        ]
+    }
 }

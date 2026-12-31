@@ -1,0 +1,57 @@
+// The generator of the recorded cases: `std.Random.DefaultPrng` of Zig 0.17.1, which is xoshiro256++
+// seeded through SplitMix64. The goldens of tests/python and the seeds of `corpus gen` depend on its
+// exact draws, so it stays as it is whatever a later standard library offers.
+namespace corpus.random
+
+pub struct Random { priv s: [u64; 4] }
+
+fn rotl(x: u64, n: u64) -> u64 { x << n | x >> 64 - n }
+
+@overflow(wrap)
+fn mixed(at: u64) -> u64 {
+    let z = (at ^ at >> 30) * 0xbf58476d1ce4e5b9
+    let y = (z ^ z >> 27) * 0x94d049bb133111eb
+    y ^ y >> 31
+}
+
+pub fn Random.new(seed: u64) -> Random {
+    let s: [u64; 4] = [0, 0, 0, 0]
+    let at = seed
+    for i in 0..4 {
+        at = at.wrapping_add(0x9e3779b97f4a7c15)
+        s[i] = mixed(at)
+    }
+    Random { s }
+}
+
+pub fn Random.next(mut r: Random) -> u64 {
+    let out = rotl(r.s[0].wrapping_add(r.s[3]), 23).wrapping_add(r.s[0])
+    let t = r.s[1] << 17
+    r.s[2] = r.s[2] ^ r.s[0]
+    r.s[3] = r.s[3] ^ r.s[1]
+    r.s[1] = r.s[1] ^ r.s[2]
+    r.s[0] = r.s[0] ^ r.s[3]
+    r.s[2] = r.s[2] ^ t
+    r.s[3] = rotl(r.s[3], 45)
+    out
+}
+
+/// `n` bytes. The rest of the last draw is lost.
+pub fn Random.bytes(mut r: Random, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < n { out.push_u64_le(r.next()) }
+    out.truncate(n)
+    out
+}
+
+/// A number below `n`, by Lemire's method.
+pub fn Random.below(mut r: Random, n: u32) -> u32 {
+    assert n > 0
+    let bound = n.to_u64()
+    let m = (r.next() & 0xFFFFFFFF) * bound
+    if (m & 0xFFFFFFFF) < bound {
+        let refused = (0x100000000 - bound) % bound
+        while (m & 0xFFFFFFFF) < refused { m = (r.next() & 0xFFFFFFFF) * bound }
+    }
+    (m >> 32).to_u32()
+}

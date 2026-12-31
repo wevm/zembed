@@ -1,0 +1,46 @@
+// The score of a suite whose tests another Python passes. `expected-failures.txt` lists those that fail here,
+// so a run fails when a listed test passes or an unlisted one fails.
+namespace corpus.ratchet
+
+/// What a suite's lists and reports say.
+pub struct Words { title: str, oracle: str, tests: str, source: str }
+
+/// The ids to compare. `target` and `listed` hold the tests of the modules that ran, `elsewhere` the listed
+/// ones of the others, and `total` counts the tests of every module.
+pub struct Ids { target: Vec<str>, listed: Set<str>, elsewhere: Vec<str>, total: u64 }
+
+/// Splits the lists by whether the module of a test ran.
+pub fn Ids.split(target: Vec<str>, listed: Vec<str>, ran: str -> bool) -> Ids {
+    let ids = Ids { target: [], listed: Set.new(), elsewhere: [], total: target.len() }
+    for id in target { if ran(id) { ids.target.push(id.clone()) } }
+    for id in listed { if ran(id) { let _ = ids.listed.insert(id.clone()) } else { ids.elsewhere.push(id.clone()) } }
+    ids
+}
+
+/// Prints the score and each difference. `update` rewrites the entries of the modules that ran and
+/// `score.md`. Returns whether the outcome is the expected one.
+pub fn settle(root: str, words: Words, ids: Ids, passed: Set<str>, errors: Vec<str>, update: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    let failing: Vec<str> = []
+    let surprises: u64 = 0
+    for id in ids.target {
+        let passes = passed.contains(id)
+        let listed = ids.listed.contains(id)
+        if !passes { failing.push(id.clone()) }
+        if passes != listed || update { continue }
+        surprises += 1
+        std.sys.Stdio.eprintln(if passes { "now passes, remove from expected-failures.txt: $id" } else { "regressed: $id" })
+    }
+    for e in errors { std.sys.Stdio.eprintln("module error: $e") }
+    std.sys.Stdio.eprintln("passes ${ids.target.len() - failing.len()} of ${ids.target.len()} tests that ${words.oracle} passes")
+    if !update { return surprises == 0 }
+    let kept = ids.elsewhere.clone()
+    kept.append_move(failing)
+    kept.sort()
+    let list = "# ${words.source}\n"
+    for id in kept { list.push("$id\n") }
+    corpus.text.write("$root/expected-failures.txt", std.bytes.of_str(list))?
+    // The score counts every module, so a partial update keeps it whole.
+    let score = "# ${words.title}\n\nZembed passes ${ids.total - kept.len()} of the ${ids.total} ${words.tests}.\n"
+    corpus.text.write("$root/score.md", std.bytes.of_str(score))?
+    true
+}

@@ -1,0 +1,704 @@
+// Writes seeded shell cases for differential runs against GNU bash 5.3, as tools/shellgen.zig did: one seed
+// gives the same cases in both. Each case is a short script in the corpus's `.test.sh` form, built from the
+// features `tests/shell` covers: words with every quoting, parameter operators, arithmetic, arrays, compound
+// commands, functions, redirections, here-documents, and pipelines through the GNU utilities. The `utils`
+// kind writes invocations of one utility with its flags, operands, files and standard input.
+//
+// Every case ends within a few steps and reads no clock, entropy, process id, host name or terminal, so
+// bash's output is a fixed function of the script. Loops have constant bounds, and functions do not call
+// themselves.
+namespace corpus.gen
+
+const MAX_DEPTH: u64 = 3
+const NAMES: [str; 5] = ["a", "b", "s", "n", "x"]
+
+const WORDS: [str; 24] = [
+    "foo", "bar", "a b", "", "x*y", "1", "42", "-n", "a.txt", "*.c", "~", "a\\b", "é", "--", "-", "?",
+    "[ab]", "line1\\nline2", "0x1f", "07", "-3", "foo bar  baz", "a:b:c", "a,b",
+]
+
+const PATTERNS: [str; 15] = [
+    "*", "?", "f*", "*o", "[ab]*", "*.txt", "a*b", "[!a]*", "*[0-9]", "\\*", "?(a|b)", "+(o)",
+    "@(foo|bar)", "!(x)", "*a*",
+]
+
+const LINES: [str; 19] = [
+    "b 2", "a 10", "a 1", "", "  lead", "tab\there", "x,y,z", "UPPER lower", "10", "9", "-5", "1e3",
+    "a:b:c", "dup", "dup", "foo bar baz", "é ü", "\\back", "%s",
+]
+
+/// What a bare word escapes, since it would split or expand it.
+const SPECIAL: [u8] = b" *?[]~\\'\"$`;&|<>(){}!#=,:"
+
+struct Gen { rng: corpus.random.Random, out: str = "", depth: u64 = 0, functions: u32 = 0, loops: u64 = 0 }
+
+fn Gen.pick(mut g: Gen, list: [str]) -> str { list[g.rng.below(list.len().to_u32())].clone() }
+
+fn Gen.name(mut g: Gen) -> str { g.pick(NAMES) }
+
+fn Gen.put(mut g: Gen, parts: [str]) { for p in parts { g.out.push(p) } }
+
+/// Writes one of `list`.
+fn Gen.one(mut g: Gen, list: [str]) {
+    let text = g.pick(list)
+    g.out.push(text)
+}
+
+fn Gen.number(mut g: Gen, below: u32) {
+    let n = g.rng.below(below)
+    g.out.push("$n")
+}
+
+/// Writes `text` with a backslash before each byte of `set`.
+fn Gen.escaped(mut g: Gen, text: str, set: [u8]) {
+    for c in text.chars() {
+        if c < 128 && corpus.text.has(set, c.to_u8()) { g.out.push("\\") }
+        g.out.push_char(c)
+    }
+}
+
+/// A literal in one of bash's quotings. Double quotes keep `$` out of literals.
+fn Gen.literal(mut g: Gen) {
+    let text = g.pick(WORDS)
+    match g.rng.below(4) {
+        0 => g.put(["'", text, "'"]),
+        1 => {
+            g.out.push("\"")
+            g.escaped(text, b"\"`")
+            g.out.push("\"")
+        },
+        2 => {
+            g.out.push("$$'")
+            g.escaped(text, b"'")
+            g.out.push("'")
+        },
+        _ => if text.is_empty() { g.out.push("''") } else { g.escaped(text, SPECIAL) },
+    }
+}
+
+/// A parameter expansion of a variable, with an operator.
+fn Gen.param(mut g: Gen) {
+    let v = g.name()
+    let form = g.rng.below(16)
+    if form == 0 { return g.put(["$$", v]) }
+    g.put([if form == 2 { "$${#" } else { "$${" }, v])
+    match form {
+        1 | 2 => {},
+        3 => {
+            g.out.push(":-")
+            g.one(["dflt", "", "x y"])
+        },
+        4 => g.out.push(":+set"),
+        5 | 6 | 7 | 8 => {
+            let ops: [str; 4] = ["#", "##", "%", "%%"]
+            g.out.push(ops[form - 5])
+            g.one(PATTERNS)
+        },
+        9 => {
+            g.out.push("/")
+            g.one(PATTERNS)
+            g.out.push("/R")
+        },
+        10 => {
+            g.out.push("//")
+            g.one(["o", "a", "?", "[ab]"])
+            g.out.push("/R")
+        },
+        11 => {
+            let from = g.rng.below(4)
+            let len = g.rng.below(4)
+            g.out.push(":$from:$len")
+        },
+        12 => g.out.push("^^"),
+        13 => g.out.push(","),
+        14 => g.out.push("@Q"),
+        _ => {
+            g.out.push(":=")
+            g.one(["new", ""])
+        },
+    }
+    g.out.push("}")
+}
+
+/// A word: a literal, an expansion, or a concatenation, quoted or bare.
+fn Gen.word(mut g: Gen) {
+    match g.rng.below(10) {
+        0 | 1 | 2 => g.literal(),
+        3 => {
+            g.out.push("\"")
+            g.param()
+            g.out.push("\"")
+        },
+        4 => g.param(),
+        5 => {
+            g.out.push("\"$$((")
+            g.arith(0)
+            g.out.push("))\"")
+        },
+        6 => {
+            if g.depth >= MAX_DEPTH { return g.literal() }
+            g.depth += 1
+            g.out.push("\"$$(")
+            g.simple()
+            g.out.push(")\"")
+            g.depth -= 1
+        },
+        7 => {
+            g.out.push("{")
+            g.one(["1..3", "a,b,c", "x,y", "3..1", "a..c", "01..03", "1..9..4"])
+            g.out.push("}")
+        },
+        8 => {
+            g.literal()
+            let v = g.name()
+            g.put(["\"$$", v, "\""])
+        },
+        _ => {
+            g.out.push("\"$${arr[")
+            g.one(["0", "1", "@", "*", "-1", "n"])
+            g.out.push("]}\"")
+        },
+    }
+}
+
+fn Gen.arith(mut g: Gen, depth: u64) {
+    if depth >= 3 || g.rng.below(3) == 0 {
+        match g.rng.below(5) {
+            0 => g.number(20),
+            1 => g.one(NAMES),
+            2 => {
+                g.out.push("0x")
+                let n = g.rng.below(256).to_u64()
+                std.text.push_hex_u64(mut g.out, n, if n < 16 { 1 } else { 2 })
+            },
+            // The first digit of a base: 2, 8, 16 or 36.
+            3 => {
+                g.one(["2", "8", "1", "3"])
+                g.out.push("#1")
+            },
+            _ => {
+                g.out.push("-")
+                g.number(9)
+            },
+        }
+        return
+    }
+    match g.rng.below(6) {
+        0 => {
+            g.out.push("(")
+            g.arith(depth + 1)
+            g.out.push(")")
+        },
+        1 => {
+            g.arith(depth + 1)
+            g.out.push(" ? ")
+            g.arith(depth + 1)
+            g.out.push(" : ")
+            g.arith(depth + 1)
+        },
+        2 => {
+            g.one(NAMES)
+            g.one(["++", "--", " += 2", " *= 3", " = 5"])
+        },
+        _ => {
+            g.arith(depth + 1)
+            let op = g.pick([
+                " + ", " - ", " * ", " / 3", " % 4", " ** 2", " << 1", " >> 1", " & ", " | ", " ^ ", " < ", " >= ",
+                " == ", " != ", " && ", " || ",
+            ])
+            g.out.push(op)
+            // An operator that ends with a constant needs no right operand.
+            if op.ends_with(" ") { g.arith(depth + 1) }
+        },
+    }
+}
+
+/// One to three words, each after a space.
+fn Gen.some_words(mut g: Gen) {
+    for _ in 0..g.rng.below(3) + 1 {
+        g.out.push(" ")
+        g.word()
+    }
+}
+
+/// Prints the variable after an assignment to it.
+fn Gen.echo_name(mut g: Gen, move open: str, move close: str) {
+    let v = g.name()
+    g.put(["; echo \"", open, "$$", v, close, "\""])
+}
+
+/// A command that prints: echo, printf, or a builtin's report.
+fn Gen.simple(mut g: Gen) {
+    match g.rng.below(12) {
+        0 | 1 | 2 => {
+            g.out.push("echo")
+            if g.rng.below(5) == 0 { g.one([" -n", " -e", " -E"]) }
+            g.some_words()
+        },
+        3 | 4 => {
+            g.out.push("printf ")
+            g.one([
+                "'%s\\n'", "'[%s]'", "'%d\\n'", "'%5s|%-5s|\\n'", "'%x %o\\n'", "'%q\\n'", "'%.2f\\n'", "'%c%c\\n'", "'%b\\n'",
+                "'%03d\\n'", "'%s=%s\\n'",
+            ])
+            g.some_words()
+        },
+        5 => {
+            g.one(NAMES)
+            g.out.push("=")
+            g.word()
+            g.echo_name("[", "]")
+        },
+        6 => {
+            g.out.push("echo $$(( ")
+            g.one(["n + 1", "a * 2", "x", "n / 0", "1 << 70", "-9 % 4", "2 ** -1", "b ? 1 : 2"])
+            g.out.push(" ))")
+        },
+        7 => g.pipeline(),
+        8 => g.out.push("echo \"$${#arr[@]}\" \"$${arr[*]}\" \"$${!arr[@]}\""),
+        9 => {
+            g.out.push("set -- ")
+            g.word()
+            g.out.push(" ")
+            g.word()
+            g.out.push("; echo \"$$#\" \"$$1\" \"$$*\"")
+        },
+        10 => {
+            if g.functions == 0 { return g.out.push("echo none") }
+            let f = g.rng.below(g.functions)
+            g.out.push("f$f ")
+            g.word()
+            g.out.push("; echo \"rc=$$?\"")
+        },
+        _ => g.one([
+            "true", "false", ":", "echo \"$$?\"", "nosuchcmd", "type echo", "declare -p a", "shift", "local q", "unset a",
+        ]),
+    }
+}
+
+/// A pipeline through utilities over a fixed input.
+fn Gen.pipeline(mut g: Gen) {
+    g.one(["printf 'b 2\\na 1\\nc 3\\na 1\\n'", "echo \"$$a $$b\"", "seq 5", "cat f", "printf 'x\\ty\\nfoo\\n'"])
+    for _ in 0..g.rng.below(3) + 1 {
+        g.out.push(" | ")
+        g.one([
+            "sort", "sort -r", "sort -k2n", "uniq -c", "uniq", "wc -l", "tr a-z A-Z", "tr -d ' '", "cut -d' ' -f1", "head -n 2",
+            "tail -n 1", "sed 's/a/X/g'", "sed -n 2p", "awk '{print $$1}'", "awk '{s+=$$2} END {print s+0}'", "grep a", "grep -v a",
+            "grep -c .", "rev", "tac", "nl", "paste -sd,", "fold -w3", "cat -A", "od -c",
+        ])
+    }
+}
+
+fn Gen.condition(mut g: Gen) {
+    match g.rng.below(6) {
+        0 => {
+            g.out.push("[ ")
+            g.word()
+            g.one([" = ", " != ", " -lt ", " -eq "])
+            g.word()
+            g.out.push(" ]")
+        },
+        1 => {
+            g.out.push("[[ ")
+            g.word()
+            g.one([" == ", " != ", " < "])
+            g.one(PATTERNS)
+            g.out.push(" ]]")
+        },
+        2 => {
+            g.out.push("[[ ")
+            g.word()
+            g.out.push(" =~ ")
+            g.one(["^a", "o+", "([a-z]+)[0-9]", "^$$", "b|c", "[[:digit:]]"])
+            g.out.push(" ]]")
+        },
+        3 => {
+            g.out.push("(( ")
+            g.arith(0)
+            g.out.push(" ))")
+        },
+        4 => g.one(["[ -n \"$$a\" ]", "[ -z \"$$s\" ]", "[ -f f ]", "[ -d d ]", "test -e nope", "[[ -v n ]]"]),
+        _ => {
+            g.out.push("! ")
+            g.simple()
+        },
+    }
+}
+
+/// A loop's body, where `break` and `continue` may stand.
+fn Gen.body(mut g: Gen) {
+    g.loops += 1
+    g.statement()
+    g.loops -= 1
+    g.out.push("; done")
+}
+
+/// One statement, maybe compound.
+fn Gen.statement(mut g: Gen) {
+    if g.depth >= MAX_DEPTH { return g.simple() }
+    g.depth += 1
+    g.compound()
+    g.depth -= 1
+}
+
+fn Gen.compound(mut g: Gen) {
+    let d = g.depth
+    match g.rng.below(16) {
+        0 => {
+            g.out.push("if ")
+            g.condition()
+            g.out.push("; then ")
+            g.statement()
+            if g.rng.below(2) == 0 {
+                g.out.push("; elif ")
+                g.condition()
+                g.out.push("; then ")
+                g.statement()
+            }
+            if g.rng.below(2) == 0 {
+                g.out.push("; else ")
+                g.statement()
+            }
+            g.out.push("; fi")
+        },
+        1 => {
+            let v = g.name()
+            g.put(["for ", v, " in"])
+            for _ in 0..g.rng.below(4) {
+                g.out.push(" ")
+                g.word()
+            }
+            g.out.push("; do ")
+            g.body()
+        },
+        2 => {
+            let n = g.rng.below(4)
+            g.out.push("for ((i$d = 0; i$d < $n; i$d++)); do ")
+            g.body()
+        },
+        3 => {
+            g.out.push("case ")
+            g.word()
+            g.out.push(" in ")
+            for _ in 0..g.rng.below(3) + 1 {
+                g.one(PATTERNS)
+                if g.rng.below(3) == 0 {
+                    g.out.push("|")
+                    g.one(PATTERNS)
+                }
+                g.out.push(") ")
+                g.statement()
+                g.one([" ;; ", " ;& ", " ;;& "])
+            }
+            g.out.push("esac")
+        },
+        4 => {
+            g.out.push("{ ")
+            g.statement()
+            g.out.push("; ")
+            g.statement()
+            g.out.push("; }")
+            g.redirect()
+        },
+        5 => {
+            g.out.push("( ")
+            g.statement()
+            g.out.push("; ")
+            g.statement()
+            g.out.push(" )")
+        },
+        6 => {
+            g.statement()
+            g.one([" && ", " || "])
+            g.statement()
+        },
+        7 => {
+            let n = g.rng.below(4)
+            g.out.push("c$d=0; while (( c$d < $n )); do c$d=$$((c$d + 1)); ")
+            g.body()
+        },
+        8 => {
+            let first = g.name()
+            let second = g.name()
+            g.put(["while read -r ", first, " ", second, "; do "])
+            g.statement()
+            g.out.push("; done < f")
+        },
+        9 => {
+            // A here-document ends its line, so only a top-level statement holds one.
+            if d > 1 { return g.simple() }
+            g.out.push("cat <<")
+            g.out.push(if g.rng.below(2) == 0 { "'EOF'\n" } else { "EOF\n" })
+            g.out.push("one $$a $${b:-two}\n\t$$(echo three) \\$$x `echo four`\nEOF")
+        },
+        10 => {
+            g.simple()
+            g.redirect()
+            g.out.push("; cat o 2>&1")
+        },
+        11 => if g.loops > 0 { g.one(["break", "continue", "break 2", "continue 1"]) } else { g.simple() },
+        12 => {
+            g.one(NAMES)
+            g.out.push("+=")
+            g.word()
+            g.out.push("; arr+=(")
+            g.word()
+            g.out.push(")")
+        },
+        13 => {
+            let v = g.name()
+            g.put(["read -r ", v, " <<< "])
+            g.word()
+            g.echo_name("", "")
+        },
+        14 => {
+            g.out.push("echo ")
+            g.one(["*", "d/*", "?.txt", "[ab]*", "*.{c,txt}", "**", "nomatch*", ".*"])
+        },
+        _ => g.simple(),
+    }
+}
+
+fn Gen.redirect(mut g: Gen) {
+    g.one([" > o", " >> o", " 2> o", " > o 2>&1", " < f", " >/dev/null", " 2>&1 >o", ""])
+}
+
+/// A function definition, before the statements that call it.
+fn Gen.function(mut g: Gen) {
+    let v = g.name()
+    g.out.push("f${g.functions}() { local ")
+    g.put([v, "="])
+    g.word()
+    g.out.push("; ")
+    g.statement()
+    let status = g.rng.below(4)
+    g.out.push("; echo \"f:$$1:$$#\"; return $status; }\n")
+    g.functions += 1
+}
+
+/// A whole script: a fixed setup, functions, then statements on their own lines.
+fn Gen.script(mut g: Gen) {
+    g.functions = 0
+    g.out.push("shopt -s extglob\nprintf 'a 1\\nb 2\\nfoo bar\\n' > f; mkdir -p d; : > a.txt; : > b.c\n")
+    g.out.push("a=foo b='x y' s='a.b.c' n=3 x=; arr=(one 'two 2' three)\n")
+    for _ in 0..g.rng.below(3) { g.function() }
+    for _ in 0..g.rng.below(5) + 2 {
+        g.statement()
+        g.out.push("\n")
+    }
+}
+
+/// The lines of a utility's file or standard input, as a printf that writes them.
+fn Gen.data(mut g: Gen) {
+    g.out.push("printf '")
+    for _ in 0..g.rng.below(6) + 1 {
+        g.one(LINES)
+        g.out.push("\\n")
+    }
+    g.out.push("'")
+}
+
+/// Up to three invocations of a utility over a file `f`, a second file `g`, and standard input.
+fn Gen.invocations(mut g: Gen, u: Utility) {
+    g.data()
+    g.out.push(" > f; ")
+    g.data()
+    g.out.push(" > g\n")
+    for _ in 0..g.rng.below(3) + 1 {
+        if g.rng.below(2) == 0 {
+            g.data()
+            g.out.push(" | ")
+        }
+        g.out.push(u.name)
+        // date reads the clock unless -d names a time.
+        if u.name == "date" {
+            let at = g.rng.below(4_000_000_000)
+            g.out.push(" -d @$at")
+        }
+        for _ in 0..g.rng.below(3) {
+            g.out.push(" ")
+            g.one(u.flags)
+        }
+        for _ in 0..g.rng.below(3) {
+            g.out.push(" ")
+            g.one(u.operands)
+        }
+        g.out.push("; echo \"st=$$?\"\n")
+    }
+}
+
+/// `corpus gen script|utils SEED COUNT [NAME]`: writes the cases to the standard output.
+pub fn run(args: [str]) needs { std.sys.Stdio } fails { corpus.Fault } {
+    if args.len() < 3 || args[0] != "script" && args[0] != "utils" { fail .Usage }
+    let kind = args[0].clone()
+    let seed = corpus.text.number(args[1])?
+    let count = corpus.text.number(args[2])?
+    let named: Option<u64> = .None
+    if args.len() > 3 {
+        named = utilities().view_of().find_index { u => u.name == args[3] }
+        if named is .None { fail .Bad("no utility ${args[3]}") }
+    }
+    let all = utilities()
+    let g = Gen { rng: corpus.random.Random.new(seed) }
+    corpus.text.say(std.bytes.of_str("# Generated by corpus gen: ${std.text.join(args.to_vec(), " ")}.\n"))?
+    for i in 0..count {
+        g.out.clear()
+        g.out.push("\n#### $kind ${seed.wrapping_add(i)}\n## expect: gnu\n")
+        if kind == "script" { g.script() } else {
+            let at = named ?? g.rng.below(all.len().to_u32()).to_u64()
+            g.invocations(all[at])
+        }
+        corpus.text.say(std.bytes.of_str(g.out))?
+    }
+}
+
+/// A utility's name, the flags and the operands that its invocations draw from.
+struct Utility { name: str, flags: Vec<str>, operands: Vec<str> }
+
+fn file_operands() -> Vec<str> { ["f", "g", "-", "nope"] }
+
+// `stat` always takes a format, since its default prints inodes and times.
+fn utilities() -> Vec<Utility> {
+    [
+    Utility {
+        name: "sort",
+        flags: ["-n", "-r", "-u", "-k2", "-k1,1", "-t:", "-f", "-b", "-s", "-c", "-k2n", "-g", "-h",
+            "-V", "-o out", "-M", "-d", "-z"],
+        operands: file_operands(),
+    },
+    Utility {
+        name: "uniq",
+        flags: ["-c", "-d", "-u", "-i", "-f1", "-s1", "-w2", "-D"],
+        operands: ["f", "-", "nope"],
+    },
+    Utility {
+        name: "cut",
+        flags: ["-d' ' -f1", "-d: -f2", "-c1-3", "-b2", "-f1,3", "-s", "--complement", "-d, -f2-", "-c-2",
+            "--output-delimiter=+"],
+        operands: file_operands(),
+    },
+    Utility {
+        name: "tr",
+        flags: ["a-z A-Z", "-d ' '", "-s ' '", "-c a-z _", "'[:lower:]' '[:upper:]'", "-d '[:digit:]'",
+            "-cd 'a-z\\n'", "ab xy", "'\\n' ' '"],
+        operands: [""],
+    },
+    Utility { name: "wc", flags: ["-l", "-w", "-c", "-m", "-L"], operands: file_operands() },
+    Utility { name: "head", flags: ["-n 2", "-n -1", "-c 3", "-1", "-q", "-v", "-n +2"], operands: file_operands() },
+    Utility { name: "tail", flags: ["-n 2", "-n +2", "-c 3", "-1", "-q", "-v", "-n1"], operands: file_operands() },
+    Utility { name: "nl", flags: ["-ba", "-bt", "-nln", "-nrz", "-w3", "-s:", "-v5", "-i2"], operands: file_operands() },
+    Utility { name: "paste", flags: ["-s", "-d,", "-d':'", "-sd+"], operands: file_operands() },
+    Utility {
+        name: "comm",
+        flags: ["-1", "-2", "-3", "-12", "--check-order", "--nocheck-order"],
+        operands: ["f g", "g f", "f -", "f nope"],
+    },
+    Utility {
+        name: "seq",
+        flags: ["-s,", "-w", "-f%03g", "-s ' '"],
+        operands: ["3", "1 3", "5 -2 1", "1 0.5 2", "0", "-1", "x", "1e2 1e2"],
+    },
+    Utility {
+        name: "expr",
+        flags: [""],
+        operands: ["1 + 2", "5 / 0", "abc : 'a\\(.\\)'", "length foo", "substr hello 2 3", "index abc c",
+            "3 \\< 10", "a = a", "0 \\| 3", "'' \\& 1", "1 - x"],
+    },
+    Utility {
+        name: "basename",
+        flags: ["-a", "-s .txt", "-z", "--"],
+        operands: ["/a/b.txt", "a/", "/", "''", ".txt", "x.txt .txt"],
+    },
+    Utility { name: "dirname", flags: ["-z", "--"], operands: ["/a/b", "a", "/", "a//b/", "''", "../x"] },
+    Utility {
+        name: "date",
+        flags: ["-u", "-d @0", "-d @86399", "-d '2024-02-29 12:00'", "-d '2024-02-29 12:00 +1 day'", "-R",
+            "-I", "-Iseconds"],
+        operands: ["+%Y-%m-%d", "+%s", "+%j %U %a %b", "+%H:%M:%S %Z", "+%%", "+%e|%k|%l", "+%C %y %G %V",
+            "+%N", "+%-d %_m", "+%q"],
+    },
+    Utility { name: "base64", flags: ["-d", "-w 4", "-w0", "-i", "--decode"], operands: file_operands() },
+    Utility {
+        name: "od",
+        flags: ["-c", "-An", "-tx1", "-to2", "-N3", "-j1", "-w4", "-b", "-v", "-td2"],
+        operands: file_operands(),
+    },
+    Utility {
+        name: "sed",
+        flags: ["-n", "-E", "-e 's/a/b/'", "-s", "-z"],
+        operands: ["'s/a/X/g'", "'2d'", "'$$!N;s/\\n/ /'", "'1~2p'", "'/a/,/b/d'", "'y/ab/xy/'",
+            "'s/\\(.\\)\\(.\\)/\\2\\1/'", "'=' f", "'a\\\\\nadded'", "'/^$$/d' f", "'s/x*/-/g'", "'G'",
+            "'h;d;$$!b;x'", "f", "'q1'"],
+    },
+    Utility {
+        name: "awk",
+        flags: ["-F:", "-F,", "-v x=1", "-F'\\t'"],
+        operands: ["'{print $$1}'", "'{print NF, $$NF}'", "'NR==2'", "'{s+=$$2} END {print s}'",
+            "'BEGIN {printf \"%5.2f\\n\", 3.14159}'", "'{print length($$0)}'", "'{gsub(/a/, \"X\"); print}'",
+            "'{print toupper($$0)}'", "'{a[$$1]++} END {for (k in a) n++; print n}'", "'{print substr($$0, 2, 3)}'",
+            "'{print $$1 > \"out\"}'", "'BEGIN {x = 1/0}'", "'{split($$0, p, \",\"); print p[2]}'", "'/a/,/b/'",
+            "f"],
+    },
+    Utility {
+        name: "grep",
+        flags: ["-i", "-v", "-c", "-n", "-o", "-E", "-F", "-w", "-x", "-l", "-h", "-H", "-q", "-s",
+            "-m1", "-A1", "-B1", "-C1", "-e a", "-r"],
+        operands: ["a", "'^a'", "'[0-9]+'", "'b|c'", "'\\(a\\)\\1'", "'x*'", "'['", "f", "g", "nope", "-"],
+    },
+    Utility {
+        name: "diff",
+        flags: ["-u", "-c", "-q", "-b", "-w", "-i", "-B", "-y", "--normal", "-U1", "-e", "-N", "-s"],
+        operands: ["f g", "g f", "f f", "f nope", "f -", "d d"],
+    },
+    Utility {
+        name: "cmp",
+        flags: ["-l", "-s", "-b", "-n 2", "-i 1"],
+        operands: ["f g", "f f", "f nope", "g -"],
+    },
+    Utility {
+        name: "jq",
+        flags: ["-r", "-c", "-n", "-s", "-e", "-S", "--arg v 1", "-j", "--tab", "--indent 1"],
+        operands: ["'.'", "'.a'", "'.[]'", "'keys'", "'map(.+1)'", "'.a // \"d\"'", "'length'",
+            "'to_entries'", "'[.[] | select(. > 1)]'", "'@csv'", "'.x.y?'", "'tostring'", "'$$v'",
+            "'error(\"e\")'", "'reduce .[] as $$i (0; .+$$i)'", "'.. | numbers'", "'paths'", "'ascii_downcase'",
+            "'split(\" \")'", "'test(\"a\")'"],
+    },
+    Utility { name: "fold", flags: ["-w3", "-s -w4", "-b -w2"], operands: file_operands() },
+    Utility { name: "rev", flags: [""], operands: file_operands() },
+    Utility { name: "tac", flags: ["-s,", "-b", "-r -s 'a'"], operands: file_operands() },
+    Utility {
+        name: "xargs",
+        flags: ["-n1", "-n2", "-0", "-d,", "-I{} echo [{}]", "-L1", "-t", "-r", "-P1", "echo"],
+        operands: ["echo", "printf '<%s>'", "-s 20 echo"],
+    },
+    Utility {
+        name: "printf",
+        flags: ["'%s\\n'", "'%d|%i\\n'", "'%5.1f\\n'", "'%x %X %o\\n'", "'%c\\n'", "'%b\\n'", "'%q\\n'",
+            "'%-4s|\\n'", "'%*d\\n'", "'%e\\n'", "'%g\\n'", "'%%\\n'", "'%z\\n'", "'%(%Y)T\\n' 86400"],
+        operands: ["1", "abc", "-5", "0x10", "1.5", "''", "'a b'", "077", "\"'x\"", "3 4", "1e3"],
+    },
+    Utility {
+        name: "find",
+        flags: [".", "d", "nope"],
+        operands: ["-name '*.c'", "-type f", "-type d", "-maxdepth 1", "-mindepth 1", "-empty",
+            "-path './d*'", "-print0", "-iname 'A*'", "-newer f", "-size -1k", "-not -name f", "-o -name g",
+            "-prune", "-printf '%p %s\\n'", "-regex '.*c'"],
+    },
+    Utility { name: "stat -c", flags: ["%s", "%n", "'%F'", "%a", "%s:%n"], operands: ["f", "g", "nope", "d"] },
+    Utility {
+        name: "ls",
+        flags: ["-1", "-a", "-A", "-d", "-R", "-r", "-S", "-p", "-F", "-m", "-x", "-C", "-1U"],
+        operands: ["f", "d", "nope", ".", "*"],
+    },
+    Utility { name: "mkdir", flags: ["-p", "-v", "-m 700"], operands: ["d/x", "d", "a/b/c", "''"] },
+    Utility { name: "rm", flags: ["-f", "-r", "-v", "-d", "-i"], operands: ["f", "d", "nope", "''"] },
+    Utility {
+        name: "cp",
+        flags: ["-r", "-v", "-n", "-i", "-T", "-p"],
+        operands: ["f g", "f d", "d e", "nope x", "f f"],
+    },
+    Utility { name: "mv", flags: ["-v", "-n", "-f", "-T"], operands: ["f g", "f d", "d e", "nope x", "f f"] },
+    Utility { name: "ln", flags: ["-s", "-f", "-sf", "-v", "-n"], operands: ["f l", "f d", "nope l", "f f"] },
+    Utility { name: "touch", flags: ["-c", "-d @0", "-r f", "-a", "-m"], operands: ["f", "new", "d/x", "''"] },
+    ]
+}

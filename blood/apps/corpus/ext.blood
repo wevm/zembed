@@ -1,0 +1,226 @@
+// `corpus ext` scores numpy's and pandas' own tests on a core that links their extensions, as
+// tools/pyext.zig did.
+//
+// SITE holds the pure-Python packages (numpy, pandas, dateutil, tzdata and six), and TESTS the upstream
+// trees of numpy and pandas, whose test directories the packages in SITE lack. CORE is the core as a shared
+// library, built with ZEMBED_PY_EXT, so the runner uses the interface of include/zembed.h alone and takes
+// any engine. Each test module of `modules.txt` runs in a runtime and a process of its own, since numpy's
+// extension starts once in a process. `runner.py` prints one line for each test.
+//
+// The score counts the tests in `cpython-passing.txt` that pass here. That list holds the tests that pass
+// when the same runner runs under CPython 3.15 with the same numpy and pandas. `expected-failures.txt`
+// lists the rest. The run fails when a listed test passes or an unlisted one fails, and `--update` rewrites
+// the entries of the modules it ran and `score.md`.
+//
+// A venv of CPython 3.15 with numpy 2.5.5 and pandas 3.1.1 records `cpython-passing.txt`, since their
+// wheels hold the same tests as the tags:
+//
+// venv/bin/python tests/python/ext/runner.py venv/lib/python3.15/site-packages \
+//     $(cat tests/python/ext/modules.txt) | sed -n 's/^\x1ePASS //p' | cut -f1 | sort
+namespace corpus.ext
+
+/// A `zembed_str` or a `zembed_buf`: an address and a length.
+@repr(C) @derive(Copy)
+struct Text { ptr: u64 = 0, len: u64 = 0 }
+
+/// A `zembed_host` without a function, which leaves each source to the core.
+@repr(C) @derive(Copy)
+struct Sources { size: u64 = 64, rest: [u64; 7] = [0, 0, 0, 0, 0, 0, 0] }
+
+extern service Loader {
+    fn dlopen(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    fn dlsym(library: u64, @ptr name: [u8]) -> u64 = "dlsym"
+    fn malloc(n: u64) -> u64 = "malloc"
+    fn free(at: u64) = "free"
+    fn store(at: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn load(@ptr mut to: [u8], at: u64, n: u64) -> u64 = "memcpy"
+}
+
+/// The calls of the core, by address.
+extern service Calls {
+    @indirect fn create(f: u64, move options: Text, host: Sources, mut out: u64) -> i32
+    @indirect fn text(f: u64, runtime: u64, move source: Text, move options: Text, mut out: u64) -> i32
+    @indirect fn files(f: u64, runtime: u64, move action: Text, move input: Text, mut out: Text) -> i32
+    @indirect fn bytes(f: u64, runtime: u64, move action: Text, move input: Text, move data: Text, mut out: Text) -> i32
+    @indirect fn job(f: u64, job: u64, mut out: Text) -> i32
+    @indirect fn release(f: u64, move text: Text)
+}
+
+bundle Linked = { Loader, Calls }
+
+/// The C ABI's bound on fuel. It ends a module at the same instruction on every machine, so the list does
+/// not depend on speed.
+const OPTIONS: str = "{\"tools\":[{\"type\":\"fs\"},{\"type\":\"py\"}],\"limits\":{\"fuel\":10000000000}}"
+
+/// The packages of SITE that the tests import.
+const PACKAGES: [str; 5] = ["numpy", "pandas", "dateutil", "tzdata", "six.py"]
+
+const TIMEOUT_NS: u64 = 600_000_000_000
+
+/// The bytes of a failed run's errors that its last line quotes.
+const TAIL: u64 = 300
+
+/// Resolves every name of a library at once.
+const RTLD_NOW: i32 = 2
+
+struct Core { library: u64, runtime: u64, made: Set<str> }
+
+fn Core.symbol(c: Core, name: str) -> u64 needs { Linked } fails { corpus.Fault } {
+    let at = Loader.dlsym(c.library, std.bytes.of_str("$name\0"))
+    if at == 0 { fail .Bad("the core has no $name") }
+    at
+}
+
+/// A copy of `data` for one call, which `drop_text` frees.
+fn text_of(data: [u8]) -> Text needs { Linked } {
+    let ptr = Loader.malloc(data.len() + 1)
+    let _ = Loader.store(ptr, data, data.len())
+    Text { ptr, len: data.len() }
+}
+
+/// Copies what the core returned, and frees it.
+fn Core.taken(c: Core, t: Text) -> Vec<u8> needs { Linked } fails { corpus.Fault } {
+    let out = std.Vec.zeroed_u8(t.len)
+    if t.len > 0 { let _ = Loader.load(mut out, t.ptr, t.len) }
+    Calls.release(c.symbol("zembed_free")?, t)
+    out
+}
+
+fn open(path: str) -> Core needs { Linked } fails { corpus.Fault } {
+    let library = Loader.dlopen(std.bytes.of_str("$path\0"), RTLD_NOW)
+    if library == 0 { fail .Bad("$path is no library, or lacks a symbol") }
+    let c = Core { library, runtime: 0, made: Set.new() }
+    let runtime: u64 = 0
+    let options = text_of(std.bytes.of_str(OPTIONS))
+    let code = Calls.create(c.symbol("zembed_runtime_create")?, options, Sources {}, mut runtime)
+    Loader.free(options.ptr)
+    if code != 0 { fail .Bad("the core made no runtime: $code") }
+    c.runtime = runtime
+    c
+}
+
+/// Runs a file action with `data`, and returns its bytes, or nothing when it failed.
+fn Core.file(c: Core, action: str, input: str, data: [u8]) -> Option<Vec<u8>> needs { Linked } fails { corpus.Fault } {
+    let name = text_of(std.bytes.of_str(action))
+    let json = text_of(std.bytes.of_str(input))
+    let body = text_of(data)
+    let out = Text {}
+    let code = if action == "mkdir" { Calls.files(c.symbol("zembed_runtime_fs")?, c.runtime, name, json, mut out) } else { Calls.bytes(c.symbol("zembed_runtime_fs_bytes")?, c.runtime, name, json, body, mut out) }
+    for t in [name, json, body] { Loader.free(t.ptr) }
+    let got = c.taken(out)?
+    if code == 0 { .Some(got) } else { .None }
+}
+
+/// Writes `data` at `/work/site/rel`, and makes its directory once.
+fn Core.put(mut c: Core, rel: str, data: [u8]) needs { Linked } fails { corpus.Fault } {
+    let dir = corpus.text.parent(rel)
+    if c.made.insert(dir.clone()) { let _ = c.file("mkdir", "{\"path\":\"/work/site/$dir\",\"recursive\":true}", [])? }
+    if c.file("writeFile", "{\"path\":\"/work/site/$rel\"}", data)? is .None { fail .Bad("the core refused $rel") }
+}
+
+/// Copies the files of `root/sub`, or only the tests and the conftest files among them.
+fn Core.seed(mut c: Core, root: str, sub: str, tests_only: bool) needs { Linked, std.sys.Fs } fails { corpus.Fault } {
+    let path = "$root/$sub"
+    let kind = std.sys.Fs.stat(path) catch { e => { fail .Io(e) } }
+    if kind.kind != .Dir { return c.put(sub, corpus.text.read(path)?)? }
+    for name in corpus.text.walk(path)? {
+        let rel = "$sub/$name"
+        if tests_only && !rel.ends_with("/conftest.py") && !rel.contains("/tests/") { continue }
+        c.put(rel, corpus.text.read("$path/$name")?)?
+    }
+}
+
+/// What `zembed_job_result` reports of a script.
+@derive(std.Json)
+struct Ended {
+    exitCode: i64 = 0
+    stdout: str = ""
+    stderr: str = ""
+}
+
+/// Runs a test module in a fresh Python run and returns what it printed, and a line that names its exit
+/// code.
+fn Core.run_module(c: Core, module: str) -> Vec<u8> needs { Linked } fails { corpus.Fault } {
+    let source = text_of(std.bytes.of_str("import sys\nsys.argv = [\"runner.py\", \"/work/site\", \"$module\"]\nexec(compile(open(\"/work/runner.py\").read(), \"/work/runner.py\", \"exec\"), {\"__name__\": \"__main__\", \"lines_path\": \"/work/lines.txt\"})"))
+    let job: u64 = 0
+    let code = Calls.text(c.symbol("zembed_runtime_py")?, c.runtime, source, Text {}, mut job)
+    Loader.free(source.ptr)
+    if code != 0 { fail .Bad("the core started no run: $code") }
+    let step = c.symbol("zembed_job_step")?
+    loop {
+        let progress = Text {}
+        let code = Calls.job(step, job, mut progress)
+        let said = c.taken(progress)?
+        if code != 0 || said.is_empty() || corpus.text.contains(said, "\"result\"") { break }
+    }
+    let result = Text {}
+    let failed = Calls.job(c.symbol("zembed_job_result")?, job, mut result) != 0
+    let json = c.taken(result)?
+    if failed || json.is_empty() {
+        // A run that hit its fuel or memory limit returns no output, so the lines that the runner also wrote
+        // to a file score the tests that finished before it.
+        let lines = c.file("readFile", "{\"path\":\"/work/lines.txt\"}", [])? ?? []
+        return python.cat([lines, b"\n\x1eDONE no result, a limit stopped the run\n"])
+    }
+    let ended: Ended = std.json.decode(corpus.text.shown(json)) catch { e => { fail .Bad("the core's result: $e") } }
+    let errors = std.bytes.of_str(ended.stderr)
+    let tail = corpus.text.shown(errors[errors.len().saturating_sub(TAIL)..]).replace("\n", " ")
+    std.bytes.of_str("${ended.stdout}\n\u{1e}DONE exit ${ended.exitCode} $tail\n")
+}
+
+/// Seeds a runtime, runs one module and writes its lines to the standard output.
+fn work(paths: Vec<str>, module: str) needs { Linked, std.sys.Fs, std.sys.Stdio } fails { corpus.Fault } {
+    let c = open(paths[3])?
+    for p in PACKAGES { c.seed(paths[1], p, false)? }
+    for p in ["numpy", "pandas"] { c.seed(paths[2], p, true)? }
+    if c.file("writeFile", "{\"path\":\"/work/runner.py\"}", corpus.text.read("${paths[0]}/runner.py")?)? is .None { fail .Bad("the core refused the runner") }
+    corpus.text.say(c.run_module(module)?)?
+}
+
+/// The test module of a test id, the path before its first `::`.
+fn module_of(id: str) -> str { id.split("::")[0].clone() }
+
+/// Runs the modules, or this worker's one. Returns whether the outcome is the expected one.
+pub fn run(o: corpus.options.Options) -> bool needs { Linked, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { corpus.Fault } {
+    if o.paths.len() != 4 { fail .Usage }
+    let root = o.paths[0].clone()
+    if o.worker is .Some(module) {
+        work(o.paths, module)?
+        return true
+    }
+    let modules = corpus.text.items(corpus.text.read("$root/modules.txt")?)
+    let tasks: Vec<corpus.pool.Task> = []
+    let ran: Set<str> = Set.new()
+    for i in 0..modules.len() {
+        let name = modules[i].clone()
+        if i % o.shards != o.shard || !o.wants(name) { continue }
+        let _ = ran.insert(name.clone())
+        let args: Vec<str> = ["ext"]
+        for a in [root.clone(), o.paths[1].clone(), o.paths[2].clone(), o.paths[3].clone(), "--worker", name.clone()] { args.push(a.clone()) }
+        tasks.push(corpus.pool.Task { args, name })
+    }
+    let passed: Set<str> = Set.new()
+    let errors: Vec<str> = []
+    corpus.pool.run(tasks, o.jobs, .Whole(TIMEOUT_NS)) { move ended =>
+        let name = ended.task.name.clone()
+        std.sys.Stdio.eprintln("$name: ${ended.ms} ms")
+        let last = if ended.why == .TimedOut { "timed out" } else { "crashed" }
+        for line in corpus.text.lines(ended.out) {
+            if line.len() < 2 || line[0] != 0x1e || last == "timed out" { continue }
+            let text = corpus.text.shown(line[1..])
+            let kind = text.split(" ")[0].clone()
+            let rest = if kind.len() < text.len() { text[kind.len() + 1..].clone() } else { "" }
+            if kind == "PASS" || kind == "XPASS" { let _ = passed.insert(rest.split("\t")[0].clone()) }
+            if kind == "DONE" { last = rest }
+        }
+        if !last.starts_with("exit 0") { errors.push("$name: $last") }
+        .None
+    }?
+    let target = corpus.text.items(corpus.text.read("$root/cpython-passing.txt")?)
+    let listed = corpus.text.items(corpus.text.read("$root/expected-failures.txt")?)
+    let ids = corpus.ratchet.Ids.split(target, listed) { id => ran.contains(module_of(id)) }
+    corpus.ratchet.settle(root, corpus.ratchet.Words {
+        title: "numpy and pandas tests", oracle: "CPython 3.15", tests: "numpy 2.5.5 and pandas 3.1.1 tests that CPython 3.15 passes",
+        source: "CPython-passing tests that fail on Zembed (tools/pyext.zig).",
+    }, ids, passed, errors, o.update)?
+}
