@@ -12,18 +12,28 @@ tree=$1
 case $2 in py) exit 0 ;; none | sh) ;; *) echo "without: no interpreters named $2" >&2; exit 1 ;; esac
 [ "$tree" != "$(dirname "$(dirname "$here")")" ] || { echo "without: $tree is not a copy" >&2; exit 1; }
 
-# The shell calls Python's DEFLATE codec, so its files stay. A package's own programs go with it.
+# Leaves out the programs that depend on package $1. Blood loads each member of the workspace.
+programs() {
+  grep -l "\"$1\"" "$tree"/apps/*/package.blood | while read -r file; do
+    app=$(basename "$(dirname "$file")")
+    rm -rf "$tree/apps/$app"
+    sed -i.all "s#\"apps/$app\", ##; s#, \"apps/$app\"\]#]#" "$tree/workspace.blood"
+  done
+  rm -f "$tree/workspace.blood.all"
+}
+
+# The shell calls Python's DEFLATE codec, so its files stay.
+programs python
 mkdir "$tree/python.new"
 mv "$tree/python/package.blood" "$tree/python/deflate" "$tree/python.new"
-rm -rf "$tree/python" "$tree/apps/py_probe" "$tree/apps/pyimage"
+rm -rf "$tree/python"
 mv "$tree/python.new" "$tree/python"
 cp "$here/python.blood" "$tree/python/core.blood"
 cp "$here/python_host.blood" "$tree/python/host.blood"
-sed -i 's#"apps/py_probe", ##; s#"apps/pyimage", ##' "$tree/workspace.blood"
 [ "$2" = none ] || exit 0
+programs shell
 mv "$tree/shell/package.blood" "$tree/shell.package"
-rm -rf "$tree/shell" "$tree/apps/shell_probe"
+rm -rf "$tree/shell"
 mkdir "$tree/shell"
 mv "$tree/shell.package" "$tree/shell/package.blood"
 cp "$here/shell.blood" "$tree/shell/shell.blood"
-sed -i 's#"apps/shell_probe", ##' "$tree/workspace.blood"
