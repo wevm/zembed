@@ -12,11 +12,12 @@ HOME is the folder of `tools/reference.sh`. The lists hold what only Zig sources
 The Blood engine owns the lists once Zig goes: a new native adds its line there by hand.
 """
 import os
+import pathlib
 import re
 import subprocess
 import sys
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../blood/tools/pylib")
+OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / "blood/tools/pylib"
 
 
 def arguments(text):

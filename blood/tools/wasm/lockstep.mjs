@@ -14,7 +14,9 @@ import * as wasi from 'node:wasi'
 
 const memory = 64 << 20
 const empty = '{"stored":[],"room":1048576}'
-const root = new URL('../../../tests/js/', import.meta.url)
+let top = new URL('.', import.meta.url)
+while (!fs.existsSync(new URL('include/zembed.h', top))) top = new URL('..', top)
+const root = new URL('tests/js/', top)
 /** The clocks, the seed and the checksum of a snapshot take at most this many bytes. */
 const maskedBytes = 40
 

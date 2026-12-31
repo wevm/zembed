@@ -8,9 +8,10 @@ from which no machine starts, but `pyimage` boots without it. `blood/tools/image
 `modules.txt` beside this file names the library modules in their order.
 """
 import os
+import pathlib
 import sys
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")
+ROOT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file())
 SRC = os.path.join(ROOT, "src/python")
 OUT = os.path.join(ROOT, "blood/pylib")
 # A byte array constant holds at most 1 MiB.

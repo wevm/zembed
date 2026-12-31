@@ -19,7 +19,8 @@
 # (fixed after 43 in SimonKagstrom/kcov 5670392). So `build` links at a fixed address, and `merge` refuses a
 # report without a covered line.
 set -eu
-root=$(CDPATH='' cd "$(dirname "$0")/../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 
 traced() {
   mkdir -p "$COVERAGE_DIR"

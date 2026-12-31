@@ -8,11 +8,12 @@ that an argument can have, then the kinds of the arguments of each function of `
 not check its own. `tools/reference/names.py` wrote both from the Zig engine.
 """
 import os
+import pathlib
 import re
 import textwrap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "../../python")
+ROOT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / "blood/python"
 # The first entry of each file, in the order of `natives.all`.
 FIRST = [
     ("nat_core", "class object __new__"), ("nat_num", "class int __new__"),

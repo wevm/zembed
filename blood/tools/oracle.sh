@@ -6,7 +6,8 @@
 # nothing while the pins stay the same.
 set -eu
 [ $# -ge 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
-root=$(CDPATH='' cd "$(dirname "$0")/../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 out=${ZEMBED_ORACLES:-$HOME/.cache/zembed-oracles}
 for name; do
   pin=$(awk -v name="$name" '$1 == name { print $2, $3 }' "$root/oracle.lock")

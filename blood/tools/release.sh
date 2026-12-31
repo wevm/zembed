@@ -21,7 +21,8 @@
 set -eu
 [ $# -eq 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-root=$(CDPATH='' cd "$tools/../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 clang=${ZEMBED_CLANG:-clang-22}
 nm=${ZEMBED_NM:-llvm-nm-22}

@@ -21,7 +21,8 @@
 set -eu
 usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage
-root=$(CDPATH='' cd "$(dirname "$0")/../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 out=$root/blood-out
 mkdir -p "$out"
 if [ -z "${ZEMBED_HOST_LOCK:-}" ]; then

@@ -7,7 +7,8 @@
 # and a C compiler. An exit code of 3 means that the library does not build.
 set -eu
 [ $# -ge 3 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 3; }
-root=$(CDPATH='' cd "$(dirname "$0")/../../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-sims.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM

@@ -26,7 +26,8 @@ set -eu
 usage() { echo "usage: blood/tools/wasm/build.sh KIND OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-root=$(CDPATH='' cd "$tools/../../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 # A release's BLOOD_CPU=generic is for native code. Here it would add 111 KB to the cell.
 unset BLOOD_CPU

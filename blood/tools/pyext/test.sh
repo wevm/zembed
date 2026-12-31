@@ -8,7 +8,8 @@
 # needs what release.sh needs for this system.
 set -eu
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-root=$(CDPATH='' cd "$here/../../.." && pwd)
+root=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; done
 tree=$(mktemp -d "${TMPDIR:-/tmp}/zembed-pyext-test.XXXXXX")
 trap 'rm -rf "$tree"' EXIT
 trap 'exit 130' INT TERM

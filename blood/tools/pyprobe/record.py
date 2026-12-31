@@ -7,6 +7,7 @@ PROBE is `pyprobe`, which `tools/reference.sh` builds. Run it again only when a 
 """
 import glob
 import os
+import pathlib
 import re
 import struct
 import subprocess
@@ -16,7 +17,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROUP = sys.argv[2] if len(sys.argv) > 2 else "programs"
 NAME = {"programs": "vm_vectors_tests", "natives": "native_vectors_tests"}[GROUP]
-OUT = os.path.join(HERE, f"../../python/{NAME}.blood")
+OUT = next(p for p in pathlib.Path(__file__).resolve().parents if (p / "include/zembed.h").is_file()) / f"blood/python/{NAME}.blood"
 # A small heap forces collections in the programs that allocate much.
 RUNS = [(16777216, 5000000), (1703936 if GROUP == "programs" else 4800000, 5000000)]
 
