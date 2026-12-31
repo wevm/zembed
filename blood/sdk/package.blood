@@ -3,6 +3,7 @@
 Package {
     name: "sdk"
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "cell" },
         Dep { name: "files" },
