@@ -67,3 +67,10 @@ test "the draws are those of Zig's DefaultPrng" {
     assert r.below(1000) == 47
     assert r.below(7) == 0
 }
+
+test "a path with a zero byte names no file, not the file before it" {
+    provide { corpus.disk.Names } {
+        assert (try corpus.disk.stat_of(b"/dev/null", true)) is .Ok(_)
+        assert (try corpus.disk.stat_of(b"/dev/null\0x", true)) is .Err(.Invalid)
+    }
+}

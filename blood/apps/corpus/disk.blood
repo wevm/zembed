@@ -56,6 +56,9 @@ fn c_name(path: [u8]) -> Vec<u8> {
     out
 }
 
+/// Refuses a path with a zero byte, which the kernel would read as the part before it.
+fn whole(path: [u8]) fails { python.Error } { if corpus.text.has(path, 0) { fail .Invalid } }
+
 fn error_of(e: std.os.Errno) -> python.Error {
     match e.name() {
         "ENOENT" => .NotFound,
@@ -80,6 +83,7 @@ fn open_at(dir: i32, name: [u8], flags: i32) -> i32 needs { Names } fails { pyth
 
 /// The entry of an absolute path.
 fn at(path: [u8]) -> At needs { Names } fails { python.Error } {
+    whole(path)?
     if path.len() <= LONG_PATH { return At { dir: std.os.AT_FDCWD, name: c_name(path) } }
     let directory = O_PATH | std.os.o_directory()
     let dir = open_at(std.os.AT_FDCWD, b"/\0", directory)?
@@ -114,6 +118,7 @@ fn open_file(path: [u8], flags: i32) -> i32 needs { Names } fails { python.Error
 
 /// The path that a descriptor refers to, without links.
 fn real_path(path: [u8]) -> Vec<u8> needs { Names } fails { python.Error } {
+    whole(path)?
     let fd = open_at(std.os.AT_FDCWD, c_name(path), O_PATH)?
     let real = try read_link(std.os.AT_FDCWD, c_name(std.bytes.of_str("/proc/self/fd/$fd")))
     let _ = Names.close(fd)
@@ -294,6 +299,7 @@ pub fn Disk.answer(mut d: Disk, q: python.Ask) -> python.Reply needs { Names, st
         },
         .Symlink => {
             d.writable(path)?
+            whole(q.data)?
             let _ = with(path) { a => try Names.symlinkat(c_name(q.data), a.dir, a.name) }?
         },
         .Rename | .Link => {
