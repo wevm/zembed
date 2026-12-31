@@ -568,6 +568,7 @@ fn Runtime.commit_edits(rt: Runtime) needs { Host } fails { Error } {
 
 /// Runs one slice under the lock, or fails once the view ended.
 fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut script: ScriptRun, journaled: bool) -> Result<SliceEnd, Error> needs { Host, files.Host } {
+    rt.let_stop()
     let closed = rt.is_closed()
     rt.core.with_mutex { mut c =>
         if closed || c.ended(policy) { return .Err(Error.Closed) }

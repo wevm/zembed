@@ -296,7 +296,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
         root,
         locales: move locales,
     }
-    Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), closed: Shared.new_atomic(false), remotes: remotes.share() }
+    Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), stops: Shared.new_atomic<i64>(0), remotes: remotes.share() }
 }
 
 /// The limits a cell inherits: the tool's within the owner's grants.

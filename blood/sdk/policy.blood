@@ -276,7 +276,11 @@ pub fn Runtime.scope(rt: Runtime, id: u64, options: Scope) -> u64 needs { files.
 }
 
 /// Ends the view `id` and the views it made. Siblings and the owner stay live.
-pub fn Runtime.revoke(rt: Runtime, id: u64) { rt.core.with_mutex { mut c => { if !c.ended(id) { c.policies[slot_of(id)].revoked = true } } } }
+pub fn Runtime.revoke(rt: Runtime, id: u64) {
+    rt.stops.with { n => { let _ = n.fetch_add(1, .AcqRel) } }
+    rt.core.with_mutex { mut c => { if !c.ended(id) { c.policies[slot_of(id)].revoked = true } } }
+    rt.stops.with { n => { let _ = n.fetch_add(-1, .AcqRel) } }
+}
 
 /// Fails once the runtime or the view `id` ended.
 pub fn Runtime.live(rt: Runtime, id: u64) fails { Error } {

@@ -320,32 +320,42 @@ pub struct Core {
     heap: cell.Memory = cell.Memory {}
 }
 
+/// What a close adds to `Runtime.stops`, more than the revocations that can wait at once.
+const CLOSED: i64 = 1 << 32
+
 /// One share of a runtime.
 pub linear struct Runtime {
     setup: Shared<Setup>
     core: Shared<Mutex<Core>>
-    closed: Shared<Atomic<bool>>
+    /// The revocations that wait on `core`, plus `CLOSED` for each close.
+    stops: Shared<Atomic<i64>>
     /// The answers of the host's file storage, and the owners of stored overlays.
     remotes: Shared<Mutex<Remotes>>
 }
 
 pub fn Runtime.share(rt: Runtime) -> Runtime {
-    Runtime { setup: rt.setup.share(), core: rt.core.share(), closed: rt.closed.share(), remotes: rt.remotes.share() }
+    Runtime { setup: rt.setup.share(), core: rt.core.share(), stops: rt.stops.share(), remotes: rt.remotes.share() }
 }
 
 /// Gives this share back. The last one frees the runtime.
 pub fn Runtime.release(move rt: Runtime) {
-    let Runtime { setup, core, closed, remotes } = move rt
+    let Runtime { setup, core, stops, remotes } = move rt
     setup.release()
     core.release_mutex()
-    closed.release_atomic()
+    stops.release_atomic()
     remotes.release_mutex()
 }
 
 /// Refuses every later call of the runtime and its views.
-pub fn Runtime.close(rt: Runtime) { rt.closed.with { flag => flag.store(true, .Release) } }
+pub fn Runtime.close(rt: Runtime) { rt.stops.with { n => { let _ = n.fetch_add(CLOSED, .AcqRel) } } }
 
-pub fn Runtime.is_closed(rt: Runtime) -> bool { rt.closed.with { flag => flag.load(.Acquire) } }
+pub fn Runtime.is_closed(rt: Runtime) -> bool { rt.stops.with { n => n.load(.Acquire) } >= CLOSED }
+
+/// Waits while a revocation waits on `core`. The mutex does not queue its waiters, and a script that
+/// runs slice after slice takes it again at once. The caller holds no lock.
+fn Runtime.let_stop(rt: Runtime) needs { Host } {
+    while rt.stops.with({ n => n.load(.Acquire) }) % CLOSED != 0 { Host.pause() }
+}
 
 /// Whether `names` holds `name`.
 fn contains(names: Vec<Vec<u8>>, name: [u8]) -> bool {
