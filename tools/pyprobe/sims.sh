@@ -29,6 +29,10 @@ if [ ! -d "$kept" ]; then
 fi
 cp "$kept"/image.blood "$kept"/*.inc "$work/tree/src/realm/"
 (cd "$work/tree" && blood build src/capi --dev --emit staticlib --rt-prefix zembed -o "$work/blood.a") >&2 || exit 3
+# The library takes every object of the archive, which a Mac's linker asks for by another name.
+all=-Wl,--whole-archive none=-Wl,--no-whole-archive
+[ "$(uname -s)" != Darwin ] || all=-Wl,-all_load none=
+# shellcheck disable=SC2086
 cc -std=gnu2x -O1 -fPIC -I"$root/include" -shared -o "$work/zembed.so" "$root/src/capi/abi.c" \
-  -Wl,--whole-archive "$work/blood.a" -Wl,--no-whole-archive -lm -lpthread || exit 3
+  $all "$work/blood.a" $none -lm -lpthread || exit 3
 python3 "$root/tools/pyprobe/sims.py" "$work/zembed.so" "$@"
