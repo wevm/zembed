@@ -228,7 +228,11 @@ static bool error_set(Bridge *b) { return value_of(b, ERROR_SLOT) != NONE; }
 
 Object *PyErr_Occurred(void) {
     Bridge *b = get();
-    return error_set(b) ? (Object *)type_of_value(b, value_of(b, ERROR_SLOT)) : NULL;
+    if (!error_set(b)) return NULL;
+    Type *ty = type_of_value(b, value_of(b, ERROR_SLOT));
+    if (ty != NULL) return (Object *)ty;
+    set_memory_error(b);
+    return PyExc_MemoryError;
 }
 
 void PyErr_Clear(void) { set_error(get(), NONE); }
@@ -266,11 +270,17 @@ static void set_object(Bridge *b, Object *ty, Object *v) {
     set_error(b, e);
 }
 
-/* The indicator's exception as a new reference, cleared, or NULL. */
+/* The indicator's exception as a new reference, cleared, or NULL when none is set. A C heap without room
+ * for its mirror turns it into the MemoryError that the bridge holds. */
 static Object *take_error(Bridge *b) {
     TEMPS(b);
     Value e = take_value(b, ERROR_SLOT);
-    return e == NONE ? NULL : to_c(b, e);
+    if (e == NONE) return NULL;
+    Object *o = to_c(b, e);
+    if (o != NULL) return o;
+    set_error(b, NONE);
+    incref(b->last_error);
+    return b->last_error;
 }
 
 void PyErr_Fetch(Object **ty, Object **v, Object **tb) {

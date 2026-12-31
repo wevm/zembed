@@ -480,6 +480,11 @@ static Err start(Bridge *b) {
         set_value(b, FUEL_SLOT, e);
     }
     TRY(types_start(b));
+    if (b->last_error == NULL) {
+        TEMPS(b);
+        b->last_error = to_c(b, px_memory_error(VM(b)));
+        if (b->last_error == NULL) return memory_error(b);
+    }
     b->started = true;
     return OK;
 }

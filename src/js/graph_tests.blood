@@ -82,7 +82,7 @@ pub fn text(mut vm: js.Vm, text: [u8]) -> u32 {
 /// The most entries of a shape's own table.
 priv fn most(shape: Shape) -> u64 {
     match shape {
-        .Inline => 9,
+        .Inline => js.MAX_INLINE.to_u64(),
         .Plain => 7,
         .Array => 12,
         .Map | .Set => 40,
@@ -93,7 +93,7 @@ priv fn most(shape: Shape) -> u64 {
 }
 
 priv fn allocate(mut vm: js.Vm, mut t: std.Tape, shape: Shape) -> Node {
-    let n = t.pick(most(shape)).to_u32()
+    let n = t.pick(most(shape) + 1).to_u32()
     match shape {
         .Text | .Symbol => {
             let at = text(mut vm, t.bytes(20))
