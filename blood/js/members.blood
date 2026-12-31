@@ -346,7 +346,7 @@ pub fn call_setter(mut vm: js.Vm, acc: js.Value, base: js.Value, v: js.Value, re
         return false
     }
     // The assignment's result replaces the receiver. A call that needs a collection runs the
-    // instruction again, which reads the receiver there (`zig build sim -Dseed=1047`).
+    // instruction again, which reads the receiver there (seed 1047 of `js_sim sim`).
     let receiver = vm.at(ret_sp)
     vm.put(ret_sp, v)
     match try js.run.invoke(mut vm, js.Value.object(setter), base, [v], ret_sp + 1, next, js.FRAME_DISCARD) {

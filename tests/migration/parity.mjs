@@ -1,4 +1,7 @@
-/** @module Differential cells against the official TypeScript printer, seeded by index. */
+/**
+ * @module Differential cells against the official TypeScript printer, seeded by index. RUNNER is `js_sim`,
+ * whose mode `pairs` runs each module beside what the printer made of it.
+ */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -57,7 +60,7 @@ function batch(start, length) {
   const output = result.outputText.split('__split__();')
   assert.equal(output.length, length)
   const input = rows.map((row, i) => JSON.stringify({ ...row, js: output[i] })).join('\n')
-  execFileSync(runner, { input: input + '\n', timeout: 30000, stdio: ['pipe', 'inherit', 'inherit'] })
+  execFileSync(runner, ['pairs'], { input: input + '\n', timeout: 30000, stdio: ['pipe', 'inherit', 'inherit'] })
 }
 
 const end = Number(first) + Number(count)

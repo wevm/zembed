@@ -230,6 +230,6 @@ pub fn run(o: corpus.options.Options) -> bool needs { corpus.disk.Names, std.sys
     let ids = corpus.ratchet.Ids.split(lists.target, lists.listed) { id => ran.contains(module_of(id, lists.known)) }
     corpus.ratchet.settle(root, corpus.ratchet.Words {
         title: "Python regression tests", oracle: "RustPython", tests: "CPython 3.15 tests that RustPython passes",
-        source: "RustPython-passing tests that fail on Zembed (tools/pyregr.zig).",
+        source: "RustPython-passing tests that fail on Zembed (blood/apps/corpus/regrtest.blood).",
     }, ids, outcome.passed, outcome.errors, o.update)?
 }

@@ -2,16 +2,39 @@
 
 fuzz.py ZIG BLOOD compile|run|lzma COUNT FIRST LAST    from the repository's root
 
-ZIG and BLOOD are the programs of `pyprobe.zig` and `blood/apps/py_probe`. Each seed from FIRST to
+ZIG is `pyprobe`, which `tools/reference.sh` builds, and BLOOD is `blood/apps/py_probe`. Each seed from FIRST to
 LAST draws COUNT inputs. The first are the target's corpus in tests/python/fuzz as it stands, and
 the rest cut, splice, reorder and corrupt its entries. `compile` compares the code or the error.
-`run` and `lzma` compare status, output, fuel and heap, under the limits of tests/python/fuzz.zig.
+`run` and `lzma` compare status, output, fuel and heap, under the limits below.
 """
 import os, random, re, struct, subprocess, sys, tempfile
 
 CORPUS = "tests/python/fuzz"
 MEMORY, FUEL = 8 << 20, 2_000_000
 MAX_BYTES = 8192
+# Decodes the bytes in `data` whole and in two pieces, which must agree.
+LZMA_PROGRAM = """import lzma
+mode, opts, stream = data[0] & 3, data[1], data[2:]
+lc = opts % 5
+lzma1 = {'id': lzma.FILTER_LZMA1, 'dict_size': 4096, 'lc': lc, 'lp': opts // 5 % (5 - lc), 'pb': opts // 25 % 5}
+lzma2 = {'id': lzma.FILTER_LZMA2, 'dict_size': 4096}
+def decoder():
+    if mode == 0: return lzma.LZMADecompressor(lzma.FORMAT_XZ)
+    if mode == 1: return lzma.LZMADecompressor(lzma.FORMAT_ALONE)
+    return lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[lzma1 if mode == 2 else lzma2])
+def decode(*pieces):
+    d, out = decoder(), b''
+    try:
+        for piece in pieces:
+            if not d.eof: out += d.decompress(piece)
+    except lzma.LZMAError: return 'bad', out
+    except MemoryError: raise SystemExit(0)
+    return d.eof, out
+whole = decode(stream)
+cut = len(stream) // 2
+pieces = decode(stream[:cut], stream[cut:])
+assert whole[0] == pieces[0], (whole[0], pieces[0])
+assert whole == pieces or whole[0] == 'bad', (len(whole[1]), len(pieces[1]))"""
 WORDS = re.compile(rb"\w+|\s+|[^\w\s]")
 TOKENS = rb"""def class if elif else for while try except finally with as import from return yield await
 async lambda match case type pass break continue raise global nonlocal del assert in is not and or
@@ -78,11 +101,7 @@ def drawn(kind, count, seed):
 
 def decoding(data):
     """The program of the `lzma` target over `data`, which needs two bytes."""
-    with open("tests/python/fuzz.zig") as f:
-        zig = f.read()
-    zig = zig[zig.index("const lzma_program"):]
-    lines = [line.strip()[2:] for line in zig[:zig.index(";\n")].split("\n") if line.strip().startswith("\\\\")]
-    return "\n".join([f"data = bytes.fromhex('{data.ljust(2, bytes(1)).hex()}')", *lines,
+    return "\n".join([f"data = bytes.fromhex('{data.ljust(2, bytes(1)).hex()}')", LZMA_PROGRAM,
                       "print(whole, pieces[0], len(pieces[1]))", ""]).encode()
 
 

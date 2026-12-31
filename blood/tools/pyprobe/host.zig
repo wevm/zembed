@@ -162,8 +162,15 @@ pub const Host = struct {
 
     fn describe(e: *const Entry) python.Stat {
         return .{
-            .directory = e.kind == .directory, .size = e.data.items.len, .mtime_ns = e.mtime, .mode = e.mode,
-            .link = e.kind == .link, .atime_ns = e.atime, .uid = e.uid, .gid = e.gid, .ino = e.ino,
+            .directory = e.kind == .directory,
+            .size = e.data.items.len,
+            .mtime_ns = e.mtime,
+            .mode = e.mode,
+            .link = e.kind == .link,
+            .atime_ns = e.atime,
+            .uid = e.uid,
+            .gid = e.gid,
+            .ino = e.ino,
         };
     }
 
@@ -279,5 +286,5 @@ fn parentOf(path: Bytes) Bytes {
 /// The name of `path` in the directory `parent`, when it lies there itself.
 fn nameIn(path: Bytes, parent: Bytes) ?Bytes {
     if (path.len < 2 or !std.mem.eql(u8, parentOf(path), parent)) return null;
-    return path[if (parent.len == 1) 1 else parent.len + 1 ..];
+    return path[if (parent.len == 1) 1 else parent.len + 1..];
 }

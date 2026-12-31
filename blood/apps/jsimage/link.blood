@@ -6,7 +6,7 @@ namespace jsimage
 /// The tables every locale shares, in the order `blood/realm/realm.blood` reads them.
 const SHARED: [str; 3] = ["locale", "zones", "collation"]
 
-/// The files of an image that `jsimage record` or `zig build realm` wrote to a directory.
+/// The files of an image that `jsimage record` wrote to a directory.
 struct Files { stored: Vec<u8>, coded: Vec<u8>, prelude: Vec<u8>, engine: Vec<u8>, scripts: Vec<u8> }
 
 /// Writes `blood/realm` under `root` from the image in `dir`. With `english`, the program links the

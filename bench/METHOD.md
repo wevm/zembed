@@ -71,7 +71,8 @@ git -C ../quickjs worktree add --detach "$T/qjs" 1febd3c
 for engine in zembed djs ibex qjs; do
   git -C "$T/$engine" apply "$PWD/bench/probes/$engine.patch"
 done
-cp -R bench "$T/runner"
+mkdir "$T/runner"
+git archive v0.46.1 bench | tar -x --strip-components=1 -C "$T/runner"
 patch -d "$T/runner" -p1 < bench/probes/runner.patch
 
 # Build the probes and record the traces separately from the median runs.
@@ -131,7 +132,8 @@ zig build-exe -OReleaseSafe -fstrip --dep lattice -Mroot=bench/storage/lattice.z
 cargo bench --locked --manifest-path bench/storage/Cargo.toml --bench files --no-run
 
 # Run serially on one idle CPU. Rotate the first backend between trials.
-taskset -c 2 zig build bench-files -Doptimize=ReleaseSafe
+library=$(blood/tools/host.sh lib host esnext)
+(cd bindings/zig && taskset -c 2 zig build bench-files -Doptimize=ReleaseSafe -Dlibrary="$library")
 taskset -c 2 "$L/bench-lattice"
 for backend in zembed wasmer vfs; do
   taskset -c 2 cargo bench --locked --manifest-path bench/storage/Cargo.toml \
@@ -205,8 +207,7 @@ Each child seeds 1,457 files: 384 source files of 2 KiB in 24 directories, 1,071
 ```sh
 # Compile the SDK as the package ships, then run seven trials on two cores.
 pnpm --dir bench/fs install
-zig build core-wasm -Dcore-lib=esnext -Dcore-intl=false -Dwasm-opt="$WASM_OPT"
-cp zig-out/core-wasm/*.wasm bindings/ts/src/internal/
+node bindings/ts/scripts/wasm.ts
 pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
 cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 ZEMBED_BENCH_TS=/tmp/zembed-ts taskset -c 2,3 node --experimental-vfs bench/fs/compare.mjs 7 \
@@ -260,12 +261,12 @@ taskset -c 2 "$BIN/bench" metrics --zembed "$BIN/zembed-cell" --snap "$BIN/cell-
   --djs "$DJS" --ibex "$IBEX" --wasm zembed="$BIN/zembed-cell.wasm"
 for n in 1 100 1000 10000; do taskset -c 2 "$BIN/bench" memory $n; done
 taskset -c 2 node --no-warnings tests/migration/fleet.mjs "$BIN/zembed-cell.wasm" 512
-taskset -c 2 zig build type-latency
+taskset -c 2 node --no-warnings bench/compilation.mjs "$BIN/zembed-cell-ts.wasm"
 ```
 
 The [output](measurements.txt) starts with the 12-round benchmark, then the single-run Uphill metrics, native fleets, Node fleet and compiler probe. Snapshot writes include startup and object creation. Each round writes a fresh image and verifies the resumed output. Size refers to the last image.
 
-Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
+Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) compiles sources that throw first, so none of them runs. It alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
 
 CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `bench compare` applies that bound to every row, measures a row past it twice, and requires at least nine rounds.
 
@@ -284,8 +285,7 @@ git clone https://github.com/earendil-works/psh ../psh
 git -C ../psh checkout 234d9a999dd82bed91046b018feedb2a2016a123
 cargo build --manifest-path ../psh/Cargo.toml --release -p psh
 (cd ../psh && rustup target add wasm32-unknown-unknown && scripts/build-wasm)
-zig build core-wasm -Dcore-lib=esnext -Dcore-intl=false -Dwasm-opt="$WASM_OPT"
-cp zig-out/core-wasm/*.wasm bindings/ts/src/internal/
+node bindings/ts/scripts/wasm.ts
 pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
 cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
 pnpm --dir bench/shells install
@@ -297,7 +297,6 @@ export ZEMBED_BENCH_PSH="$PWD/../psh" ZEMBED_BENCH_TS=/tmp/zembed-ts
 taskset -c 2,3 "$BIN/bench" shells --zembed "$BIN/bench-shell-host" --bash "$PWD/bash53/bin/bash" --dash /usr/bin/dash \
   --psh ../psh/target/release/psh --node "$(which node)" --bun "$(which bun)" \
   --psh-checkout ../psh --rounds 10 --samples bench/shells.csv
-zig build metric-tools
 taskset -c 2,3 python3 bench/shells/trace.py /tmp/zembed-shells \
   zembed=native="$BIN/bench-shell-host" bash=native="$PWD/bash53/bin/bash" \
   psh=native=../psh/target/release/psh zembed=node=node just-bash=node=node psh=node=node

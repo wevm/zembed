@@ -2,7 +2,7 @@
 
 Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 
-`zig build test:shell:conformance -Dshell-update` writes this file.
+`corpus shell tests/shell --update` writes this file.
 
 ## Suites
 

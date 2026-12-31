@@ -7,18 +7,17 @@
 //!
 //! (cd blood && for app in zembed_cell cell_snap; do blood build apps/$app --release --symbols \
 //!     --target x86_64-unknown-linux-musl -o /tmp/$app; done)
-//! zig run --dep cells -Mroot=blood/tools/order/order.zig -Mcells=bench/cells.zig -- \
-//!     /tmp/zembed_cell /tmp/cell_snap
+//! zig run blood/tools/order/order.zig -- /tmp/zembed_cell /tmp/cell_snap
 //!
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
 //! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
-//! sets the marks.
+//! sets the marks. The scripts come from `bench/workloads.txt`, so this runs at the repository's root.
 const std = @import("std");
-const cells = @import("cells");
 const assert = std.debug.assert;
 const linux = std.os.linux;
 
 const output = "blood/tools/order/functions.txt";
+const workloads = "bench/workloads.txt";
 const breakpoint: u8 = 0xCC;
 /// Where `PTRACE_GETREGS` puts the instruction pointer on x86-64.
 const rip = 16;
@@ -88,13 +87,14 @@ pub fn main(init: std.process.Init) !void {
     const image = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .unlimited);
     const functions = try symbols(arena, image);
     var place: u32 = 0;
-    for (cells.scripts, 0..) |script, i| {
+    const cases = try scriptsOf(init, arena);
+    for (cases, 0..) |script, i| {
         const request = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(.{ .id = "c0", .source = script.source }, .{})});
         try trace(functions, cell, request, @intCast(i), &place);
         try sample(functions, cell, request, bench);
         std.log.info("{s}", .{script.name});
     }
-    try trace(functions, cell, session, cells.scripts.len, &place);
+    try trace(functions, cell, session, @intCast(cases.len), &place);
     try sample(functions, cell, session, bench);
     const list = try std.Io.Dir.cwd().readFileAlloc(init.io, "blood/tools/order/natives.js", arena, .unlimited);
     var scripts = std.mem.tokenizeScalar(u8, list, '\n');
@@ -131,6 +131,32 @@ pub fn main(init: std.process.Init) !void {
         if (!entry.found_existing) try out.writer.print("{s}{s}\n", .{ name, if (fast.contains(name)) " *" else "" });
     }
     try dir.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+}
+
+const Script = struct { name: []const u8, source: []const u8 };
+
+/// The cases of `workloads`, as `bench cells` reads them (blood/apps/bench/text.blood): the lines
+/// `## KEY: VALUE` after `## case: NAME`, then the source, or a file beside it that `file` names.
+fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator) ![]const Script {
+    const text = try std.Io.Dir.cwd().readFileAlloc(init.io, workloads, arena, .unlimited);
+    var list: std.ArrayList(Script) = .empty;
+    var blocks = std.mem.splitSequence(u8, text, "## case: ");
+    _ = blocks.next();
+    while (blocks.next()) |block| {
+        var lines = std.mem.splitScalar(u8, block, '\n');
+        const name = lines.first();
+        var source: ?[]const u8 = null;
+        while (lines.peek()) |line| {
+            if (!std.mem.startsWith(u8, line, "## ")) break;
+            _ = lines.next();
+            const file = std.mem.cutPrefix(u8, line, "## file: ") orelse continue;
+            const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(workloads).?, file });
+            source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .unlimited);
+        }
+        try list.append(arena, .{ .name = name, .source = source orelse std.mem.trimEnd(u8, lines.rest(), "\n") });
+    }
+    if (list.items.len == 0) return error.NoWorkloads;
+    return list.items;
 }
 
 /// A symbol without the hashes Blood ends it in, as `clang` beside this file reads one.

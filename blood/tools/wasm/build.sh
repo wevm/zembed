@@ -28,6 +28,8 @@ usage() { echo "usage: blood/tools/wasm/build.sh KIND OUT" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
+# A release's BLOOD_CPU=generic is for native code. Here it would add 111 KB to the cell.
+unset BLOOD_CPU
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES\|TYPESCRIPT' ;;
 cell-ts) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|REUSE_MODULES' ;;

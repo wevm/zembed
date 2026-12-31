@@ -7,10 +7,9 @@
 #                                  `english` links the locale files of English and its regions alone.
 #   python                         Writes blood/pylib/lib.blood and image.blood.
 #
-# Git ignores these files. The realm comes from blood/apps/jsimage, which records the files that
-# `zig build realm` installs, and the Python image from blood/apps/pyimage. ZEMBED_REALM_DIR names a
-# directory that keeps the recorded files. ZEMBED_CONTRACT and ZEMBED_SCRIPTS (paths without spaces)
-# add a host's own contract and setup scripts, as `-Dimage-contract` and `-Dimage-script` do.
+# Git ignores these files. The realm comes from blood/apps/jsimage, and the Python image from
+# blood/apps/pyimage. ZEMBED_REALM_DIR names a directory that keeps the recorded files. ZEMBED_CONTRACT and
+# ZEMBED_SCRIPTS (paths without spaces) add a host's own contract and setup scripts.
 set -eu
 usage() { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 [ $# -ge 1 ] || usage

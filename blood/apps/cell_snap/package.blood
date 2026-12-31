@@ -1,8 +1,9 @@
-/// The program `cell-snap` of the benchmarks: it writes and resumes one cell's snapshot.
+/// The program `cell-snap`, which writes and resumes one cell's snapshot, for the benchmarks and for the
+/// exchange with `zembed-cell.wasm`.
 Package {
     name: "cell_snap"
     entry: "cell_snap.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     ffi: Ffi {}
-    deps: [Dep { name: "cell" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
+    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
 }

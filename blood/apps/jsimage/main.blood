@@ -3,8 +3,7 @@
 //
 // `jsimage record` records the realm image of the engine: it builds a realm with `js.engine.init`,
 // which runs `builtins.js`, compiles the cell's prelude as source 1, runs the setup scripts and
-// writes the image. A cell then restores the realm instead of building it. DIR receives the files
-// that `zig build realm` installs:
+// writes the image. A cell then restores the realm instead of building it. DIR receives:
 //
 //   realm.stored  the image a native cell maps
 //   realm.img     the image coded for a Wasm cell

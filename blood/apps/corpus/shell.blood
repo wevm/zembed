@@ -169,7 +169,7 @@ fn score(all: Corpus, groups: Vec<Group>, results: Vec<corpus.pool.Verdict>) -> 
     }
     categories.sort_by { (a: corpus.pool.Tally, b: corpus.pool.Tally) -> Ordering => more_failures(a, b) }
     sources.sort_by { (a: corpus.pool.Tally, b: corpus.pool.Tally) -> Ordering => more_failures(a, b) }
-    let out = "# Shell conformance score\n\nMatches bash 5.3: ${whole.pass}/${whole.total} (${percent(whole)}). Stderr also matches in ${whole.errors}.\n\n`zig build test:shell:conformance -Dshell-update` writes this file.\n"
+    let out = "# Shell conformance score\n\nMatches bash 5.3: ${whole.pass}/${whole.total} (${percent(whole)}). Stderr also matches in ${whole.errors}.\n\n`corpus shell tests/shell --update` writes this file.\n"
     put_table(mut out, "Suites", "Suite", suites)
     put_table(mut out, "Categories", "Category", categories)
     put_table(mut out, "Source files by failures", "File", sources)
