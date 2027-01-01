@@ -775,7 +775,8 @@ jobs:
           - { name: schedules, run: 'sim:schedules' }
           - { name: shell, run: 'sim:shell -- 0:2000' }
           - { name: inspect, run: 'sim:inspect -- 0:20000' }
-          - { name: store, run: 'sim:store -- 0:2000' }
+          - { name: store 1, run: 'sim:store -- 0:1000' }
+          - { name: store 2, run: 'sim:store -- 1000:1000' }
     timeout-minutes: 7
 
     steps:

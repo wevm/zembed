@@ -109,8 +109,12 @@ if [ $format = elf ]; then
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  sized
-  export BLOOD_CC="$work/clang"
+  # A library with extensions skips that: Clang would run twice over one file, for minutes each.
+  if [ -z "${ZEMBED_PY_EXT:-}" ]; then
+    sized
+    compiler=$work/clang
+  fi
+  export BLOOD_CC="$compiler"
   # A traced library keeps its lines, and any other drops them.
   lines="--trap brief"
   [ -z "${ZEMBED_SYMBOLS:-}" ] || lines=--symbols
