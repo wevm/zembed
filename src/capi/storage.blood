@@ -98,7 +98,7 @@ pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
 }
 
 fn write_file(mut c: sdk.Core, who: sdk.HostCaller, mode: u32, path: [u8], data: [u8], out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
-    if mode != 1 && c.write_again(who, mode != 3, path, data)? is .Some(v) { return Shim.commit(out, 0, v.revision, v.machine, path) }
+    if mode != 1 && c.write_again(who, mode != 3, path, data)? is .Some(v) { return Shim.commit(out, 0, v.revision, v.machine, c.tree[0].again_path()) }
     let op: files.Operation = match mode {
         0 => .Upsert,
         1 => .Put,

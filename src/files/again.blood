@@ -23,6 +23,9 @@ pub fn Volume.again(v: Volume, cwd: [u8], root: [u8], path: [u8]) -> Option<u32>
     .Some(v.last_slot)
 }
 
+/// The full path of the file that `again` found, as a reply names it.
+pub fn Volume.again_path(v: Volume) -> [u8] { slice_of(v.text, v.last) }
+
 /// What `.Read` of `len` bytes from `start` returns, unless it is empty or lies in several runs.
 pub fn Volume.read_again(v: Volume, slot: u32, start: u32, len: u32) -> Option<[u8]> {
     let f: view File = v.files[slot.to_u64()]

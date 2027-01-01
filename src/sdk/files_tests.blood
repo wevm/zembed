@@ -21,7 +21,8 @@ fn served(mut c: Core, who: HostCaller) -> (bool, bool, bool) needs { Host, file
         let long = try c.stat(who.caller(), LOG, true)
         assert long is .Ok(l) && l == s
     }
-    let wrote = try c.write_again(who, false, LOG, b"+")
+    let wrote = try c.write_again(who, false, NAME, b"+")
+    if wrote is .Ok(.Some(_)) { assert c.tree[0].again_path() == LOG }
     (read is .Some(_), stat is .Some(_), wrote is .Ok(.Some(_)))
 }
 

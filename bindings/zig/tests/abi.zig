@@ -337,6 +337,13 @@ test "files seed by slot and the binary file calls read, append, stat and list t
     try testing.expectEqual(0, stat.type);
     try testing.expectEqual(status_not_found, zembed_runtime_fs_stat(box.?, str("/work/m1/none"), 1, &stat));
 
+    // A commit names the full path, however the host names the file and whichever file it called on last.
+    for ([_][]const u8{ "/work/m1/d/e", "m1/b", "m1/b", "/work/m1/b" }) |name| {
+        try testing.expectEqual(0, zembed_runtime_fs_write(box.?, mode_append, str(name), str("!"), &commit));
+        const full = if (std.mem.endsWith(u8, name, "e")) "/work/m1/d/e" else "/work/m1/b";
+        try testing.expectEqualStrings(full, commit.path[0..commit.path_len]);
+    }
+
     // The first listing scans the names, and the second reads the sorted run.
     for (0..2) |_| {
         try testing.expectEqual(0, zembed_runtime_fs_readdir(box.?, str("/work/m1"), null, &out));
