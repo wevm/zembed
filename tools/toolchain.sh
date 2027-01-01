@@ -6,11 +6,11 @@
 # commit, for a machine without a release: the fork's tools/build-wevm-toolchain.sh writes one in
 # about 17 minutes on 4 cores, and needs clang and lld 22 ($BLOOD_CC).
 set -eu
-commit=9e410645a054270edfaa8891436f04effe7c4860
+commit=4f2f5e9e397c1724db2420f469774ab3e3a7e748
 version=0.0.30
-sums="5b26cd81880df795b73b09e300e1bcbee3107b9edd5d4a4fc8c1083d61271840  blood-0.0.30-linux-arm64.tar.gz
-8c3020e46c01c60492b5360a0dae169a14bbde9bce754693ba55568fca6f462c  blood-0.0.30-linux-x86_64.tar.gz
-5a779e89d9fb996bc158a10a979cc6b07478f885c430c6a96ed8d954a9d340e5  blood-0.0.30-macos-arm64.tar.gz"
+sums="b33f2e74226461d44d176b508383bb8d3ff13182f6dd608dd89094d197424c17  blood-0.0.30-linux-arm64.tar.gz
+05a6d3b203124e071a202589619646a7c824dcf28844afbb14de9737c9a5e797  blood-0.0.30-linux-x86_64.tar.gz
+ae7446a5ca29e0069e6e453f6a59dcd4b65a1cb5a97f00faf64e69c2e64242ae  blood-0.0.30-macos-arm64.tar.gz"
 home=$HOME/.blood/toolchains/v$version
 stamp=$home/zembed-commit
 
