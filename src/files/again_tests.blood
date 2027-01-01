@@ -1,0 +1,117 @@
+// The law of the short way: a volume that answers by it whenever it can, and one that walks each
+// request, return the same bytes, metadata, revisions and errors, and hold the same files.
+namespace files
+
+/// What a planted fault does to the short way.
+@derive(Copy, Eq)
+enum Slip { None, Base, Grants, Clock, Links, Bounds, Revision }
+
+/// The roots of a draw. Each holds some of the paths, none of them, or holds them in a list.
+const ROOTS: [[u8]; 8] = [b"/work", b"/work", b"/work", b"/work/a", b"/", b"", b"/wor", b"/work/b\0/work/a"]
+
+const PATHS: [[u8]; 8] = [b"/work/a", b"/work/a", b"/work/ab", b"/work/b/c", b"/work/b", b"/work/l", b"a", b"b/c"]
+
+const OPERATIONS: [Operation; 15] = [
+    .Read, .Read, .Read, .Stat, .Stat, .Append, .Append, .Overwrite, .Upsert, .Upsert, .Put, .Mkdir, .Remove, .Rename, .Symlink,
+]
+
+/// One answer as bytes, so that two compare.
+fn told(v: Volume, answer: Result<Reply, Error>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match answer {
+        .Ok(reply) => {
+            out.push(reply.status.code().to_u8())
+            out.push_u32_le(reply.revision)
+            out.push_u32_le(reply.count)
+            out.push_bytes(std.bytes.of_str("${reply.meta}"))
+            v.append_data(reply, mut out)
+        },
+        .Err(e) => { out.push_bytes(std.bytes.of_str("$e")) },
+    }
+    out
+}
+
+/// `told` for the answer of the short way, or none without one.
+fn told_again(mut v: Volume, access: Access, r: Request, slip: Slip) -> Option<Vec<u8>> {
+    let writes = r.op is .Append | .Overwrite | .Upsert
+    if !writes && !(r.op is .Read | .Stat) { return .None }
+    if slip == .Links { v.symlinks = 0 }
+    let root = if slip == .Grants { r.path[..std.num.min(5, r.path.len())] } else if writes { access.write } else { access.read }
+    let cwd: [u8] = if slip == .Base { b"/work" } else { access.cwd }
+    let slot = v.again(cwd, root, r.path) ?? { return .None }
+    if r.op is .Read {
+        let len = if slip == .Bounds { r.end + 1 } else { r.end }
+        let data = v.read_again(slot, r.start, len) ?? { return .None }
+        let out = told(v, .Ok(Reply {}))
+        out.push_bytes(data)
+        return .Some(move out)
+    }
+    if r.op is .Stat {
+        let (meta, count) = v.stat_again(slot)
+        return .Some(told(v, .Ok(Reply { meta, count, revision: v.files[slot.to_u64()].revision })))
+    }
+    let time = if slip == .Clock { 0 } else { r.time ?? 0 }
+    let made = try v.write_again(slot, !(r.op is .Append), r.a, time)
+    .Some(match made {
+        .Ok(revision) => told(v, .Ok(Reply { revision: if slip == .Revision { revision + 1 } else { revision } })),
+        .Err(e) => told(v, .Err(e)),
+    })
+}
+
+fn same_files(a: Volume, b: Volume) -> bool {
+    if a.files.len() != b.files.len() || a.revision != b.revision || a.now != b.now || a.last != b.last { return false }
+    for i in 0..a.files.len() {
+        if a.files[i].meta != b.files[i].meta || a.files[i].revision != b.files[i].revision || a.files[i].size() != b.files[i].size() { return false }
+    }
+    true
+}
+
+/// Counts the short answers in `took`.
+fn again_walk(mut t: std.Tape, slip: Slip, mut took: u64) -> bool {
+    let a = Volume.new()
+    let b = Volume.new()
+    let path = PATHS[0]
+    for step in 0..t.pick(60) + 1 {
+        // The short way serves a path that returns.
+        if t.pick(4) == 0 { path = PATHS[t.pick(8)] }
+        let data = draw_data(mut t)
+        let op = OPERATIONS[t.pick(15)]
+        let cwd: [u8] = if t.pick(4) == 0 { b"/work/b" } else { b"/work" }
+        let access = Access { cwd, read: ROOTS[t.pick(8)], write: ROOTS[t.pick(8)] }
+        // The targets of a link and of a rename are paths, and every other operation takes bytes.
+        let other = op is .Rename | .Symlink
+        let r = Request {
+            op, path, a: if other { PATHS[t.pick(5)] } else { data }, start: if op is .Read { t.pick(9000).to_u32() / (1 + t.pick(900).to_u32()) } else { 0 }
+            end: if op is .Read { t.pick(9000).to_u32() } else { 0 }, output: .Runs
+            time: if op is .Read | .Stat { .None } else { .Some(step.to_i64() + 1) }
+        }
+        let answer = try a.apply_private(access, r)
+        let want = told(a, answer)
+        let short = told_again(mut b, access, r, slip)
+        if short is .Some(_) { took += 1 }
+        let got = short ?? {
+            let walked = try b.apply_private(access, r)
+            told(b, walked)
+        }
+        if got != want || !same_files(a, b) { return false }
+    }
+    sound(b)
+}
+
+test "the short way answers as the walk does" (seed: u64) {
+    let took: u64 = 0
+    verify.property(seed: seed, trials: 400) { mut t => again_walk(mut t, .None, mut took) }
+    // A law over calls that all walk would show nothing.
+    assert took > 200
+}
+
+fn slipped(name: str, slip: Slip) -> verify.BreakVerdict {
+    let took: u64 = 0
+    verify.breaks(name, verify.check(name: "again", seed: 11, trials: 2000, shrink_replays: 0) { mut t => again_walk(mut t, slip, mut took) }, .{})
+}
+
+test "the law catches each planted fault of the short way" {
+    verify.assert_all_break([
+        slipped("base", .Base), slipped("grants", .Grants), slipped("clock", .Clock), slipped("links", .Links), slipped("bounds", .Bounds), slipped("revision", .Revision),
+    ])
+}

@@ -1,0 +1,52 @@
+// The short way for a host that calls on the file of the last call again, as an editor or a log does.
+// A request walks the operations, the mounts, the links and the names. For the path that `last` holds,
+// in a tree without mounts and links, that walk ends at `last_slot` whenever the grants allow it.
+//
+// Each function here answers only what `Volume.apply` would answer, and returns none otherwise, for
+// each refusal too. The caller then asks `Volume.apply`.
+namespace files
+
+/// The file of the last call, when `path` names it from `cwd` and `root` holds it. Grants of several
+/// roots return none.
+pub fn Volume.again(v: Volume, cwd: [u8], root: [u8], path: [u8]) -> Option<u32> {
+    if v.mounts.len() != 0 || v.traced || v.symlinks != 0 || v.last.len == 0 { return .None }
+    // The stored name is canonical and without NUL, so a path with dots never equals it, and a list
+    // of roots never equals a part of it. The lengths refuse most other paths at once.
+    let name = slice_of(v.text, v.last)
+    if path.len() >= name.len() {
+        if name != path { return .None }
+    } else {
+        if cwd.len() < 2 || name.len() != cwd.len() + 1 + path.len() { return .None }
+        if !below(cwd, name) || name[cwd.len() + 1..] != path { return .None }
+    }
+    if root.len() == 0 || !below(root, name) { return .None }
+    .Some(v.last_slot)
+}
+
+/// What `.Read` of `len` bytes from `start` returns, unless it is empty or lies in several runs.
+pub fn Volume.read_again(v: Volume, slot: u32, start: u32, len: u32) -> Option<[u8]> {
+    let f: view File = v.files[slot.to_u64()]
+    let size = f.size()
+    if start >= size || len == 0 { return .None }
+    let end = if len < size - start { start + len } else { size }
+    let i = locate_byte(f, start)
+    let run = run_at(f, mut i, start, end)
+    if run.len != end - start { return .None }
+    .Some(v.space.bytes(page_of(f, run.block), run.offset, run.len))
+}
+
+/// What `.Stat` describes: the metadata and the size.
+pub fn Volume.stat_again(v: Volume, slot: u32) -> (Meta, u32) {
+    let at = slot.to_u64()
+    (v.files[at].meta, v.files[at].size())
+}
+
+/// What `.Append`, or `.Overwrite` and `.Upsert` with `whole`, do at `time`. Returns the revision.
+pub fn Volume.write_again(mut v: Volume, slot: u32, whole: bool, data: [u8], time: i64) -> u32 fails { Error } {
+    v.now = time
+    if data.len() > MAX_FILE.to_u64() || v.revision == TOP { fail .Limit }
+    let at = slot.to_u64()
+    if whole { v.files[at].overwrite(mut v.space, data)? } else { v.files[at].append(mut v.space, data)? }
+    changed(mut v, at)
+    v.revision
+}

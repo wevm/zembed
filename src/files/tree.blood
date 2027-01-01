@@ -53,6 +53,10 @@ priv fn describe(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error }
         return Reply { data }
     }
     if found.slot >= DIR { return Reply { path: .Name(found.name), whole: true, meta } }
+    if !meta.is_link() {
+        v.last = found.name
+        v.last_slot = found.slot
+    }
     let at = found.slot.to_u64()
     Reply { path: .Name(found.name), count: v.files[at].size(), revision: v.files[at].revision, meta }
 }

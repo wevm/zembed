@@ -586,16 +586,23 @@ priv fn tree_op(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply 
         if guarded && r.revision != v.files[at].revision { return Reply { status: .Conflict } }
         let status = change(mut v, at, r, false)?
         if status != .Ok { return Reply { status } }
-        v.files[at].revision = v.revision + 1
-        v.files[at].meta.mtime = v.now
-        v.files[at].meta.ctime = v.now
+        changed(mut v, at)
     } else {
         if guarded { return Reply { status: .Conflict } }
         if r.op is .Overwrite | .Truncate { fail missing(v, path) }
         name = insert(mut v, path, r.a)?
+        v.revision += 1
     }
-    v.revision += 1
     Reply { path: .Name(name), revision: v.revision }
+}
+
+// Gives the file at `at` the next revision and the clock of the request that changed it.
+@inline
+priv fn changed(mut v: Volume, at: u64) {
+    v.revision += 1
+    v.files[at].revision = v.revision
+    v.files[at].meta.mtime = v.now
+    v.files[at].meta.ctime = v.now
 }
 
 priv fn read_file(mut v: Volume, found: Found, r: Request) -> Reply fails { Error } {
