@@ -83,7 +83,7 @@ if [ -n "$llvm" ]; then
     echo "BLOOD_WASM_LD=$(brew --prefix lld@22)/bin/wasm-ld"
     echo "ZEMBED_CLANG=$bin/clang"
     echo "ZEMBED_LD=$(brew --prefix lld@22)/bin/ld.lld"
-    for tool in ar nm objcopy; do echo "ZEMBED_$(echo $tool | tr a-z A-Z)=$bin/llvm-$tool"; done
+    for tool in ar nm objcopy readelf; do echo "ZEMBED_$(echo $tool | tr a-z A-Z)=$bin/llvm-$tool"; done
   else
     if [ ! -x /usr/bin/clang-22 ]; then
       codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
@@ -93,8 +93,7 @@ if [ -n "$llvm" ]; then
         sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
       # A runner's other third-party lists can fail the update.
       [ -z "${CI:-}" ] || sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources ! -name llvm.list -delete
-      sudo apt-get update -q >&2
-      sudo apt-get install -y -q --no-install-recommends clang-22 lld-22 llvm-22 musl-dev >&2
+      "$(dirname "$0")/apt.sh" clang-22 lld-22 llvm-22 musl-dev >&2
     fi
     echo "BLOOD_CC=/usr/bin/clang-22"
     echo "BLOOD_WASM_LD=/usr/lib/llvm-22/bin/wasm-ld"
