@@ -72,7 +72,7 @@ elif [ -n "${ZEMBED_PY_EXT:-}" ]; then
   mv "$work/package.blood" "$tree/src/pyext/package.blood"
 fi
 
-# `--strip-blame` keeps each check and leaves out the source location that a trap prints, as in the
+# `--trap brief` keeps each check and leaves out the source location that a trap prints, as in the
 # cell and the Wasm modules: 1.1 MB of a static program, whose linker cannot drop them.
 # A library runs on every processor of its architecture.
 export BLOOD_CPU=generic
@@ -104,7 +104,7 @@ if [ $format = elf ]; then
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
   # A traced library keeps its lines, and any other drops them.
-  lines=--strip-blame
+  lines="--trap brief"
   [ -z "${ZEMBED_SYMBOLS:-}" ] || lines=--symbols
   (cd "$tree" && blood build src/capi --release $lines --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/src/capi/abi.c" -o "$work/objects/abi.o"
@@ -114,7 +114,7 @@ else
   log=$work/log
   export BLOOD_CC="$tools/link/clang"
   if [ $format = coff ]; then
-    (cd "$tree" && blood build src/capi --release --strip-blame --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+    (cd "$tree" && blood build src/capi --release --trap brief --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   else
     # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
     # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
@@ -128,7 +128,7 @@ else
     # shared one stops at the missing `/usr/bin/clang`.
     case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-    (cd "$tree" && blood build src/capi --release --strip-blame --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+    (cd "$tree" && blood build src/capi --release --trap brief --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
     "$ar" rcsD "$work/blood.a" "$work"/apple/*
   fi

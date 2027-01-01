@@ -35,7 +35,7 @@ if [ -z "${apple:-}" ]; then
     "$tools/link/musl" "$1" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
-  (cd "$root" && blood build src/apps/zembed_cell --release --strip-blame --target "$target" -o "$out")
+  (cd "$root" && blood build src/apps/zembed_cell --release --trap brief --target "$target" -o "$out")
   exit
 fi
 
@@ -47,7 +47,7 @@ mkdir "$work/objects"
 (cd "$root" && BLOOD_CC="$tools/link/clang" ZEMBED_CLANG="$work/clang" ZEMBED_OBJECTS="$work/objects" \
   ZEMBED_TRIPLE="$apple-apple-macosx$version.0" ZEMBED_HEADERS="$lib/include/any-darwin-any" \
   BLOOD_CACHE_DIR="$work/cache" \
-  blood build src/apps/zembed_cell --release --strip-blame --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
+  blood build src/apps/zembed_cell --release --trap brief --target "$target" -o "$work/linked") >"$work/log" 2>&1 ||
   grep -Eq 'native link failed|codesign' "$work/log" || { cat "$work/log" >&2; exit 1; }
 
 # `order/clang` orders the functions of a Linux link the same way. A macOS symbol starts with `_`.

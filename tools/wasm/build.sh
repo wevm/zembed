@@ -109,7 +109,7 @@ if [ -n "$out" ] && [ -z "${ZEMBED_LINK_ARCHIVE:-}" ]; then
   packer=$!
 fi
 (cd "$tree" && blood build "$entry" --release --emit cdylib --target wasm32-unknown-unknown \
-  --opt z --strip-blame --lto full -o "$work/raw.wasm")
+  --opt z --trap brief --lto full -o "$work/raw.wasm")
 [ -z "${ZEMBED_RAW:-}" ] || cp "$work/raw.wasm" "$ZEMBED_RAW"
 if [ -n "${ZEMBED_LINK_ARCHIVE:-}" ]; then
   [ -f "$out" ] || { echo "build: the link wrote no library" >&2; exit 1; }
