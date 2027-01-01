@@ -210,6 +210,10 @@ else
   "$nm" --defined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/local"
   awk -v lead="$prefix" -f "$tools/link/names.awk" "$work/foreign" "$work/defined" "$work/local" >"$work/names"
 fi
+# Blood's crash report finds the program at the start of its `__TEXT`. For that symbol, Zig 0.17.1's
+# linker adds a second `__TEXT` segment, and no Mac starts the program. Both linkers place this one
+# at the same address.
+[ $format != macho ] || echo 'segment$start$__TEXT ___dso_handle' >>"$work/names"
 set -- --strip-debug
 [ -z "${ZEMBED_SYMBOLS:-}" ] || set --
 if [ $format = coff ]; then

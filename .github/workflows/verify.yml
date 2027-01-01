@@ -192,8 +192,8 @@ jobs:
             run: |
               repo run test:shell:conformance -- --only agent/ --jobs 4
               repo run test:python:conformance -- --shard 0/8 --jobs 4
-          - name: stack
-            run: repo run stack
+          - name: libraries
+            run: repo run stack link
     timeout-minutes: 10
 
     steps:
@@ -206,7 +206,7 @@ jobs:
       - name: Restore outputs
         uses: ./.github/actions/outputs
         with:
-          names: '{images,cell,library}'
+          names: '{images,cell,library,library-swift}'
 
       - name: Run tests
         run: ${{ matrix.run }}
