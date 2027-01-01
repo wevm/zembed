@@ -13,7 +13,7 @@ fn LiveSession.drop(move s: LiveSession) needs { Shim } {
 @export("zb_live_claim")
 pub fn live_claim(view: u64, mount: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let made = provide { Storage(v.host) } { try v.rt.claim_live(v.policy, mount) }
         match made {
             .Ok(claim) => {
@@ -51,14 +51,17 @@ pub fn live_execute(raw: u64, requests: [u8], reply: u64) -> i32 {
             .Err(e) => { return e.status() },
         }
         loop {
-            if move std.hot.try_box_take<LiveSession>(raw) is .Some(taken) {
-                let s = move taken
-                let out: Vec<u8> = []
-                let done = provide { Storage(s.view.host) } { try s.view.rt.run_live(s.claim, effects, mut out) }
-                if move std.hot.try_box_put(raw, move s) is .Some(back) { back.drop() }
-                return if done is .Err(e) { e.status() } else { give(reply, out) }
+            match move std.hot.try_box_claim<LiveSession>(raw) {
+                .Claimed(taken) => {
+                    let s = move taken
+                    let out: Vec<u8> = []
+                    let done = provide { Storage(s.view.host) } { try s.view.rt.run_live(s.claim, effects, mut out) }
+                    if move std.hot.try_box_put(raw, move s) is .Some(back) { back.drop() }
+                    return if done is .Err(e) { e.status() } else { give(reply, out) }
+                },
+                .Busy => Shim.pause(),
+                .Invalid => { return sdk.Error.Invalid.status() },
             }
-            Shim.pause()
         }
     } }
 }

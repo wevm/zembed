@@ -4,7 +4,7 @@ namespace capi
 @export("zb_fs")
 pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.rt.remotes) } { try v.rt.file_action(v.policy, binary != 0, action, input, data, mut out) }

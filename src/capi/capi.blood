@@ -58,15 +58,19 @@ fn View.drop(move v: View) needs { Shim } {
 /// The tag of a `View` box, which the compiler folds. Without it each claim hashes the type again.
 const VIEW: std.hot.BoxKey<View> = std.hot.box_key<View>()
 
-/// A share of the view behind `raw`. Another thread holds the box only while it copies a share.
-fn view_of(raw: u64) -> View needs { Shim } {
+/// A share of the view behind `raw`, or none for a handle that the host released or never had.
+/// Another thread holds the box only while it copies a share.
+fn view_of(raw: u64) -> Option<View> needs { Shim } {
     loop {
-        if move std.hot.try_box_lease<View>(raw, VIEW) is .Claimed((lease, held)) {
-            let own = held.share()
-            std.hot.box_restore(move lease, move held)
-            return move own
+        match move std.hot.try_box_lease<View>(raw, VIEW) {
+            .Claimed((lease, held)) => {
+                let own = held.share()
+                std.hot.box_restore(move lease, move held)
+                return .Some(move own)
+            },
+            .Busy => Shim.pause(),
+            .Invalid => { return .None },
         }
-        Shim.pause()
     }
 }
 
@@ -79,23 +83,26 @@ fn view_of(raw: u64) -> View needs { Shim } {
 /// the handle waits for the box, `zb_release` too.
 fn file_call(raw: u64, call: FileCall) -> i32 needs { realm.Linked, pages.Sys, Shim } {
     loop {
-        if move std.hot.try_box_lease<View>(raw, VIEW) is .Claimed((lease, v)) {
-            let who = v.rt.host_caller(v.policy)
-            if v.alone {
-                let done = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.rt.remotes) } { v.rt.core.try_with_mutex { mut c => try run_file(mut c, who, call) } } }
-                if done is .Some(value) {
-                    std.hot.box_restore(move lease, move v)
-                    return code_of(value)
+        match move std.hot.try_box_lease<View>(raw, VIEW) {
+            .Claimed((lease, v)) => {
+                let who = v.rt.host_caller(v.policy)
+                if v.alone {
+                    let done = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.rt.remotes) } { v.rt.core.try_with_mutex { mut c => try run_file(mut c, who, call) } } }
+                    if done is .Some(value) {
+                        std.hot.box_restore(move lease, move v)
+                        return code_of(value)
+                    }
                 }
-            }
-            Shim.retain(v.host)
-            let f = Files { core: v.rt.core.share(), host: v.host, remotes: v.rt.remotes.share() }
-            std.hot.box_restore(move lease, move v)
-            let done = provide { Program(f.host), Storage(f.host) } { provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try run_file(mut c, who, call) } } }
-            f.drop()
-            return code_of(done)
+                Shim.retain(v.host)
+                let f = Files { core: v.rt.core.share(), host: v.host, remotes: v.rt.remotes.share() }
+                std.hot.box_restore(move lease, move v)
+                let done = provide { Program(f.host), Storage(f.host) } { provide { sdk.Served(f.remotes) } { f.core.with_mutex { mut c => try run_file(mut c, who, call) } } }
+                f.drop()
+                return code_of(done)
+            },
+            .Busy => Shim.pause(),
+            .Invalid => { return sdk.Error.Invalid.status() },
         }
-        Shim.pause()
     }
 }
 
@@ -226,7 +233,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mut
 @export("zb_scope")
 pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.rt.remotes) } { try scoped(v, options) } }
         match made {
             .Ok(policy) => {
@@ -248,7 +255,7 @@ fn scoped(v: View, options: [u8]) -> u64 needs { files.Host } fails { sdk.Error 
 @export("zb_close")
 pub fn close(view: u64) {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return }
         v.rt.close()
         v.drop()
     } }
@@ -257,7 +264,7 @@ pub fn close(view: u64) {
 @export("zb_revoke")
 pub fn revoke(view: u64) {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return }
         v.rt.revoke(v.policy)
         v.drop()
     } }
@@ -285,7 +292,7 @@ pub fn release(view: u64) {
 @export("zb_capabilities")
 pub fn capabilities(view: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let text = try v.rt.capabilities(v.policy)
         v.drop()
         match text {
@@ -298,7 +305,7 @@ pub fn capabilities(view: u64, reply: u64) -> i32 {
 @export("zb_refusal")
 pub fn refusal(view: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let text = v.rt.refusal()
         v.drop()
         give(reply, text)
@@ -308,7 +315,7 @@ pub fn refusal(view: u64, reply: u64) -> i32 {
 @export("zb_backend_answer")
 pub fn backend_answer(view: u64, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let kept = v.rt.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
         v.drop()
         code_of(kept)

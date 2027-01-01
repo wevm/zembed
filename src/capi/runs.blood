@@ -5,7 +5,7 @@ namespace capi
 @export("zb_exec")
 pub fn exec(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try begin_run(v, image, source, options) } }
         }
@@ -26,7 +26,7 @@ fn begin_run(v: View, image: cell.Image, source: [u8], options: [u8]) -> sdk.Ste
 @export("zb_invoke")
 pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         match move try v.rt.invoke(v.policy, name, input) {
             .Ok(call) => {
                 // A synchronous action answers during the call, as it does for a guest.
@@ -61,7 +61,7 @@ pub fn py(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
 }
 
 fn run_script(view: u64, language: sdk.Interpreter, move request: sdk.ScriptRequest, mut out: u64) -> i32 needs { Shim, realm.Linked, pages.Sys, std.Unsafe } {
-    let v = view_of(view)
+    let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
     let made = provide { Program(v.host), Storage(v.host) } {
         provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try begin_script(v, image, language, request) } }
     }
@@ -92,7 +92,7 @@ pub fn sh_inspect(view: u64, source: [u8], options: [u8], reply: u64) -> i32 {
             .Ok(read) => read,
             .Err(e) => return e.status(),
         }
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.rt.remotes) } { try v.rt.inspect_script(v.policy, source, read.exec, read.host_commands, mut out) }
@@ -108,7 +108,7 @@ pub fn sh_inspect(view: u64, source: [u8], options: [u8], reply: u64) -> i32 {
 @export("zb_declarations")
 pub fn declarations(view: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let text = try v.rt.declarations(v.policy)
         v.drop()
         match text {
@@ -129,7 +129,7 @@ const PROGRESS: [str; 4] = ["done", "waiting", "idle", "slice"]
 @export("zb_job_step")
 pub fn job_step(job: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let out: Vec<u8> = []
         let of_cell = j.kind == .Cell || j.kind == .Turn
         let remotes = j.home.rt.remotes.share()
@@ -216,7 +216,7 @@ fn Job.step_run(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, real
 fn Job.conclude(mut j: Job, mut out: Vec<u8>) needs { Shim } fails { sdk.Error } {
     j.runs[0].push_result(mut out)?
     if j.seat == 0 { return }
-    let s = seat_of(j.seat)
+    let .Some(s) = move seat_of(j.seat) else { fail .Closed }
     s.receive(move j.runs[0].give_back(true))
     seat_back(j.seat, move s)
 }
@@ -313,7 +313,7 @@ pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
             .Ok(r) => move r,
             .Err(e) => { return e.status() },
         }
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let remotes = j.home.rt.remotes.share()
         let done = provide { Program(j.home.host), Storage(j.home.host) } { provide { sdk.Served(remotes) } { try j.settle(token, move given) } }
         remotes.release_mutex()
@@ -343,7 +343,7 @@ fn Job.settle(mut j: Job, token: u64, move reply: sdk.Reply) needs { sdk.Host, f
 @export("zb_job_cancel")
 pub fn job_cancel(job: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let runs = j.kind == .Steps
         if runs { j.runs[0].cancel() }
         put_back(job, move j)
@@ -355,7 +355,7 @@ pub fn job_cancel(job: u64) -> i32 {
 @export("zb_job_result")
 pub fn job_result(job: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let result = j.result.clone()
         put_back(job, move j)
         match result {

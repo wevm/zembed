@@ -6,6 +6,7 @@
 // closes the runtime meanwhile. No append may be lost, and none may commit after its handle ended.
 // `released` releases a view while a read of another thread runs. The read must end as usual, and
 // the view's memory must go.
+// `stale` calls a copy of a released handle, which has to fail. A wait for it would never end.
 #define _GNU_SOURCE
 #include <malloc.h>
 #include <pthread.h>
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "zembed.h"
 
 enum { THREADS = 6, ROUNDS = 40, CALLS = 400, RELEASES = 3000 };
@@ -144,10 +146,41 @@ static void released(void) {
   zembed_runtime_release(runtime);
 }
 
+typedef union { uint64_t words[3]; zembed_runtime *align; } Copy;
+
+static void stale(void) {
+  zembed_runtime *runtime = open(), *view = scope(runtime);
+  zembed_job *job = NULL;
+  zembed_session *session = NULL;
+  require("exec", zembed_runtime_exec(runtime, str("1"), str("{}"), &job) == 0);
+  require("session", zembed_session_create(runtime, str("{}"), &session) == 0);
+  // The library frees a handle's own memory, so the calls read copies. The host inside lives on.
+  Copy of_view, of_job, of_session;
+  memcpy(&of_view, view, sizeof of_view);
+  memcpy(&of_job, job, 16);
+  memcpy(&of_session, session, 16);
+  zembed_job_release(job);
+  zembed_session_release(session);
+  zembed_runtime_release(view);
+  alarm(20);
+  zembed_str text;
+  zembed_buf out = {0};
+  zembed_runtime *gone = (zembed_runtime *)&of_view;
+  require("stale read", zembed_runtime_fs_read(gone, str("/work/log"), 0, 8, NULL, &text) == ZEMBED_STATUS_INVALID);
+  require("stale view", zembed_runtime_capabilities(gone, &out) == ZEMBED_STATUS_INVALID);
+  require("stale job", zembed_job_state((zembed_job *)&of_job, &out) == ZEMBED_STATUS_INVALID);
+  require("stale session", zembed_session_snapshot((zembed_session *)&of_session, &out) == ZEMBED_STATUS_INVALID);
+  zembed_runtime_close(gone);
+  alarm(0);
+  zembed_runtime_release(runtime);
+}
+
 int main(void) {
   shared();
   printf("pass shared\n");
   released();
   printf("pass released\n");
+  stale();
+  printf("pass stale\n");
   return 0;
 }

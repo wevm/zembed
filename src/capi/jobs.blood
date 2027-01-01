@@ -53,11 +53,14 @@ fn box_job(move j: Job, mut out: u64) -> i32 needs { Shim } {
     }
 }
 
-/// Takes the job behind `raw`, which the call puts back.
-fn job_of(raw: u64) -> Job needs { Shim } {
+/// Takes the job behind `raw`, which the call puts back, or none for a handle that the host released.
+fn job_of(raw: u64) -> Option<Job> needs { Shim } {
     loop {
-        if move std.hot.try_box_take<Job>(raw) is .Some(taken) { return move taken }
-        Shim.pause()
+        match move std.hot.try_box_claim<Job>(raw) {
+            .Claimed(taken) => { return .Some(move taken) },
+            .Busy => Shim.pause(),
+            .Invalid => { return .None },
+        }
     }
 }
 
@@ -82,7 +85,7 @@ fn Job.open(mut j: Job) -> Open needs { Shim } fails { sdk.Error } {
     if j.kind != .Cell && j.kind != .Turn { fail .NotPaused }
     if move j.cells.try_pop() is .Some(m) { return Open { m: move m, seat: .None } }
     if j.seat == 0 { fail .Closed }
-    let s = seat_of(j.seat)
+    let .Some(s) = move seat_of(j.seat) else { fail .Closed }
     if move s.machine_for(j.generation) is .Some(m) { return Open { m: move m, seat: .Some(move s) } }
     seat_back(j.seat, move s)
     fail .SessionUnavailable
@@ -104,7 +107,7 @@ fn Job.shut(mut j: Job, move o: Open) needs { Shim } {
 @export("zb_spawn")
 pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let spare = spare_of(previous, v)
         if !v.owner {
             v.drop()
@@ -153,7 +156,7 @@ fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: 
 @export("zb_restore")
 pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
         }
@@ -179,7 +182,7 @@ pub fn job_release(job: u64) {
 @export("zb_job_state")
 pub fn job_state(job: u64, incremental: u32, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         match move try j.open() {
             .Ok(opened) => {
                 let o = move opened
@@ -210,7 +213,7 @@ fn moment(now: f64) -> Option<f64> { if now.is_nan() { .None } else { .Some(now)
 enum Move { Resolve(u32), Reject(u32), Proceed }
 
 fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { pages.Sys, realm.Linked, Shim } {
-    let j = job_of(job)
+    let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
     match move try j.open() {
         .Ok(opened) => {
             let o = move opened
@@ -249,7 +252,7 @@ pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, r
 @export("zb_job_snapshot")
 pub fn job_snapshot(job: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {
             .Ok(opened) => {
@@ -270,7 +273,7 @@ pub fn job_snapshot(job: u64, reply: u64) -> i32 {
 @export("zb_job_checkpoint")
 pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         if j.kind != .Cell {
             put_back(job, move j)
             return sdk.Error.Unsupported.status()
@@ -297,7 +300,7 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
 @export("zb_restore_checkpoint")
 pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
+        let .Some(v) = move view_of(view) else { return sdk.Error.Invalid.status() }
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.rt.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }
         }
@@ -324,7 +327,7 @@ fn snapshotted(reply: u64, out: [u8]) -> i32 needs { Shim } { if out.len() > cel
 @export("zb_job_answers")
 pub fn job_answers(job: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
-        let j = job_of(job)
+        let .Some(j) = move job_of(job) else { return sdk.Error.Invalid.status() }
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {
             .Ok(opened) => {
