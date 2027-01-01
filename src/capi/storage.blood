@@ -24,13 +24,25 @@ enum FileCall {
     Stat { path: [u8], follow: bool, out: u64 }
 }
 
-fn run_file(mut c: sdk.Core, who: sdk.Caller, call: FileCall) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn run_file(mut c: sdk.Core, who: sdk.HostCaller, call: FileCall) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
     match call {
         .Read { path, offset, length, reserve, out } => read_window(mut c, who, path, offset, length, reserve, out)?,
         .Names { path, reserve, out } => read_names(mut c, who, path, reserve, out)?,
         .Write { mode, path, data, out } => write_file(mut c, who, mode, path, data, out)?,
         .Stat { path, follow, out } => read_stat(mut c, who, path, follow, out)?,
     }
+}
+
+/// `deliver` for bytes that the volume holds in one piece.
+fn hand_over(bytes: [u8], reserve: u64, out: u64) needs { Shim } fails { sdk.Error } {
+    if reserve == 0 {
+        Shim.lend(out, bytes)
+        return
+    }
+    let to = Shim.reserve(reserve, bytes.len().to_u32())
+    if to == 0 { fail .OutOfMemory }
+    Shim.put(to, bytes)
+    Shim.view_at(out, to, bytes.len())
 }
 
 /// Copies the reply's bytes once into the host's allocation, or lends the volume's own bytes,
@@ -57,14 +69,11 @@ fn deliver(tree: files.Volume, reply: files.Reply, reserve: u64, out: u64) needs
     Shim.view_at(out, to, len)
 }
 
-fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
-    let reply = c.file(who, files.Request {
-        op: .Read,
-        path,
-        start: std.num.min(offset, files.MAX_FILE.to_u64()).to_u32(),
-        end: std.num.min(length, files.MAX_FILE),
-        output: if reserve == 0 { .Borrow } else { .Runs },
-    })?
+fn read_window(mut c: sdk.Core, who: sdk.HostCaller, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let start = std.num.min(offset, files.MAX_FILE.to_u64()).to_u32()
+    let end = std.num.min(length, files.MAX_FILE)
+    if c.read_again(who, path, start, end) is .Some(bytes) { return hand_over(bytes, reserve, out)? }
+    let reply = c.file(who.caller(), files.Request { op: .Read, path, start, end, output: if reserve == 0 { .Borrow } else { .Runs } })?
     deliver(c.tree[0], reply, reserve, out)?
 }
 
@@ -75,8 +84,8 @@ pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, ou
     } }
 }
 
-fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
-    let reply = c.file(who, files.Request { op: .List, path })?
+fn read_names(mut c: sdk.Core, who: sdk.HostCaller, path: [u8], reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let reply = c.file(who.caller(), files.Request { op: .List, path })?
     if !std.bytes.is_valid_utf8(c.tree[0].data(reply)) { fail .InvalidText }
     deliver(c.tree[0], reply, reserve, out)?
 }
@@ -88,14 +97,15 @@ pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
     } }
 }
 
-fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8], out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn write_file(mut c: sdk.Core, who: sdk.HostCaller, mode: u32, path: [u8], data: [u8], out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    if mode != 1 && c.write_again(who, mode != 3, path, data)? is .Some(v) { return Shim.commit(out, 0, v.revision, v.machine, path) }
     let op: files.Operation = match mode {
         0 => .Upsert,
         1 => .Put,
         2 => .Overwrite,
         _ => .Append,
     }
-    let made = c.change(who, files.Request { op, path, a: data }, .None)?
+    let made = c.change(who.caller(), files.Request { op, path, a: data }, .None)?
     let status: u32 = match made.status {
         .Ok => 0,
         .Conflict => 1,
@@ -112,8 +122,8 @@ pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
     } }
 }
 
-fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
-    let s = c.stat(who, path, follow)?
+fn read_stat(mut c: sdk.Core, who: sdk.HostCaller, path: [u8], follow: bool, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let s = c.stat_again(who, path) ?? c.stat(who.caller(), path, follow)?
     Shim.stat(out, s.atime, s.mtime, s.ctime, s.birthtime, s.size, s.kind, s.mode, s.nlink, s.uid, s.gid)
 }
 

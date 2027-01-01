@@ -23,7 +23,7 @@ priv fn lent<T: std.Storable + ?Discard>(body: cell.Image -> T from {}) -> T nee
     realm.lend { stored => body(cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE }) }
 }
 
-priv fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
+fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
     let named: Vec<Slot> = []
     let options = parse_create(TOOLS, false, 0, mut named)?
     let remotes = Shared.new_mutex(Remotes {})

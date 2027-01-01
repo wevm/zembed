@@ -73,7 +73,7 @@ fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host }
 }
 
 /// The same runtime, whose mounts answer through `remotes`.
-priv fn stored_among(remotes: Shared<Mutex<Remotes>>, tools: str, claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
+fn stored_among(remotes: Shared<Mutex<Remotes>>, tools: str, claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
     let text: Vec<u8> = []
     text.push_bytes(tools)
     if claim { text.push_bytes(",\"restore\":true") }

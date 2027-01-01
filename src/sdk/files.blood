@@ -28,11 +28,17 @@ pub fn Runtime.caller(rt: Runtime, id: u64) -> Caller {
     Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock } }
 }
 
-/// The host as the caller of view `id`, whose file calls share the calls of the run that waits on
-/// the action, as nested actions do.
-pub fn Runtime.host_caller(rt: Runtime, id: u64) -> Caller {
-    Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock }, metered: true }
+/// The host as it calls through a view.
+@derive(Copy)
+pub struct HostCaller { view: u64, closed: bool, clock: bool }
+
+pub fn Runtime.host_caller(rt: Runtime, id: u64) -> HostCaller {
+    HostCaller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock } }
 }
+
+/// The caller whose file calls share the calls of the run that waits on the action, as nested
+/// actions do.
+pub fn HostCaller.caller(h: HostCaller) -> Caller { Caller { view: h.view, closed: h.closed, clock: h.clock, metered: true } }
 
 /// The machine that stamps this runtime's versions.
 pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
@@ -80,6 +86,47 @@ pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply need
     }
 }
 
+// The short ways of a host that calls on one file again and again (`files.Volume.again`). Each returns
+// none for any call that needs more, a refused one too, and `Core.file` then decides it.
+
+/// Whether a call under the view needs the volume and its grants alone: no store, no run to meter.
+fn Core.direct(c: Core, who: HostCaller) -> bool {
+    if who.closed || !c.stored.is_empty() || c.ended(who.view) { return false }
+    let p: view Policy = c.policies[slot_of(who.view)]
+    p.files && p.meter is .None
+}
+
+/// What `.Read` returns, when one run of pages holds it.
+pub fn Core.read_again(c: Core, who: HostCaller, path: [u8], start: u32, len: u32) -> Option<[u8]> from { c } {
+    if !c.direct(who) { return .None }
+    let access: view Access = c.policies[slot_of(who.view)].access
+    let slot = c.tree[0].again(access.cwd, access.read, path) ?? { return .None }
+    c.tree[0].read_again(slot, start, len)
+}
+
+/// What `Core.stat` returns.
+pub fn Core.stat_again(c: Core, who: HostCaller, path: [u8]) -> Option<Stat> {
+    if !c.direct(who) { return .None }
+    let access: view Access = c.policies[slot_of(who.view)].access
+    let slot = c.tree[0].again(access.cwd, access.read, path) ?? { return .None }
+    let (meta, size) = c.tree[0].stat_again(slot)
+    .Some(Stat.of(meta, size, false))
+}
+
+/// What `Core.change` does for an append, or with `whole` for a write over the file. The version is
+/// this machine's.
+pub fn Core.write_again(mut c: Core, who: HostCaller, whole: bool, path: [u8], data: [u8]) -> Option<Version> needs { Host } fails { Error } {
+    let machine = c.identity ?? { return .None }
+    if !c.direct(who) { return .None }
+    let access: view Access = c.policies[slot_of(who.view)].access
+    let slot = c.tree[0].again(access.cwd, access.write, path) ?? { return .None }
+    let time = file_time(who.clock)
+    match try c.tree[0].write_again(slot, whole, data, time) {
+        .Ok(revision) => .Some(Version { machine, revision }),
+        .Err(e) => { fail file_error(e) },
+    }
+}
+
 /// The reply's bytes, whatever form the volume lends them in.
 fn reply_bytes(tree: files.Volume, reply: files.Reply) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -113,7 +160,7 @@ pub fn Core.change(mut c: Core, who: Caller, r: files.Request, seen: Option<Obse
 }
 
 /// Node's `Stats` fields. Times are milliseconds since the Unix epoch.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Stat {
     size: u32
     /// 0 for a file, 1 for a directory and 2 for a symbolic link.
@@ -132,12 +179,15 @@ pub struct Stat {
 pub fn Core.stat(mut c: Core, who: Caller, path: [u8], follow: bool) -> Stat needs { Host, files.Host } fails { Error } {
     let op: files.Operation = if follow { .Stat } else { .Lstat }
     let reply = c.file(who, files.Request { op, path })?
-    let m = reply.meta
+    Stat.of(reply.meta, reply.count, reply.whole)
+}
+
+fn Stat.of(m: files.Meta, size: u32, directory: bool) -> Stat {
     let kind = m.mode & files.MODE_TYPE
     assert kind != 0
     Stat {
-        size: reply.count,
-        kind: if reply.whole { 1 } else if kind == files.MODE_LINK { 2 } else { 0 },
+        size,
+        kind: if directory { 1 } else if kind == files.MODE_LINK { 2 } else { 0 },
         mode: m.mode,
         nlink: m.nlink,
         uid: m.uid,
@@ -178,7 +228,7 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
 /// Runs the host's file action `name` with JSON `input`, and appends the reply. A binary action
 /// takes its bytes in `data`, or replies with the file's bytes.
 pub fn Runtime.file_action(rt: Runtime, view: u64, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
-    let who = rt.host_caller(view)
+    let who = rt.host_caller(view).caller()
     let shape = Shape { host: true, binary, size: files.MAX_FILE }
     let done = rt.core.with_mutex { mut c => try c.guest_call(who, shape, name, input, data, mut out) }
     if done is .Err(e) { fail e }

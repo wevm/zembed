@@ -1,0 +1,129 @@
+// A host's short ways to a file (`Core.read_again` and its kin) serve only a caller that
+// `Core.file` would serve: each end of a view and each grant it lacks turns them off.
+namespace sdk
+
+const LOG: [u8] = b"/work/log"
+
+const NAME: [u8] = b"log"
+
+/// Whether the read, the stat and the append each serve `who`, and agree with the long way.
+fn served(mut c: Core, who: HostCaller) -> (bool, bool, bool) needs { Host, files.Host } {
+    let read = c.read_again(who, LOG, 1, 4).map { move bytes => bytes.to_vec() }
+    let stat = c.stat_again(who, LOG)
+    let named = c.read_again(who, NAME, 1, 4).map { move bytes => bytes.to_vec() }
+    assert named == read
+    if read is .Some(bytes) {
+        let request = files.Request { op: .Read, path: LOG, start: 1, end: 4 }
+        let long = try c.file(who.caller(), request)
+        assert long is .Ok(reply) && c.tree[0].data(reply) == bytes
+    }
+    if stat is .Some(s) {
+        let long = try c.stat(who.caller(), LOG, true)
+        assert long is .Ok(l) && l == s
+    }
+    let wrote = try c.write_again(who, false, LOG, b"+")
+    (read is .Some(_), stat is .Some(_), wrote is .Ok(.Some(_)))
+}
+
+fn turned_away(mut c: Core, who: HostCaller) -> bool needs { Host, files.Host } {
+    served(mut c, who) == (false, false, false)
+}
+
+/// A runtime whose last call found the log.
+fn with_log() -> Runtime needs { Host, files.Host } fails { Error } {
+    let rt = move test_runtime()?
+    let who = rt.host_caller(rt.root())
+    let request = files.Request { op: .Upsert, path: LOG, a: b"12345678" }
+    let wrote = rt.core.with_mutex { mut c => try c.change(who.caller(), request, .None) }
+    assert wrote is .Ok(_)
+    let found = rt.core.with_mutex { mut c => try c.stat(who.caller(), LOG, true) }
+    assert found is .Ok(_)
+    move rt
+}
+
+fn serves_as_the_long_way() needs { Host, files.Host } fails { Error } {
+    let rt = move with_log()?
+    let who = rt.host_caller(rt.root())
+    assert rt.core.with_mutex { mut c => served(mut c, who) } == (true, true, true)
+    let now = rt.core.with_mutex { mut c => c.stat_again(who, LOG) }
+    assert now is .Some(s) && s.size == 9
+    rt.release()
+}
+
+fn refuses_as_the_long_way() needs { Host, files.Host } fails { Error } {
+    let options = parse_scope(b"{}")?
+    let rt = move with_log()?
+    let scoped = try rt.scope(rt.root(), options)
+    let view: u64 = match scoped {
+        .Ok(id) => id,
+        .Err(_) => 0,
+    }
+    assert view != 0
+    let who = rt.host_caller(view)
+    assert rt.core.with_mutex { mut c => served(mut c, who) } == (true, true, true)
+    // Each planted end holds for one check.
+    rt.core.with_mutex { mut c =>
+        let at = slot_of(view)
+        c.policies[at].files = false
+        assert turned_away(mut c, who)
+        c.policies[at].files = true
+        let roots = c.policies[at].access.write.clone()
+        c.policies[at].access.write = []
+        assert served(mut c, who) == (true, true, false)
+        c.policies[at].access.read = []
+        c.policies[at].access.write = roots.clone()
+        assert served(mut c, who) == (false, false, true)
+        c.policies[at].access.read = roots.clone()
+        c.policies[at].meter = .Some(0)
+        assert turned_away(mut c, who)
+        c.policies[at].meter = .None
+        assert served(mut c, who) == (true, true, true)
+    }
+    rt.revoke(view)
+    assert rt.core.with_mutex { mut c => turned_away(mut c, who) }
+    let owner = rt.host_caller(rt.root())
+    assert rt.core.with_mutex { mut c => served(mut c, owner) } == (true, true, true)
+    rt.close()
+    let late = rt.host_caller(rt.root())
+    assert rt.core.with_mutex { mut c => turned_away(mut c, late) }
+    rt.release()
+}
+
+test "the short ways serve a live view and agree with the long one" {
+    provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { try serves_as_the_long_way() }
+        remotes.release_mutex()
+        assert done is .Ok(_)
+    }
+}
+
+test "a closed runtime, a revoked view and a view without the grant take the long way" {
+    provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { try refuses_as_the_long_way() }
+        remotes.release_mutex()
+        assert done is .Ok(_)
+    }
+}
+
+fn stored_takes_the_long_way(remotes: Shared<Mutex<Remotes>>) needs { Host, files.Host } fails { Error } {
+    let rt = stored_among(remotes, PLAIN_TOOLS, false, "")?
+    let who = rt.host_caller(rt.root())
+    let request = files.Request { op: .Upsert, path: LOG, a: b"12345678" }
+    let wrote = rt.core.with_mutex { mut c => try c.change(who.caller(), request, .None) }
+    assert wrote is .Ok(_)
+    let found = rt.core.with_mutex { mut c => try c.stat(who.caller(), LOG, true) }
+    assert found is .Ok(_)
+    assert rt.core.with_mutex { mut c => turned_away(mut c, who) }
+    rt.release()
+}
+
+test "a runtime that a store keeps takes the long way" {
+    let kept = Shared.new_mutex(Fault {})
+    let remotes = Shared.new_mutex(Remotes {})
+    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { try stored_takes_the_long_way(remotes) } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    assert done is .Ok(_)
+}
