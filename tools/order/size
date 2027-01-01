@@ -1,0 +1,80 @@
+#!/bin/sh
+# size LIST CALLERS CLANG ARGS... - runs CLANG with ARGS, and compiles for size each Blood function that LIST
+# lacks or names without the mark `*`, since no profile spends time in it. `order.zig` writes the lists.
+#
+# Clang shapes a function for its size before it inlines it, and a smaller function passes the limit of
+# inlining that a larger one did not. Both would change a marked caller. If CALLERS is `keep`, a first
+# run for speed alone reports what Clang inlines into the marked functions, at any depth. That code
+# stays as it is, and whatever else they call is never inlined. If CALLERS is `change`, every function
+# without a mark compiles for size.
+#
+# Blood keeps objects by the compiler's version, so the version names the list and this file too.
+set -eu
+list=$1
+callers=$2
+clang=$3
+shift 3
+case " $* " in
+  *" --version "*)
+    "$clang" "$@"
+    echo "functions $callers $(cat "$0" "$list" | cksum)"
+    exit ;;
+  *" -v "* | *" --print-targets "*) exec "$clang" "$@" ;;
+  *" -c "*) ;;
+  *) exec "$clang" "$@" ;;
+esac
+for source in "$@"; do :; done
+case "$source" in *.ll) ;; *) exec "$clang" "$@" ;; esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+inlined=$work/inlined
+echo "- -" >"$inlined"
+if [ "$callers" = keep ]; then
+  # The second run replaces what this one writes.
+  "$clang" -emit-llvm -Rpass=inline "$@" 2>"$work/remarks" || {
+    cat "$work/remarks" >&2
+    exit 1
+  }
+  sed -n "s/^remark: [^']*'\([^']*\)' inlined into '\([^']*\)'.*/\2 \1/p" "$work/remarks" >>"$inlined"
+fi
+# Code inlined into every caller has no size of its own, and it may land in a fast function.
+awk -v callers="$callers" '
+  function stem(name) { sub(/[_$][0-9a-f]+$/, "", name); sub(/_[0-9a-f]+$/, "", name); return name }
+  function marked(name) { return stem(name) in fast || name in fast }
+  # The name after the first `@` of `text`, without quotes.
+  function symbol(text) {
+    if (!match(text, /@"?[^"(]+/)) return ""
+    text = substr(text, RSTART + 1, RLENGTH - 1)
+    sub(/^"/, "", text)
+    return text
+  }
+  FNR == 1 && ++part == 4 && callers == "keep" {
+    for (name in defined) if (marked(name)) { kept[name] = 1; queue[++last] = name }
+    for (first = 1; first <= last; first++) {
+      name = queue[first]
+      for (i = 1; i <= holds[name]; i++) if (!(held[name, i] in kept)) {
+        kept[held[name, i]] = 1
+        queue[++last] = held[name, i]
+      }
+    }
+    for (site = 1; site <= sites; site++) if (caller[site] in kept) called[callee[site]] = 1
+  }
+  part == 1 { if ($2 == "*") fast[$1] = 1; next }
+  part == 2 { held[$1, ++holds[$1]] = $2; next }
+  /^define / { name = symbol($0); defined[name] = 1 }
+  part == 3 {
+    if (/ call /) { caller[++sites] = name; callee[sites] = symbol(substr($0, index($0, " call "))) }
+    next
+  }
+  /^define / && !/ alwaysinline / && name != "" && !marked(name) && !(name in kept) {
+    sub(/ align 64 /, " ")
+    sub(/ #[0-9]+ [^#]*[{]$/, (name in called ? " noinline" : "") " minsize optsize&")
+  }
+  { print }' "$list" "$inlined" "$source" "$source" >"$work/source.ll"
+left=$#
+for arg in "$@"; do
+  shift
+  left=$((left - 1))
+  [ "$left" -eq 0 ] || set -- "$@" "$arg"
+done
+"$clang" "$@" "$work/source.ll"
