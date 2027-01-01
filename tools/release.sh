@@ -221,7 +221,13 @@ if [ -n "${ZEMBED_SYMBOLS:-}" ]; then
 else
   comm -23 "$work/undefined" "$work/defined" | sort -u - "$work/kept" >"$work/foreign"
   "$nm" --defined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/local"
-  awk -v lead="$prefix" -f "$tools/link/names.awk" "$work/foreign" "$work/defined" "$work/local" >"$work/names"
+  strings=
+  if [ $format = macho ]; then
+    strings=$work/strings
+    "$nm" --defined-only --extern-only --format=darwin "$work"/objects/* 2>/dev/null | sed -n 's/^[0-9a-f]* (__TEXT,__cstring) .* //p' >"$strings"
+    [ -s "$strings" ] || { echo "release: no object shares a C string" >&2; exit 1; }
+  fi
+  awk -v lead="$prefix" -v strings="$strings" -f "$tools/link/names.awk" "$work/foreign" "$work/defined" "$work/local" >"$work/names"
 fi
 # Blood's crash report finds the program at the start of its `__TEXT`. For that symbol, Zig 0.17.1's
 # linker adds a second `__TEXT` segment, and no Mac starts the program. Both linkers place this one
