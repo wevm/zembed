@@ -1,7 +1,7 @@
 //! Writes `functions.txt`, the link order of the program `zembed-cell`: the functions that the
 //! bench's scripts and a session with tool calls enter, those of every run first. The mark `*`
 //! follows a function that takes a share of the time of a script or of a line of `natives.js`.
-//! `clang` beside this file compiles the others for size. A function that the present list marks
+//! `size` beside this file compiles the others for size. A function that the present list marks
 //! keeps its mark, since it may be fast only for having one: record a second time on a program built
 //! with the new list. This needs Linux on x86-64 and static programs with symbols:
 //!
@@ -9,12 +9,22 @@
 //!     --target x86_64-unknown-linux-musl -o /tmp/$app; done)
 //! zig run tools/order/order.zig -- /tmp/zembed_cell /tmp/cell_snap
 //!
-//! With one program it writes `library.txt`, the order of the C library, from the shell's, Python's and
-//! the cell's bench scripts. The program is `library.c` beside this file on a library with symbols:
+//! With three programs and a folder it writes `library.txt`, the order and the marks of the C library. The
+//! first program is `library.c` beside this file, and the others are the benchmarks of the shell and of
+//! file calls, all on a library with symbols. `bench shells` leaves its scripts and files in the
+//! folder. The library also takes the marks of `functions.txt`, so record that list first. Its own old
+//! marks do not count, since each would stay after its function had cooled. After a change of many marks,
+//! record a second time: Clang then inlines fewer functions into cold callers, and a function without
+//! a place in the list costs each start a page fault:
 //!
 //! tools/images.sh realm esnext && ZEMBED_SYMBOLS=1 tools/release.sh x86_64-unknown-linux-gnu /tmp/library.a
 //! cc -O1 -no-pie -Iinclude tools/order/library.c /tmp/library.a -lm -lpthread -o /tmp/library
-//! zig run tools/order/order.zig -- /tmp/library
+//! (cd bindings/zig && zig build bench-shell-host bench-files -Dcpu=baseline -Doptimize=ReleaseSafe \
+//!     -Dlibrary=/tmp/library.a --prefix /tmp/hosts)
+//! bench/programs.sh /tmp/programs cells
+//! /tmp/programs/bench shells --zembed /tmp/hosts/bin/bench-shell-host --rounds 1 --scratch /tmp/shells
+//! zig run tools/order/order.zig -- /tmp/library /tmp/hosts/bin/bench-shell-host \
+//!     /tmp/hosts/bin/bench-files /tmp/shells
 //!
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
 //! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
@@ -30,11 +40,16 @@ const breakpoint: u8 = 0xCC;
 const rip = 16;
 const sample_gap_ns = 50_000;
 /// How many samples a script takes at least, and the part of them that makes a function fast.
-const Sampling = struct { samples: u32, share: u32 };
+/// With `bytes`, a function of N bytes needs N/`bytes` of the samples too. `exits` lets a script end with a
+/// status of its own.
+const Sampling = struct { samples: u32, share: u32, bytes: ?u64 = null, exits: bool = false };
 const bench: Sampling = .{ .samples = 10_000, .share = 1000 };
 /// The bench is what must not slow down. Elsewhere only the loops matter, which the compiler unrolls
 /// and turns into vectors for speed and not for size.
 const natives: Sampling = .{ .samples = 1000, .share = 50 };
+/// The library's scripts spread their time over many more functions, so a small one stays fast for little
+/// time and a large one has to earn its bytes. The rest takes under 1% of a suite's time.
+const calls: Sampling = .{ .samples = 20_000, .share = 4000, .bytes = 2_000_000 };
 
 /// What the scripts leave out: stored values, a second cell in the same process, a yield, and tool
 /// calls in turn, at once and failed. The answers can wait in the input, since a cell numbers its
@@ -61,8 +76,20 @@ const snapshot =
 ;
 const scratch = "/tmp/zembed-order";
 
+/// What `library.c` does besides one script: file calls, checkpoints in each language, a session, a
+/// store, and a cell that calls the other interpreters.
+const services = [_][2][:0]const u8{
+    .{ "fs", "" },
+    .{ "save-js", "const m = new Map; for (let i = 0; i < 500; i++) m.set('k' + i, { i, s: 'item ' + i }); const a = await tools.ext.run('x'); await tools.fs.writeFile('/work/x', a); return a + m.size" },
+    .{ "save-sh", "for i in 1 2 3; do echo $i > f$i; done; x=$(hand status); echo $x > f; cat f f1" },
+    .{ "save-py", "d = {str(i): [i] for i in range(500)}\na = tools.ext.run('x')\nprint(a, len(d))" },
+    .{ "session", "globalThis.n = (globalThis.n ?? 0) + 1; await tools.fs.writeFile('/work/n', 'n'.repeat(n)); return n" },
+    .{ "store", "const n = await tools.fs.readFile('/work/n', 'utf8').catch(() => ''); await tools.fs.writeFile('/work/n', n + 'n'); return n" },
+    .{ "js", "await tools.fs.writeFile('/work/a', 'hi'); const a = await tools.sh.exec('cat /work/a; python3 -c \"print(1)\"'); const b = await tools.py.exec('print(2)'); return a.stdout + b.stdout" },
+};
 const Function = struct {
     at: u64,
+    size: u64,
     name: []const u8,
     byte: u8 = 0,
     /// How many runs entered it, and the last one that did.
@@ -89,7 +116,7 @@ const Function = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len == 2) return library(init, arena, args[1]);
+    if (args.len == 5) return library(init, arena, args[1], args[2..5]);
     if (args.len != 3) return error.InvalidArguments;
     const cell: Command = &.{ args[1], null };
     const image = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .unlimited);
@@ -119,11 +146,7 @@ pub fn main(init: std.process.Init) !void {
     try sample(others, &.{ args[2], "resume", scratch ++ ".snap", null }, "", bench);
 
     var fast: std.StringHashMapUnmanaged(void) = .empty;
-    const present = try dir.readFileAlloc(init.io, output, arena, .unlimited);
-    var lines = std.mem.tokenizeScalar(u8, present, '\n');
-    while (lines.next()) |line| {
-        if (std.mem.endsWith(u8, line, " *")) try fast.put(arena, line[0 .. line.len - 2], {});
-    }
+    try marksOf(arena, try dir.readFileAlloc(init.io, output, arena, .unlimited), &fast);
     // Functions that share a stem share its mark.
     std.mem.sort(Function, functions, {}, Function.sooner);
     const all = try std.mem.concat(arena, Function, &.{ functions, others });
@@ -141,36 +164,82 @@ pub fn main(init: std.process.Init) !void {
     try dir.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
 }
 
-/// Writes the order of the C library, which no mark follows: every function of it compiles for speed.
-fn library(init: std.process.Init, arena: std.mem.Allocator, program: [:0]const u8) !void {
+/// Writes the order of the C library and its marks. `others` are the host of the shell's benchmark, the
+/// benchmark of file calls, and the folder that holds the first one's scripts and files.
+fn library(init: std.process.Init, arena: std.mem.Allocator, program: [:0]const u8, others: []const [:0]const u8) !void {
     const dir = std.Io.Dir.cwd();
     const functions = try symbols(arena, try dir.readFileAlloc(init.io, program, arena, .unlimited));
+    const host = try symbols(arena, try dir.readFileAlloc(init.io, others[0], arena, .unlimited));
+    const volume = try symbols(arena, try dir.readFileAlloc(init.io, others[1], arena, .unlimited));
     var place: u32 = 0;
     var index: u32 = 0;
-    try trace(functions, &.{ program, "fs", "", null }, "", index, &place);
-    const suites = [_]struct { language: [:0]const u8, scripts: []const Script }{
-        .{ .language = "sh", .scripts = try scriptsOf(init, arena, "bench/shells/cases.txt") },
-        .{ .language = "py", .scripts = try filesOf(init, arena, "bench/python/workloads") },
-        .{ .language = "js", .scripts = try scriptsOf(init, arena, workloads) },
+    for (services) |service| {
+        try trace(functions, &.{ program, service[0], service[1], null }, "", index, &place);
+        try sample(functions, &.{ program, service[0], service[1], "20", null }, "", calls);
+        std.log.info("{s}", .{service[0]});
+        index += 1;
+    }
+    const shells = try scriptsOf(init, arena, "bench/shells/cases.txt");
+    const suites = [_]struct { language: [:0]const u8, scripts: []const Script, sampling: ?Sampling }{
+        // The shell's host below mounts the files that a script reads.
+        .{ .language = "sh", .scripts = shells, .sampling = null },
+        .{ .language = "py", .scripts = try filesOf(init, arena, "bench/python/workloads"), .sampling = calls },
+        .{ .language = "js", .scripts = try scriptsOf(init, arena, workloads), .sampling = calls },
     };
     for (suites) |suite| for (suite.scripts) |script| {
-        index += 1;
-        try trace(functions, &.{ program, suite.language, try arena.dupeSentinel(u8, script.source, 0), null }, "", index, &place);
+        const command: Command = &.{ program, suite.language, try arena.dupeSentinel(u8, script.source, 0), null };
+        try trace(functions, command, "", index, &place);
+        if (suite.sampling) |how| try sample(functions, command, "", how);
         std.log.info("{s} {s}", .{ suite.language, script.name });
+        index += 1;
     };
+    var lines = std.mem.tokenizeScalar(u8, try dir.readFileAlloc(init.io, "tools/order/natives.js", arena, .unlimited), '\n');
+    while (lines.next()) |source| {
+        if (std.mem.startsWith(u8, source, "//")) continue;
+        try sample(functions, &.{ program, "js", try arena.dupeSentinel(u8, source, 0), null }, "", calls);
+    }
+
+    for (shells) |script| {
+        const path = try std.fmt.allocPrintSentinel(arena, "{s}/scripts/{s}", .{ others[2], script.name }, 0);
+        const files = try std.fmt.allocPrintSentinel(arena, "{s}/fixture", .{others[2]}, 0);
+        var how = calls;
+        how.exits = true;
+        try sample(host, &.{ others[0], if (script.files) files else "-", path, "/dev/null", "20", null }, "", how);
+        std.log.info("host {s}", .{script.name});
+    }
+    try sample(volume, &.{ others[1], null }, "", calls);
+
+    const list = "tools/order/library.txt";
+    var fast: std.StringHashMapUnmanaged(void) = .empty;
+    try marksOf(arena, try dir.readFileAlloc(init.io, output, arena, .unlimited), &fast);
     std.mem.sort(Function, functions, {}, Function.sooner);
+    for ([_][]const Function{ functions, host, volume }) |found| for (found) |f| {
+        if (f.fast) try fast.put(arena, stem(cored(f.name)), {});
+    };
     var out: std.Io.Writer.Allocating = .init(arena);
     var listed: std.StringHashMapUnmanaged(void) = .empty;
     for (functions) |f| {
-        if (f.runs == 0) break;
         // The C library and the test program are no part of the library.
         if (std.mem.indexOf(u8, f.name, "blood") == null and !std.mem.startsWith(u8, f.name, "z")) continue;
         // `release.sh` orders the functions before it renames those that no host calls.
-        const name = stem(std.mem.cutPrefix(u8, f.name, "zembedcore.") orelse f.name);
+        const name = stem(cored(f.name));
+        if (f.runs == 0 and !fast.contains(name)) continue;
         const entry = try listed.getOrPut(arena, name);
-        if (!entry.found_existing) try out.writer.print("{s}\n", .{name});
+        if (!entry.found_existing) try out.writer.print("{s}{s}\n", .{ name, if (fast.contains(name)) " *" else "" });
     }
-    try dir.writeFile(init.io, .{ .sub_path = "tools/order/library.txt", .data = out.written() });
+    try dir.writeFile(init.io, .{ .sub_path = list, .data = out.written() });
+}
+
+fn cored(name: []const u8) []const u8 {
+    return std.mem.cutPrefix(u8, name, "zembedcore.") orelse name;
+}
+
+/// Adds the functions that `list` marks.
+fn marksOf(arena: std.mem.Allocator, list: []const u8, fast: *std.StringHashMapUnmanaged(void)) !void {
+    var lines = std.mem.tokenizeScalar(u8, list, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.endsWith(u8, line, " *")) try fast.put(arena, line[0 .. line.len - 2], {});
+    }
 }
 
 /// Every file of the directory `path`, by name.
@@ -191,7 +260,8 @@ fn filesOf(init: std.process.Init, arena: std.mem.Allocator, path: []const u8) !
     return list.items;
 }
 
-const Script = struct { name: []const u8, source: []const u8 };
+/// `files` says that the case reads the tree of `bench shells`.
+const Script = struct { name: []const u8, source: []const u8, files: bool = false };
 
 /// The cases of `workloads`, as `bench cells` reads them (src/apps/bench/text.blood): the lines
 /// `## KEY: VALUE` after `## case: NAME`, then the source, or a file beside it that `file` names.
@@ -204,14 +274,16 @@ fn scriptsOf(init: std.process.Init, arena: std.mem.Allocator, path: []const u8)
         var lines = std.mem.splitScalar(u8, block, '\n');
         const name = lines.first();
         var source: ?[]const u8 = null;
+        var files = false;
         while (lines.peek()) |line| {
             if (!std.mem.startsWith(u8, line, "## ")) break;
             _ = lines.next();
+            if (std.mem.eql(u8, line, "## fixture: repo")) files = true;
             const file = std.mem.cutPrefix(u8, line, "## file: ") orelse continue;
             const beside = try std.fs.path.join(arena, &.{ std.fs.path.dirname(path).?, file });
             source = try std.Io.Dir.cwd().readFileAlloc(init.io, beside, arena, .unlimited);
         }
-        try list.append(arena, .{ .name = name, .source = source orelse std.mem.trimEnd(u8, lines.rest(), "\n") });
+        try list.append(arena, .{ .name = name, .source = source orelse std.mem.trimEnd(u8, lines.rest(), "\n"), .files = files });
     }
     if (list.items.len == 0) return error.NoWorkloads;
     return list.items;
@@ -241,7 +313,7 @@ fn symbols(arena: std.mem.Allocator, image: []const u8) ![]Function {
         const names = image[sections[table.sh_link].sh_offset..];
         for (std.mem.bytesAsSlice(elf.Elf64_Sym, image[table.sh_offset..][0..table.sh_size])) |symbol| {
             if (symbol.st_type() != elf.STT_FUNC or symbol.st_value == 0) continue;
-            try list.append(arena, .{ .at = symbol.st_value, .name = std.mem.sliceTo(names[symbol.st_name..], 0) });
+            try list.append(arena, .{ .at = symbol.st_value, .size = symbol.st_size, .name = std.mem.sliceTo(names[symbol.st_name..], 0) });
         }
     }
     std.mem.sort(Function, list.items, {}, Function.before);
@@ -293,7 +365,7 @@ fn sample(functions: []Function, command: Command, request: []const u8, how: Sam
             var status: i32 = 0;
             _ = try check(linux.waitpid(pid, &status, 0));
             if (status & 0xFF != 0x7F) {
-                if (status != 0) return error.ScriptFailed;
+                if (status & 0x7F != 0 or (status != 0 and !how.exits)) return error.ScriptFailed;
                 break;
             }
             const names = around(functions, (try registersOf(pid))[rip]);
@@ -302,7 +374,8 @@ fn sample(functions: []Function, command: Command, request: []const u8, how: Sam
         }
     }
     for (functions) |*f| {
-        if (f.found >= total / how.share) f.fast = true;
+        const earned = if (how.bytes) |bytes| f.found * bytes >= total * f.size else true;
+        if (earned and f.found >= total / how.share) f.fast = true;
     }
 }
 

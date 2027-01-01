@@ -181,7 +181,9 @@ fn hosts(b: *Build, sdk: *Build.Module, options: Options) void {
         .{ "bench-replay", "bench/replay.zig" },
     }) |bench| {
         const exe = program(b, sdk, options, bench[0], bench[1]);
-        b.step(bench[0], b.fmt("Run {s}", .{bench[1]})).dependOn(&b.addRunArtifact(exe).step);
+        const run = b.step(bench[0], b.fmt("Run {s} and install it", .{bench[1]}));
+        run.dependOn(&b.addRunArtifact(exe).step);
+        run.dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 }
 
