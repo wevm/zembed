@@ -26,6 +26,7 @@ until [ -z "$root" ] || [ -f "$root/include/zembed.h" ]; do root=${root%/*}; don
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 clang=${ZEMBED_CLANG:-clang-22}
 nm=${ZEMBED_NM:-llvm-nm-22}
+readelf=${ZEMBED_READELF:-llvm-readelf-22}
 ar=${ZEMBED_AR:-llvm-ar-22}
 objcopy=${ZEMBED_OBJCOPY:-llvm-objcopy-22}
 ld=${ZEMBED_LD:-ld.lld-22}
@@ -156,23 +157,32 @@ if [ -f "$tree/src/pyext/lib/libpyext.a" ]; then
   for object in "$work"/pyext/*; do mv "$object" "$work/objects/pyext-${object##*/}"; done
 fi
 
+prefix=
+[ $format != macho ] || prefix=_
+grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/($//" | sort -u >"$work/kept"
+
 if [ $format = elf ]; then
   # A linker keeps the order of an object's sections, so the functions that a call enters lie
   # together. A process reads its text in windows of 64 KiB, each for one page fault. Each function
   # keeps a section of its own, which a linker can drop. A name that the list lacks, or that no longer
   # exists, changes only its place.
   "$nm" --defined-only --just-symbol-name "$work/objects/prelink.o" >"$work/symbols"
-  awk -f "$tools/order/names.awk" "$work/symbols" "$tools/order/library.txt" |
-    awk 'BEGIN { print "SECTIONS {" } !seen[$0]++ { printf "\".text.%s\" : { *(\".text.%s\") }\n", $0, $0 } END { print "}" }' >"$work/order.ld"
-  "$ld" -r -T "$work/order.ld" -o "$work/ordered.o" "$work/objects/prelink.o"
+  awk -f "$tools/order/names.awk" "$work/symbols" "$tools/order/library.txt" | sed 's/^/.text./' >"$work/ordered"
+  "$readelf" --sections --wide "$work/objects/prelink.o" | sed -n 's/^ *\[ *[0-9]*\] \(\.[^ ]*\) .*/\1/p' >"$work/sections"
+  awk -f "$tools/link/sections.awk" "$work/ordered" "$work/sections" >"$work/order.ld"
+  if [ -z "${ZEMBED_SYMBOLS:-}${ZEMBED_PY_EXT:-}" ]; then
+    # What no call of zembed.h reaches stays out: 850 KB, which each linker would drop again.
+    sed 's/^/--undefined=/' "$work/kept" >"$work/roots"
+    "$ld" -r --gc-sections "@$work/roots" -T "$work/order.ld" -o "$work/ordered.o" "$work/objects/prelink.o" "$work/objects/abi.o"
+    rm "$work/objects/abi.o"
+  else
+    "$ld" -r -T "$work/order.ld" -o "$work/ordered.o" "$work/objects/prelink.o"
+  fi
   mv "$work/ordered.o" "$work/objects/prelink.o"
 fi
 
 # Only the symbols of include/zembed.h keep their names, so a program can link a second library
 # that Blood built.
-prefix=
-[ $format != macho ] || prefix=_
-grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/($//" | sort -u >"$work/kept"
 "$nm" --defined-only --extern-only --just-symbol-name "$work"/objects/* 2>/dev/null |
   sed '/:$/d; /^$/d' | sort -u >"$work/defined"
 [ -z "$(comm -13 "$work/defined" "$work/kept")" ] || { echo "release: the library lacks a symbol of zembed.h" >&2; exit 1; }
@@ -182,15 +192,22 @@ if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst
   head "$work/missing" >&2
   exit 1
 fi
-comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
+if [ -n "${ZEMBED_SYMBOLS:-}" ]; then
+  # tools/order/order.zig reads Blood's own names.
+  comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
+else
+  comm -23 "$work/undefined" "$work/defined" | sort -u - "$work/kept" >"$work/foreign"
+  "$nm" --defined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/local"
+  awk -v lead="$prefix" -f "$tools/link/names.awk" "$work/foreign" "$work/defined" "$work/local" >"$work/names"
+fi
 set -- --strip-debug
 [ -z "${ZEMBED_SYMBOLS:-}" ] || set --
 if [ $format = coff ]; then
   # Directives in Blood's objects export each symbol by its old name, ask for one build of the C
   # library, and name the default of each hook that a host may replace. The hooks take their
   # defaults here.
-  sed -n 's/^__blood_default_\(.*\)/\1 zembedcore.__blood_default_\1/p' "$work/defined" |
-    awk 'NR == FNR { own[$1]; next } !($1 in own)' "$work/defined" - >>"$work/names"
+  awk 'NR == FNR { own[$1]; next } sub(/^__blood_default_/, "") && !($1 in own)' "$work/defined" "$work/names" >"$work/hooks"
+  cat "$work/hooks" >>"$work/names"
   set -- "$@" --remove-section=.drectve
   "$objcopy" --redefine-syms="$work/names" "$work/objects/abi.o" "$work/abi.o"
 fi
@@ -199,7 +216,8 @@ for object in "$work"/objects/*; do "$objcopy" "$@" --redefine-syms="$work/names
 
 rm -f "$out"
 if [ $format = coff ]; then
-  "${ZEMBED_LIB:-llvm-lib-22}" /nologo "/out:$out" "$work"/objects/*
+  # The library names each object by its path here.
+  (cd "$work/objects" && "${ZEMBED_LIB:-llvm-lib-22}" /nologo "/out:$out" *)
 else
   "$ar" rcsD "$out" "$work"/objects/*
 fi
