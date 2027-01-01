@@ -19,23 +19,27 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-pyext.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 
-mkdir "$work/ext"
+# Zig's cache knows a source by its path, so a later build of the same directory finds its sources where the
+# last one did.
+sources=$root/.zig-cache/pyext-$(echo "$dir $*" | cksum | cut -d' ' -f1)
+rm -rf "$sources"
+mkdir -p "$sources"
 names=
 count=0
 for name in $(cd "$dir" && ls -d ./*/ | sed 's#^\./##; s#/$##' | LC_ALL=C sort); do
-  ln -s "$dir/$name" "$work/ext/$name"
+  ln -s "$dir/$name" "$sources/$name"
   # A name with a `-` is a library that no registry entry names.
   case $name in *-*) continue ;; esac
   names="$names\"$name\", "
   count=$((count + 1))
 done
 [ $count -gt 0 ] || { echo "pyext: $dir holds no extension" >&2; exit 1; }
-cp -r "$root/src/pyext/c" "$work/ext/zembed-bridge"
-ln -s "$root/src/python/capi" "$work/ext/zembed-bridge/capi"
+cp -r "$root/src/pyext/c" "$sources/zembed-bridge"
+ln -s "$root/src/python/capi" "$sources/zembed-bridge/capi"
 # Zig's compiler writes no dependency file for a source with `#embed`, so the bytes are a C text.
-od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$work/ext/zembed-bridge/helpers.inc"
-echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$work/ext/zembed-bridge/defines"
-zig build --build-file "$here/build.zig" --cache-dir "$root/.zig-cache" -Droot="$root" -Dpy-ext="$work/ext" \
+od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$sources/zembed-bridge/helpers.inc"
+echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$sources/zembed-bridge/defines"
+zig build --build-file "$here/build.zig" --cache-dir "$root/.zig-cache" -Droot="$root" -Dpy-ext="$sources" \
   --prefix "$work/out" "$@"
 mkdir -p "$tree/src/pyext/lib"
 # On wasm the C runtime is an archive of its own.
