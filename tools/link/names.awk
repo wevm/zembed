@@ -1,0 +1,51 @@
+# names.awk FOREIGN GLOBAL LOCAL - the lines of `objcopy --redefine-syms` that shorten a library's symbols.
+#
+# FOREIGN lists the names a library takes from others, GLOBAL the names its objects share, and LOCAL those
+# of one object. Blood ends a symbol in a hash of 32 or 64 digits and repeats it as the name of its section,
+# which took up to a quarter of a library.
+#
+# A function keeps a name that a profile can show, `zembed.js.run.fast` for
+# `blood$js_js.run.fast$0a04...`, and a second one with that name ends in `.2`. A constant takes a
+# number, `z.3f` for a private one, which fits the 8 bytes that COFF keeps in the symbol itself. Each
+# global gains `zembed.`, so a program can link a second library that Blood built. A private name keeps
+# `.L`, or `l` on macOS, which a linker leaves out of the program. The output follows the order of
+# the names, so equal objects give equal libraries. `-v lead=_` reads the symbols of macOS.
+function digits(n,    out) {
+  do { out = substr("0123456789abcdefghijklmnopqrstuvwxyz", n % 36 + 1, 1) out; n = int(n / 36) } while (n > 0)
+  return out
+}
+# A function's name without its hashes and the package that its namespace repeats.
+function plain(name,    at) {
+  sub(/[_$][0-9a-f]+$/, "", name)
+  sub(/_[0-9a-f]+$/, "", name)
+  sub(/^__blood_/, "", name)
+  sub(/blood\$/, "", name)
+  at = index(name, "_")
+  if (at > 1 && substr(name, at + 1, at) == substr(name, 1, at - 1) ".") name = substr(name, at + 1)
+  return name
+}
+function free(name,    n, next_name) {
+  next_name = name
+  for (n = 2; next_name in taken; n++) next_name = name "." n
+  taken[next_name] = 1
+  return next_name
+}
+FILENAME != file { file = FILENAME; part++ }
+part == 1 { skip[$0] = 1; next }
+$0 in skip { next }
+{ skip[$0] = 1 }
+# Short names of one object, and those of COFF's sections and features.
+part == 3 && (length($0) <= 16 || /^(\.text|\.rdata|@)/) { next }
+{
+  name = $0
+  private = ""
+  if (lead == "" && index(name, ".L") == 1) private = ".L"
+  if (lead != "" && index(name, "l") == 1) private = "l"
+  if (private != "") name = substr(name, length(private) + 1)
+  else if (lead != "" && index(name, lead) == 1) name = substr(name, length(lead) + 1)
+  if (name ~ /^(__)?blood/) print $0, private (private == "" ? lead : "") free("zembed." plain(name))
+  else if (private != "") print $0, private "z" digits(count++)
+  else if (part == 3) print $0, "z." digits(count++)
+  else if (name ~ /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/) print $0, lead "zembed." digits(count++)
+  else print $0, lead free("zembed." name)
+}
