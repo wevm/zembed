@@ -4,8 +4,14 @@ typedef __SIZE_TYPE__ size;
 typedef void lend(const unsigned char *bytes, size len);
 extern void *malloc(size bytes);
 
+// A native library maps the image that `realm.c` stores and never reads this one. Not every linker of
+// its users drops it, so tools/release.sh builds this file for such a library with ZEMBED_STORED.
 static const unsigned char packed[] = {
+#ifdef ZEMBED_STORED
+    0
+#else
 #embed "packed.inc"
+#endif
 };
 static unsigned char *kept;
 static size kept_len;

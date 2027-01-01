@@ -161,6 +161,16 @@ prefix=
 [ $format != macho ] || prefix=_
 grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/($//" | sort -u >"$work/kept"
 
+if [ $format != elf ]; then
+  # The compressed image, which the library never reads: 9 MB with every locale.
+  for object in "$work"/objects/*; do
+    "$nm" --defined-only --just-symbol-name "$object" 2>/dev/null | grep -qx "${prefix}zembed_realm_packed" || continue
+    "$clang" --target="$triple" -std=c23 -O2 -DZEMBED_STORED -c "$root/src/realm/packed.c" -o "$object"
+    swapped=1
+  done
+  [ -n "${swapped:-}" ] || { echo "release: no object holds the compressed image" >&2; exit 1; }
+fi
+
 if [ $format = elf ]; then
   # A linker keeps the order of an object's sections, so the functions that a call enters lie
   # together. A process reads its text in windows of 64 KiB, each for one page fault. Each function
