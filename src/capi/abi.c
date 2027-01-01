@@ -222,6 +222,25 @@ int32_t zbs_grows(void) {
 #endif
 }
 
+// A failed allocation in Blood traps, and a trap ends every cell of a Wasm module. A cell opens only
+// while its heap and ROOM more fit, which leaves the open cells their small allocations. Below the
+// last 256 MiB the memory can grow, so no call probes it: a block that is freed stays in the module.
+int32_t zbs_fits(uint64_t bytes) {
+#if defined(__wasm__)
+  enum { PAGE = 1 << 16, PAGES = 1 << 16, LAST = 256 << 4, ROOM = 16 << 20 };
+  if (bytes < (uint64_t)(LAST / 2) * PAGE && __builtin_wasm_memory_size(0) < PAGES - LAST) return 1;
+  if (bytes > UINT32_MAX / 2) return 0;
+  // Without `volatile`, Clang takes the pair for one that cannot fail and drops it.
+  void *volatile block = malloc((size_t)bytes + ROOM);
+  if (block == NULL) return 0;
+  free(block);
+  return 1;
+#else
+  (void)bytes;
+  return 1;
+#endif
+}
+
 // The host's callbacks. Each marks its thread while it runs.
 
 double zbs_wall(uint64_t host) {

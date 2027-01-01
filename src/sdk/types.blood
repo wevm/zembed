@@ -62,6 +62,8 @@ pub service Host {
     fn pause();
     /// Whether each cell's heap starts small and grows (`cell.Host.grows`).
     fn grows() -> bool { false }
+    /// Whether the host's memory has room for `bytes` more (`cell.Host.room`).
+    fn room(bytes: u64) -> bool { true }
     /// The memory services of `cell.Host`, by the same names. A host without them runs the same
     /// cells with copies and page faults instead.
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { .Copy }

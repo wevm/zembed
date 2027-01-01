@@ -12,6 +12,7 @@ extern service Shim {
     fn entropy(mut out: [u8]) = "zbs_entropy"
     fn pause() = "zbs_pause"
     fn grows() -> i32 = "zbs_grows"
+    fn fits(bytes: u64) -> i32 = "zbs_fits"
     fn wall(host: u64) -> f64 = "zbs_wall"
     fn monotonic(host: u64) -> f64 = "zbs_monotonic"
     fn number(host: u64) -> f64 = "zbs_number"
@@ -90,6 +91,7 @@ layer Program(host: u64): sdk.Host needs { pages.Sys, realm.Linked, Shim } {
 
     fn pause() { Shim.pause() }
     fn grows() -> bool { Shim.grows() != 0 }
+    fn room(bytes: u64) -> bool { Shim.fits(bytes) != 0 }
 
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
         match pages.Sys.map(mut heap, realm) {

@@ -14,6 +14,8 @@ priv enum Mode {
     Junk
     /// A heap that starts small and grows, as the module for Wasm has.
     Grows
+    /// The same with 1 MiB of memory left.
+    Full
     /// Planted: a mapped realm with one wrong byte.
     MapWrong
     /// Planted: a commit that clears the start of what the run already wrote.
@@ -33,7 +35,8 @@ priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
         .Mapped
     }
 
-    fn grows() -> bool { mode == .Grows }
+    fn grows() -> bool { mode == .Grows || mode == .Full }
+    fn room(bytes: u64) -> bool { mode != .Full || bytes <= 1 << 20 }
 
     fn release(mut bytes: [u8]) -> bool {
         if mode == .Plain || mode == .Grows { return false }
@@ -201,6 +204,14 @@ test "a growing heap holds no more than its cell needs" {
     let ran: Result<(), cell.Error> = .Ok(())
     provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try grows_as_needed(image_of(stored)) } }
     ran?
+}
+
+test "a host without room for a heap refuses the cell" {
+    let refused = false
+    provide { pages.Sys, realm.Linked, Memory(.Full) } {
+        realm.Linked.image { stored => refused = (try cell.Cell.open(cell.Limits {}, image_of(stored))) is .Err(.OutOfMemory) }
+    }
+    assert refused
 }
 
 /// What a cell on the memory of a closed one computes, down to its heap. The closed cell ran source

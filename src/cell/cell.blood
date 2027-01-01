@@ -212,6 +212,7 @@ fn Cell.create(limits: Limits, image: Image, move memory: Memory) -> Cell needs 
     let ceiling = limits.heap()?
     let grows = Host.grows()
     let heap = if grows { first_heap(ceiling, image.template().len()) } else { ceiling }
+    if !Host.room(heap.to_u64()) { fail .OutOfMemory }
     let mark_stack = if grows { js.gc.GROWABLE_STACK } else { MARK_COUNT }
     // Only the linked image's template is the heap that `restore` would copy.
     let held: [u8] = if grows && image.id == 0 { image.template() } else { [] }

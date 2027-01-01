@@ -62,6 +62,7 @@ layer Engine(rt: view Runtime, bridge: view Shared<Mutex<Bridge>>): cell.Host ne
     fn format(_locales: u64, request: [u8]) -> Option<Vec<u8>> { rt.format(request) }
     fn image_script(request: [u8]) -> Option<Vec<u8>> { Host.image_script(request) }
     fn grows() -> bool { Host.grows() }
+    fn room(bytes: u64) -> bool { Host.room(bytes) }
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { Host.map_realm(mut heap, realm) }
     fn release(mut bytes: [u8]) -> bool { Host.release(mut bytes) }
     fn commits() -> bool { Host.commits() }
@@ -88,6 +89,7 @@ pub layer Plain: cell.Host needs { Host } {
     fn format(_locales: u64, request: [u8]) -> Option<Vec<u8>> { Host.format([], false, request) }
     fn image_script(request: [u8]) -> Option<Vec<u8>> { Host.image_script(request) }
     fn grows() -> bool { Host.grows() }
+    fn room(bytes: u64) -> bool { Host.room(bytes) }
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { Host.map_realm(mut heap, realm) }
     fn release(mut bytes: [u8]) -> bool { Host.release(mut bytes) }
     fn commits() -> bool { Host.commits() }
