@@ -81,6 +81,12 @@ set -- -std=gnu23 -O2 -fdata-sections -Wall -I"$root/include"
 # Microsoft's linker refuses (LNK1143).
 [ $format = coff ] || set -- "$@" -ffunction-sections
 [ "$sqlite" = 0 ] || set -- "$@" -DZEMBED_SQLITE
+# The functions that no profile enters compile for size (`order/library.txt`).
+compiler=$clang
+sized() {
+  printf '#!/bin/sh\nexec "%s" "%s" keep "%s" "$@"\n' "$tools/order/size" "$tools/order/library.txt" "$compiler" >"$work/clang"
+  chmod +x "$work/clang"
+}
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 
 if [ $format = elf ]; then
@@ -97,12 +103,14 @@ if [ $format = elf ]; then
       echo '  "$@"'
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
-    export BLOOD_CC="$work/cc/clang"
+    compiler=$work/cc/clang
   elif [ "${target##*-}" = musl ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
     # No system holds musl's headers for every processor.
     "$tools/link/musl" "$triple" "$work/musl"
     export BLOOD_MUSL_SYSROOT="$work/musl"
   fi
+  sized
+  export BLOOD_CC="$work/clang"
   # A traced library keeps its lines, and any other drops them.
   lines="--trap brief"
   [ -z "${ZEMBED_SYMBOLS:-}" ] || lines=--symbols
@@ -112,7 +120,8 @@ else
   # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
   # read it.
   log=$work/log
-  export BLOOD_CC="$tools/link/clang"
+  sized
+  export BLOOD_CC="$tools/link/clang" ZEMBED_CLANG="$work/clang"
   if [ $format = coff ]; then
     (cd "$tree" && blood build src/capi --release --trap brief --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   else

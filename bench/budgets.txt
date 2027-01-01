@@ -20,7 +20,7 @@ core_py_wasm_bytes 6277000
 # The runtime core alone on the image esnext-intl.
 intl_wasm_bytes 7573000
 
-# `libzembedcore.a` on the image esnext, for x86-64 Linux and arm64 macOS (tools/release.sh). The first
-# is below v0.46.1's 22,945,786 bytes and the second above its 17,827,096, so both hold this engine's sizes.
-library_bytes 20700000
-library_macos_bytes 18250000
+# `libzembedcore.a` on the image esnext, for x86-64 Linux and arm64 macOS (tools/release.sh). Both
+# are below v0.46.1's 22,945,786 and 17,827,096 bytes, and hold this engine's sizes.
+library_bytes 18970000
+library_macos_bytes 16560000
