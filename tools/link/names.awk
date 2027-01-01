@@ -9,7 +9,8 @@
 # number, `z.3f` for a private one, which fits the 8 bytes that COFF keeps in the symbol itself. Each
 # global gains `zembed.`, so a program can link a second library that Blood built. A private name keeps
 # `.L`, or `l` on macOS, which a linker leaves out of the program. The output follows the order of
-# the names, so equal objects give equal libraries. `-v lead=_` reads the symbols of macOS.
+# the names, so equal objects give equal libraries. `-v lead=_` reads the symbols of macOS, where Zig's
+# linker knows the initial value of a thread-local variable by the end of its name, `$tlv$init`.
 function digits(n,    out) {
   do { out = substr("0123456789abcdefghijklmnopqrstuvwxyz", n % 36 + 1, 1) out; n = int(n / 36) } while (n > 0)
   return out
@@ -24,9 +25,9 @@ function plain(name,    at) {
   if (at > 1 && substr(name, at + 1, at) == substr(name, 1, at - 1) ".") name = substr(name, at + 1)
   return name
 }
-function free(name,    n, next_name) {
-  next_name = name
-  for (n = 2; next_name in taken; n++) next_name = name "." n
+function free(name, end,    n, next_name) {
+  next_name = name end
+  for (n = 2; next_name in taken; n++) next_name = name "." n end
   taken[next_name] = 1
   return next_name
 }
@@ -38,14 +39,16 @@ $0 in skip { next }
 part == 3 && (length($0) <= 16 || /^(\.text|\.rdata|@)/) { next }
 {
   name = $0
+  end = sub(/\$tlv\$init$/, "", name) ? "$tlv$init" : ""
   private = ""
   if (lead == "" && index(name, ".L") == 1) private = ".L"
   if (lead != "" && index(name, "l") == 1) private = "l"
   if (private != "") name = substr(name, length(private) + 1)
   else if (lead != "" && index(name, lead) == 1) name = substr(name, length(lead) + 1)
-  if (name ~ /^(__)?blood/) print $0, private (private == "" ? lead : "") free("zembed." plain(name))
-  else if (private != "") print $0, private "z" digits(count++)
-  else if (part == 3) print $0, "z." digits(count++)
-  else if (name ~ /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/) print $0, lead "zembed." digits(count++)
-  else print $0, lead free("zembed." name)
+  if (name ~ /^(__)?blood/) new = private (private == "" ? lead : "") free("zembed." plain(name), end)
+  else if (private != "") new = private "z" digits(count++) end
+  else if (part == 3) new = "z." digits(count++) end
+  else if (name ~ /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/) new = lead "zembed." digits(count++) end
+  else new = lead free("zembed." name, end)
+  print $0, new
 }
