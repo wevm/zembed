@@ -6,7 +6,7 @@ Package {
     caps: []
     test_caps: [.Fs]
     deps: [Dep { name: "python" }]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Git { url: "https://github.com/wevm/blood.git", rev: "9e410645a054270edfaa8891436f04effe7c4860", path: "pkg/verify" } }]
     ffi: Ffi {
         symbols: ["px_*", "pxn_*", "zembed_*"]
         common: Link { libs: ["pyext"], lib_dirs: ["lib"] }

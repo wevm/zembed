@@ -2,11 +2,10 @@ Lock {
   deps: [
     LockedDep {
       name: "verify"
-      url: "https://github.com/anomalyco/blood.git"
+      url: "https://github.com/wevm/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.30"
-      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
-      hash: "blake3:1d51e4a7b07146efa5da59b147a654fb5365c3b8f05d533f193259522ed531b1"
+      commit: "9e410645a054270edfaa8891436f04effe7c4860"
+      hash: "blake3:242d8f8a55987a0511245eb06e69d1825a7266a2e17ee5ec5acc959dd8db30c3"
       path: "pkg/verify"
       test_only: true
     }
