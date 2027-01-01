@@ -160,6 +160,7 @@ fn stat_of(path: [u8], follow: bool) -> std.os.StatxBuf needs { Names } fails { 
 }
 
 const S_IFMT: u16 = 0o170000
+const S_IFBLK: u16 = 0o060000
 const S_IFDIR: u16 = 0o040000
 const S_IFLNK: u16 = 0o120000
 
@@ -168,6 +169,8 @@ fn ns(sec: i64, nsec: u32) -> i64 { sec * 1_000_000_000 + nsec.to_i64() }
 fn Disk.describe(d: Disk, path: [u8], follow: bool) -> python.Stat needs { Names } fails { python.Error } {
     let st = stat_of(path, follow)?
     let kind = st.mode & S_IFMT
+    // A cell has no block devices, so the disks of the machine that runs the suite do not show.
+    if kind == S_IFBLK { fail .NotFound }
     let mtime_ns = ns(st.mtime_sec, st.mtime_nsec)
     let atime = ns(st.atime_sec, st.atime_nsec)
     // The kernel stamps an access time from the real clock, which the module's own clock does not follow,
