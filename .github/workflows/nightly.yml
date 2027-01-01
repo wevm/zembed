@@ -242,7 +242,7 @@ jobs:
           - { name: Intl parity, group: 'test:intl-parity', outputs: '{images,cell-node-intl}' }
           - { name: Wasm hosts, group: 'test:hosts', outputs: '{images,cell,wasm,wasm-ts}' }
           - { name: libraries, group: 'test:lib', outputs: '{cell,cell-web,cell-node,wasm,wasm-web,wasm-node,library-sqlite-web,library-sqlite-node}' }
-          - { name: sizes, group: budget, outputs: '{images,cell,cell-arm64,cell-macos-*,wasm,wasm-ts,core-esnext-core,core-esnext-core-sh,core-esnext-core-py,core-esnext-intl-core}' }
+          - { name: sizes, group: budget, outputs: '{images,cell,cell-arm64,cell-macos-*,wasm,wasm-ts,core-esnext-core,core-esnext-core-sh,core-esnext-core-py,core-esnext-intl-core,library,library-macos}' }
           - { name: C API, group: 'test:pyext', outputs: images }
           - { name: C API runtime, group: 'test:pyext:rt', outputs: images }
           - { name: C API core, group: 'test:capi:native', outputs: images }
@@ -1029,6 +1029,15 @@ jobs:
             ${{ runner.temp }}/zig-global
           restore-keys: pyext-core-${{ steps.pin.outputs.revision }}-
 
+      # A cold compile of Blood takes the 5 minutes of a part too. The next part continues from its
+      # objects, which another night does not read, so they do not pile up.
+      - name: Restore Blood objects
+        uses: actions/cache/restore@v4
+        with:
+          key: pyext-blood-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+          path: ~/.cache/blood
+          restore-keys: pyext-blood-${{ github.run_id }}-
+
       - name: Check progress
         id: progress
         env:
@@ -1068,6 +1077,13 @@ jobs:
           path: |
             .zig-cache
             ${{ runner.temp }}/zig-global
+
+      - name: Save Blood objects
+        if: steps.build.outputs.state == 'partial'
+        uses: actions/cache/save@v4
+        with:
+          key: pyext-blood-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+          path: ~/.cache/blood
 
       - name: Upload core
         if: steps.build.outputs.state == 'built'
