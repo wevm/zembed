@@ -46,8 +46,13 @@ sdk)
   case $1 in /*) out=$1 ;; *) out=$PWD/$1 ;; esac
   work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-coverage.XXXXXX")
   trap 'rm -rf "$work"' EXIT
+  # A host without Zig's cache first compiles `zig build` itself, for up to 3 minutes. It does so
+  # beside the library.
+  (cd "$root/bindings/zig" && zig build --list-steps >/dev/null) &
+  warm=$!
   "$root/tools/images.sh" realm "$dir"
   ZEMBED_SQLITE=1 ZEMBED_SYMBOLS=1 "$root/tools/release.sh" "$(uname -m)-unknown-linux-gnu" "$work/library.a"
+  wait $warm
   cd "$root/bindings/zig"
   intl=false
   case $dir in *-intl) intl=true ;; esac
