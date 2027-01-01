@@ -21,8 +21,17 @@ runs:
   using: composite
 
   steps:
+    # Ubuntu's mirror stalls at times, so LLVM's packages come from it once.
+    - name: Cache packages
+      if: inputs.blood == 'true' && runner.os == 'Linux'
+      uses: actions/cache@v4
+      with:
+        key: llvm-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci/install.sh', 'tools/ci/apt.sh') }}
+        path: ${{ runner.temp }}/llvm-packages
+
     - name: Install tools
       env:
+        APT_KEEP: ${{ runner.temp }}/llvm-packages
         FLAGS: >-
           ${{ inputs.blood == 'true' && '--llvm' || '' }}
           ${{ inputs.lean == 'true' && '--lean' || '' }}

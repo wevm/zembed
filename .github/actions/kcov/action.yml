@@ -7,7 +7,15 @@ runs:
   using: composite
 
   steps:
+    - name: Cache libraries
+      uses: actions/cache@v4
+      with:
+        key: kcov-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/kcov/action.yml', 'tools/ci/apt.sh') }}
+        path: ${{ runner.temp }}/kcov-packages
+
     - name: Install libraries
+      env:
+        APT_KEEP: ${{ runner.temp }}/kcov-packages
       # Only Ubuntu's archive serves these. The image's third-party lists can fail an update,
       # as packages.microsoft.com did with a 403.
       run: |
